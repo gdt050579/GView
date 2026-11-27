@@ -1723,7 +1723,11 @@ void Instance::OnStart()
 
     // the role of the window in a course (before the cache: a solution window never reads nor writes it) and the work document it was
     // opened with (applied once the zones are analysed)
-    pendingWorkDocument = GView::Security::Learning::Hooks::TakePendingWorkDocument(obj, role);
+    // (a document queued before the view started - a local draft of resume where I left off - is kept when nothing was handed)
+    if (auto handed = GView::Security::Learning::Hooks::TakePendingWorkDocument(obj, role); handed.has_value()) {
+        pendingWorkDocument        = std::move(handed);
+        pendingWorkDocumentIsDraft = false;
+    }
     if (IsReadOnlyRole())
         replay->Suspend(true); // nothing of a solution window is recorded
 

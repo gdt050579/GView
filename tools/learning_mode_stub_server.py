@@ -189,6 +189,13 @@ class StubState:
                          "content": b"# Lab notes\n\nWeek 1: the stack, the heap and the first sections of a PE file.\n",
                          "title": "Lab notes"},
         }
+        # --problem-file NAME=PATH: the content of a problem read from a file (a real executable: the disassembly view)
+        for spec in args.problem_file:
+            name, _, path = spec.partition("=")
+            if name not in self.items or not path:
+                raise SystemExit(f"--problem-file: unknown problem or no path in {spec!r}")
+            with open(path, "rb") as f:
+                self.items[name]["content"] = f.read()
         self.disabled = {"w1_hidden", "w2_problem"}
         self.visible_weeks = {"Week 1"}
         self.all_weeks = {"Week 1", "Week 2"}
@@ -1126,6 +1133,9 @@ def main():
                     help="weeks 2..N+1 after week 1, each with a link (the order and folding of the weeks)")
     ap.add_argument("--change-week-after", type=int, default=0,
                     help="week 2 changes (description + a new link) from the (N+1)-th GetWeeks on; 0 = never")
+    ap.add_argument("--problem-file", action="append", default=[], metavar="NAME=PATH",
+                    help="serve the content of problem NAME from the file PATH (e.g. a real executable, to test the "
+                         "disassembly view); may be repeated")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     if args.launch_code is not None and not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", args.launch_code):

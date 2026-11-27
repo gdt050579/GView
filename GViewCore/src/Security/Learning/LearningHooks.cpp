@@ -267,7 +267,10 @@ bool CORE_EXPORT IsFeatureRestricted(Security::RestrictedMode::Feature feature) 
         return true;
     if (feature != Feature::Export && feature != Feature::SaveAs)
         return false;
-    // memory-only storage: nothing derived from task content may be written to disk
+    // memory-only storage: nothing derived from task content may be written to disk.
+    // The one exception, accepted for the course: "resume where I left off" (App/LearningResume.cpp) keeps, for a memory-only
+    // task too, its checkpoint - the item's name, checksum and version, the viewer and the cursor place. No byte of the task and
+    // no annotation: the draft of the annotations is kept for task files on disk only (ResumeState.hpp, MayKeepLocalDraft).
     if (!Security::RestrictedMode::IsActive())
         return false;
     const auto& pol = GetSession().GetPolicy();

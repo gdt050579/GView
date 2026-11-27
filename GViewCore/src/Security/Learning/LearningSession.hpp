@@ -89,6 +89,7 @@ struct ItemBinding {
     bool problem{ false };
     DeliveryMode mode{ DeliveryMode::File };
     uint32 version{ 0 };
+    std::string sha256; // of the content the window shows (empty: unknown, e.g. the student's own changed copy of the file)
     std::string lastViewer;
     // what the window shows (Hooks::GetWorkspaceRole); Normal is never stored (it means: no binding)
     WorkspaceRole role{ WorkspaceRole::Student };
@@ -381,6 +382,13 @@ class LearningSession
     size_t WorkMaxBytes() const noexcept;
     // the last revision of the own work of the problem seen by GetWork / SaveWork (none: SaveWork creates)
     std::optional<int64> WorkRevision(std::string_view problem) const;
+    // the revision of the own work the student continues from without fetching it (a local draft restored after a reload, the
+    // catalogue's me.workRevision): the next SaveWork updates it instead of reporting a conflict
+    void NoteWorkRevision(std::string_view problem, int64 revision)
+    {
+        if (revision > 0)
+            workRevisions[std::string(problem)] = revision;
+    }
     // GetWork: the own work (caches its revision), the solutions this token may see, canPublishSolutions, audiences
     Utils::GStatus GetWork(std::string_view problem, WorkCallback done);
     // SaveWork with the cached revision (none = create). The document is validated and canonicalized here (refused

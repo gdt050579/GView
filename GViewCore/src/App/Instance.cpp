@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "Learning/SecureMemory.hpp"
 #ifdef GVIEW_ENABLE_REMOTE
 #    include "../Remote/RemoteConfig.hpp"
@@ -778,6 +779,9 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
             AppCUI::Dialogs::WindowManager::Show();
             return true;
         case MenuCommands::EXIT_GVIEW:
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+            GView::App::Resume::OnLeftOnPurpose(); // closed on purpose: nothing to resume
+#endif
             AppCUI::Application::Close();
             return true;
         case MenuCommands::OPEN_FILE:
