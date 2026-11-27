@@ -1703,6 +1703,50 @@ void GView::App::ShowNoCourseTaskWindowNotice()
     Dialogs::MessageBox::ShowNotification("Course", "Open the window of a problem first:\nCourse -> Problem list, select it, then Open.");
 }
 
+// the default keys (the Keyboard shortcuts window, F1, shows the keys in use)
+void GView::App::ShowCourseQuickGuide()
+{
+    // at most 80 characters per line: the text area of the window is 84 columns wide
+    constexpr std::string_view GUIDE = "COURSE QUICK GUIDE (Learning and Evaluation Mode)\n"
+                                       "\n"
+                                       "1. CONNECT\n"
+                                       "   - Browser: the 'Open GView in the browser' button of the course page.\n"
+                                       "   - Desktop: Course > Problem list, paste the connection string from the\n"
+                                       "     course page, then Connect. GView remembers it: next time Course >\n"
+                                       "     Problem list (or F12 with no window open) connects again.\n"
+                                       "\n"
+                                       "2. THE PROBLEM LIST\n"
+                                       "   - The newest week is first; 'Weeks: newest first' (Alt+K) switches it.\n"
+                                       "   - Fold the weeks you are done with (Space on the week): they stay folded.\n"
+                                       "     A folded week the teacher changed is marked [updated].\n"
+                                       "   - Select a problem, then Open (Enter). Details shows its description.\n"
+                                       "\n"
+                                       "3. WORKING ON A PROBLEM\n"
+                                       "   - F4 switches to the next view: press it until the disassembly is shown.\n"
+                                       "   - Disassembly: Space follows a call or a jump, Ctrl+Q jumps back to\n"
+                                       "     where you were (Ctrl+E forward again), N renames, C adds a comment,\n"
+                                       "     F2 goes to the entry point, Ctrl+B shows the graph.\n"
+                                       "   - Scripts (text viewer): F2 lists the plugins for the selection,\n"
+                                       "     F9 / Ctrl+F9 fold / expand all blocks, F7 shows or hides the metadata.\n"
+                                       "   - F1 shows every key of the window you are in (and lets you change them).\n"
+                                       "\n"
+                                       "4. THE COURSE MENU OF A PROBLEM (F12)\n"
+                                       "   - Problem list: back to the list, the problem selected.\n"
+                                       "   - Save work to course / Resume work from course (disassembly windows):\n"
+                                       "     your names, comments and steps, kept on the course server.\n"
+                                       "   - Compare with / Replay the teacher's solution, when it is published.\n"
+                                       "     In a replay: ] and [ one step forward / back, } and { end / start.\n"
+                                       "   - Course note, Submit flag (also F10), Reset the task file.\n"
+                                       "\n"
+                                       "5. GOOD TO KNOW\n"
+                                       "   - Once connected, Esc on an empty screen asks before closing GView.\n"
+                                       "   - F12 with no window open always brings back the problem list.\n"
+                                       "   - Windows > Windows manager (Alt+0) lists the open windows.\n"
+                                       "   - Help > Tutorial shows the basics of GView again.\n";
+    TextDialog dlg("Course quick guide", GUIDE);
+    dlg.Show();
+}
+
 void GView::App::ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect, std::string_view selectItem, bool resetItem)
 {
     LearningModeWindow dlg(prefilledConnectionString, autoConnect, true, {}, selectItem, resetItem);

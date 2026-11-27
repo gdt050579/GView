@@ -171,6 +171,7 @@ namespace View
             Graphics::ColorPair AsmComment;                    // comments added by user
             Graphics::ColorPair AsmLocalVariableColor;         // var_8, arg_0
             Graphics::ColorPair AsmDefaultColor;               // rest of things
+            Graphics::ColorPair AsmTokenHighlight;             // every occurrence of the name under the cursor (with a background)
             Graphics::ColorPair AsmTitleColor;
             Graphics::ColorPair AsmTitleColumnColor;
 
