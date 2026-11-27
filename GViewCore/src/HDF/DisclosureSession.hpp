@@ -1,8 +1,8 @@
 #pragma once
 
-// One disclosure process (X, H) -> (Gamma_n, tau_X, sigma) per input subject X. The session owns Gamma (AssertionBase),
-// the derivation records, the trace and the incrementally maintained Enabled set; every subject extracted from X (and
-// their windows) discloses into the same session.
+// One disclosure process (X, H) -> (K_n, tau_X) per input subject X, with the reason it stopped. The session owns K =
+// (Gamma, mu) (AssertionBase), the derivation records, the trace and the incrementally maintained Enabled set; every
+// subject extracted from X (and their windows) discloses into the same session.
 
 #include "DisclosureTrace.hpp"
 #include "Entailment.hpp"
@@ -16,11 +16,14 @@ std::string_view StopReasonName(StopReason reason);
 
 class DisclosureSession;
 
-// pi: when the process stops by itself. After every transition the session evaluates I on Gamma_i+1 and asks the policy.
+// pi: when the process stops by itself. After every transition the session evaluates I on K_i+1 and asks the policy.
 //   Conclusive (default): stop as soon as I is conclusive and settled (a label with settle = exhaustion settles only when
 //                         nothing is selectable; a conflict is not a stop: the outcome is Inconclusive)
 //   Manual:               never stop by itself (the analyst stops)
-//   Exhaustive:           stop when nothing is selectable
+//   Exhaustive:           stop (freeze the session) when nothing is selectable
+// Independently of the policy, the loop over A has ended whenever Selectable(Gamma_i) is empty: CurrentStopReason() then
+// reports NoSelectableActions without freezing the session, which GView can still extend through transitions outside A
+// (observations, items opened by hand).
 enum class StoppingPolicyKind : uint8 { Conclusive = 0, Manual, Exhaustive };
 std::string_view StoppingPolicyKindName(StoppingPolicyKind kind);
 std::optional<StoppingPolicyKind> StoppingPolicyKindFromName(std::string_view name);
@@ -37,7 +40,7 @@ struct StoppingPolicy {
     const StoppingPolicyInterface* custom{ nullptr }; // replaces kind when set (not owned)
 };
 
-// (Gamma_n, tau_X, sigma)
+// (K_n, tau_X) and the reason the process stopped
 struct DisclosureResult {
     KnowledgeState finalState;
     const DisclosureTrace* trace{ nullptr };
@@ -97,6 +100,7 @@ class DisclosureSession
         uint32 premiseOffset{ 0 };
         uint8 premiseCount{ 0 };
         bool open{ false };
+        std::vector<AssertionId> raised; // existing assertions re-disclosed with a higher direct support (closure delta)
     } scope;
 
     SubjectId root{ INVALID_SUBJECT_ID };
@@ -114,7 +118,7 @@ class DisclosureSession
     void CloseScope();
     void AfterTransition(uint32 transitionIndex);
     void RefreshDecision();
-    bool InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl);
+    bool InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double support);
     bool ConvertArgs(PredicateId p, std::span<const ArgValue> values, ConstantId* out, std::string& error);
 
   public:
@@ -171,14 +175,16 @@ class DisclosureSession
     }
 
     // --- disclosure ------------------------------------------------------------------------------------------------
-    // asserts p(args) about the current scope (a one-call observation is opened when no scope is open)
-    bool Disclose(PredicateId p, std::span<const ArgValue> args, std::string_view explanation, std::string* error = nullptr);
-    bool Disclose(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}, std::string* error = nullptr)
+    // asserts p(args) about the current scope (a one-call observation is opened when no scope is open) with the direct
+    // support reported by the tool (in [0, 1]; 1 when the tool reports none); an assertion disclosed again keeps the
+    // largest support reported for it
+    bool Disclose(PredicateId p, std::span<const ArgValue> args, std::string_view explanation, std::string* error = nullptr, double support = 1.0);
+    bool Disclose(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}, std::string* error = nullptr, double support = 1.0)
     {
-        return Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, error);
+        return Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, error, support);
     }
 
-    // engine-internal: inserts a ground assertion (built-ins allowed) into the open scope
+    // engine-internal: inserts a ground assertion (built-ins allowed) into the open scope, at full support
     bool AssertGround(PredicateId p, std::span<const ConstantId> args);
 
     // --- the disclosure step Gamma_i ->beta_i Gamma_i+1 ---------------------------------------------------------
@@ -215,9 +221,10 @@ class DisclosureSession
     {
         return beta < completed.size() && completed[beta] != 0;
     }
+    // K_i = (Gamma_i, mu_i) as a snapshot of the log
     inline KnowledgeState State() const
     {
-        return { gamma.Size() };
+        return { gamma.Size(), gamma.SupportLogSize() };
     }
     inline KnowledgeState InitialState() const
     {
@@ -244,10 +251,14 @@ class DisclosureSession
     {
         return decisionValid;
     }
+    // the reason the session was frozen (None while it accepts transitions)
     inline StopReason GetStopReason() const
     {
         return stopReason;
     }
+    // the reason the process stopped as the chapter reads it: the frozen reason, or NoSelectableActions while the loop
+    // over A cannot continue (nothing is selectable) although the session is not frozen
+    StopReason CurrentStopReason() const;
     inline uint64 Generation() const
     {
         return generation;
@@ -257,7 +268,7 @@ class DisclosureSession
         return policy;
     }
     DisclosureResult Result() const;
-    // Gamma_i: the knowledge state after transition t
+    // K_i: the knowledge state after transition t
     KnowledgeState StateAfter(uint32 transition) const;
 
     inline const Signature& GetSignature() const

@@ -1,7 +1,8 @@
 #pragma once
 
-// Gamma |-_R gamma (assertion entailment, semi-naive Cl_R) and Gamma ||-_{R,A} beta (action entailment:
-// Enabled / Completed / Selectable).
+// Gamma |-_R gamma (assertion entailment, semi-naive Cl_R) together with the support model (the annotated closure
+// Fix(b): contribution w_r (x) mu(premises) per rule instance, aggregation by maximum over distinct instances), and
+// Gamma ||-_{R,A} beta (action entailment: Enabled / Completed / Selectable, presence only).
 
 #include "DerivationIndex.hpp"
 #include "GroundAction.hpp"
@@ -158,7 +159,8 @@ class Join
 };
 
 struct ClosureResult {
-    uint32 derived{ 0 };
+    uint32 derived{ 0 }; // new assertions
+    uint32 raised{ 0 };  // existing assertions whose support was raised by a better derivation
     uint32 rounds{ 0 };
     bool limitReached{ false }; // MAX_DERIVED_PER_STEP: the closure is sound but incomplete
 };
@@ -166,14 +168,27 @@ struct ClosureResult {
 class AssertionEntailment
 {
   public:
-    // Cl_R by semi-naive evaluation of the delta [deltaBegin, |Gamma|). Derived assertions are recorded in dt with
-    // kind Rule (premises = instantiated body) and the given transition index. fireGroundRules: also apply the rules with an
-    // empty body (once per session). Derived heads are buffered and inserted at the end of each round, so no posting
-    // list is modified while a join iterates over it.
+    // The annotated closure Fix(b) by semi-naive evaluation: the delta is the new assertions [deltaBegin, |Gamma|) plus
+    // `raised`, the existing assertions whose support was raised before the call (a direct re-disclosure). Every rule
+    // instance with a premise in the delta is evaluated: its contribution is w_r (x) mu(premise_1) (x) .. (x) mu(premise_n)
+    // (the (x) of h.profile); a head that is absent is inserted with that support and recorded in dt (kind Rule, premises
+    // = the instantiated body, the given transition); a head that is present with a smaller support is raised, its record
+    // is replaced and it joins the delta of the next round. fireGroundRules: also apply the rules with an empty body
+    // (contribution w_r; once per session). Heads are buffered per round and inserted at its end (the best contribution
+    // per head), so no posting list is modified while a join iterates over it. Terminates: Gamma is finite (no function
+    // symbols) and every raise strictly increases a support attained by a simple derivation tree.
     static ClosureResult Close(
-          AssertionBase& gamma, const Specification& h, uint32 deltaBegin, DerivationIndex& dt, uint32 transition, uint32 maxDerived, bool fireGroundRules);
+          AssertionBase& gamma,
+          const Specification& h,
+          uint32 deltaBegin,
+          std::span<const AssertionId> raised,
+          DerivationIndex& dt,
+          uint32 transition,
+          uint32 maxDerived,
+          bool fireGroundRules);
 
-    // reference implementation (tests, benchmarks): naive fixpoint over all rules and all assertions (no derivations)
+    // reference implementation (tests, benchmarks): the literal iteration of the support operator F_b over all rules
+    // and all assertions until nothing changes (no derivations recorded)
     static ClosureResult CloseNaive(AssertionBase& gamma, const Specification& h, uint32 maxDerived);
 };
 

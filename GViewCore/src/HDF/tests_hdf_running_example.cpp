@@ -40,14 +40,15 @@ constexpr std::string_view RUNNING_EXAMPLE_SPEC = R"JSON({
     { "name": "ContainsDomain", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "d", "sort": "Domain" } ], "denotation": "{x} contains the domain {d}" },
     { "name": "UsesCryptoWallets", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} accesses crypto wallets" },
     { "name": "UsesNetworkAPIs", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} uses network APIs" },
-    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ], "denotation": "{x} has maliciousness {score}" },
-    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ], "denotation": "{x} has benignity {score}" }
+    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has maliciousness" },
+    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has benignity" }
   ],
   "verdicts": [ "HasMaliciousness", "HasBenignity" ],
   "assertion_rules": [
     { "name": "CryptoStealer", "body": [ "ContainsDomain(x, \"http://SomeMaliciousExample.net\")", "UsesCryptoWallets(x)", "UsesNetworkAPIs(x)" ],
-      "head": "HasMaliciousness(x, 0.75)", "explanation": "contacts a known malicious domain, accesses crypto wallets and uses network APIs" }
+      "head": "HasMaliciousness(x)", "strength": 0.75, "explanation": "contacts a known malicious domain, accesses crypto wallets and uses network APIs" }
   ],
+  "support": { "profile": "max-min" },
   "action_rules": [
     { "name": "ConnectionsOfCapture", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" },
     { "name": "DataOfConnection", "body": [ "ExtractedFrom(c, x)", "IsPCAP(x)" ], "head": "ExtractConnectionData(c)" },
@@ -194,7 +195,7 @@ const std::vector<PlannedStep> PLAN = {
     { "CheckSuspicDetails",
       "s5",
       { "ContainsDomain(s5, \"http://SomeMaliciousExample.net\")", "UsesCryptoWallets(s5)", "UsesNetworkAPIs(s5)" },
-      { "HasMaliciousness(s5, 0.75)" } },
+      { "HasMaliciousness(s5) @ 0.75" } },
 };
 
 SubjectId FindSubject(const DisclosureSession& s, std::string_view shortId)
@@ -252,13 +253,13 @@ std::vector<std::string> ChapterDisclosed(const DisclosureSession& s, const Disc
     return atoms;
 }
 
-// what Cl_R added: [disclosedEnd (+1 when D_beta is present), toCount)
+// what Fix(b) added: [disclosedEnd (+1 when D_beta is present), toCount), each with its support when below 1
 std::vector<std::string> Derived(const DisclosureSession& s, const DisclosureTransition& tr)
 {
     std::vector<std::string> atoms;
     const AssertionId from = tr.completionAssertion != INVALID_ASSERTION_ID ? tr.completionAssertion + 1 : tr.disclosedEnd;
     for (AssertionId a = from; a < tr.toCount; a++)
-        atoms.push_back(ShortAtom(s, a));
+        atoms.push_back(ShortAtom(s, a) + Denotation::SupportSuffix(s, a));
     return atoms;
 }
 
@@ -344,11 +345,16 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     REQUIRE(s.Trace().ActionCount() == 10); // beta_0 .. beta_9 => Gamma_10
     REQUIRE(tool.selectionsSeen == 2);      // rows 6 and 7 are ReanalyzeSelection with a selected fragment
 
-    // HasMaliciousness(s5, 0.75) in Gamma_10
+    // HasMaliciousness(s5) @ 0.75 in K_10: the strength of the verdict rule carried over unchanged (every premise at 1)
     const auto s5              = FindSubject(s, "s5");
-    const ConstantId verdict[] = { s.SubjectConstant(s5), *spec->pool.InternReal(spec->signature.realSort, 0.75) };
-    REQUIRE(s.Gamma().Contains(spec->signature.predicates.Find("HasMaliciousness"), verdict));
-    REQUIRE(s.Gamma().Size() == 44); // |Gamma_10|
+    const ConstantId verdict[] = { s.SubjectConstant(s5) };
+    const auto verdictId       = s.Gamma().Find(spec->signature.predicates.Find("HasMaliciousness"), verdict);
+    REQUIRE(verdictId != INVALID_ASSERTION_ID);
+    REQUIRE(s.Gamma().Support(verdictId) == 0.75);
+    REQUIRE(s.Gamma().Size() == 44);          // |Gamma_10|
+    REQUIRE(s.Gamma().SupportLogSize() == 0); // every assertion was disclosed at support 1 and derived once
+    for (AssertionId a = 0; a < s.Gamma().Size(); a++)
+        REQUIRE((a == verdictId ? s.Gamma().Support(a) == 0.75 : s.Gamma().Support(a) == 1.0));
 
     // I(Gamma_10, tau_s0) is conclusive: the process stops by itself after beta_9 with (Gamma_10, tau_s0);
     // I = Malicious via s0 -> c2 -> s2 -> s3 -> s4 -> s5
@@ -370,15 +376,16 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     REQUIRE(
           md.find("I_subj(DecodedBase64Data) = Malicious, propagated to networkTraffic.pcap along networkTraffic.pcap -> Connection2 -> "
                   "Connection2Data -> SuspiciousXMLFragment -> Base64Candidate -> DecodedBase64Data") != std::string::npos);
-    REQUIRE(md.find("HasMaliciousness(DecodedBase64Data, .) = max{0.75} = 0.75 >= 0.70 [holds]") != std::string::npos);
-    REQUIRE(md.find("no HasBenignity(DecodedBase64Data, c) with c >= 0.70 [holds: no assertion]") != std::string::npos);
+    REQUIRE(md.find("HasMaliciousness(DecodedBase64Data) @ 0.75 >= 0.70 [holds]") != std::string::npos);
+    REQUIRE(md.find("no HasBenignity(DecodedBase64Data) with support >= 0.70 [holds: absent]") != std::string::npos);
+    REQUIRE(md.find("support: 0.75 (x) 1.00 (x) 1.00 (x) 1.00 = 0.75 (max-min)") != std::string::npos);
     REQUIRE(
           md.find("networkTraffic.pcap -> Connection2 -> Connection2Data -> SuspiciousXMLFragment -> Base64Candidate -> DecodedBase64Data") !=
           std::string::npos);
     REQUIRE(md.find("## Stop reason\nconclusive") != std::string::npos);
     // one witness: the DT of HasMaliciousness(s5, 0.75) reaches back to the initial extraction of s0 through the enabling premises
     REQUIRE(e.witnesses.size() == 1);
-    REQUIRE(ShortAtom(s, e.witnesses[0].first) == "HasMaliciousness(s5, 0.75)");
+    REQUIRE(ShortAtom(s, e.witnesses[0].first) == "HasMaliciousness(s5)");
     bool reachesRoot = false;
     for (const auto& node : e.witnesses[0].second.nodes)
         reachesRoot |= s.Derivations().Get(node.assertion).kind == DerivationKind::InitialExtraction;
@@ -412,8 +419,8 @@ TEST_CASE("hdf: running example stopped before step 10 is Inconclusive", "[hdf][
     const auto md = ExplanationFormatter::ToMarkdown(e, spec->interpretation);
     REQUIRE(md.find("reason: no label satisfied") != std::string::npos);
     REQUIRE(md.find("Malicious (propagating) fails for all 8 subjects of the provenance tree:") != std::string::npos);
-    REQUIRE(md.find("    HasMaliciousness(DecodedBase64Data, .) missing [fails]") != std::string::npos);
-    REQUIRE(md.find("  Benign: HasBenignity(networkTraffic.pcap, .) missing [fails]") != std::string::npos);
+    REQUIRE(md.find("    HasMaliciousness(DecodedBase64Data) absent [fails]") != std::string::npos);
+    REQUIRE(md.find("  Benign: HasBenignity(networkTraffic.pcap) absent [fails]") != std::string::npos);
     REQUIRE(md.find("core stop reason: manual stop") != std::string::npos);
     REQUIRE(s.Result().stopReason == StopReason::ManualStop);
     // CheckSuspicDetails(s5) was selectable when the analyst stopped

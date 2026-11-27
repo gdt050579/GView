@@ -1,11 +1,13 @@
 #pragma once
 
-// The disclosure trace tau_X = (Gamma_0 ->beta_0 Gamma_1 ->beta_1 ... Gamma_n). Knowledge states are prefixes of the
-// append-only AssertionBase, so a transition only stores index ranges of the log:
+// The disclosure trace tau_X = (K_0 ->beta_0 K_1 ->beta_1 ... K_n), K_i = (Gamma_i, mu_i). Knowledge states are prefixes of
+// the append-only AssertionBase (assertions and support log), so a transition only stores index ranges of the log:
 //   [fromCount, disclosedBegin)          - empty (kept for the formal reading: Gamma_i = [0, fromCount))
-//   [disclosedBegin, disclosedEnd)       - Gamma_beta (what the tool disclosed while executing beta)
+//   [disclosedBegin, disclosedEnd)       - Gamma_beta (what the tool disclosed while executing beta, with b_beta)
 //   completionAssertion                  - D_beta = { Done_a(c1..ck) } (successful non-repeatable actions only)
-//   [disclosedEnd(+1), toCount)          - what Cl_R derived; Gamma_i+1 = [0, toCount)
+//   [disclosedEnd(+1), toCount)          - what Fix(b) derived; Gamma_i+1 = [0, toCount)
+//   [supportLogFrom, supportLogTo)       - the support raises of existing assertions (direct re-disclosure or a better
+//                                          derivation); mu_i+1 = the supports after supportLogTo entries
 
 #include "Term.hpp"
 
@@ -13,8 +15,10 @@
 
 namespace GView::HDF
 {
+// K_i = (Gamma_i, mu_i) as a snapshot of the log (8 bytes)
 struct KnowledgeState {
-    uint32 assertionCount{ 0 }; // Gamma_i = AssertionBase[0, assertionCount)
+    uint32 assertionCount{ 0 };  // Gamma_i = AssertionBase[0, assertionCount)
+    uint32 supportLogCount{ 0 }; // mu_i = AssertionBase::SupportAt(., supportLogCount)
 };
 
 enum class TransitionKind : uint8 {
@@ -37,9 +41,11 @@ struct DisclosureTransition {
     uint32 disclosedEnd{ 0 };
     AssertionId completionAssertion{ INVALID_ASSERTION_ID };
     uint32 toCount{ 0 };
+    uint32 supportLogFrom{ 0 };
+    uint32 supportLogTo{ 0 };
     int64 timestamp{ 0 }; // milliseconds since the epoch
 };
-static_assert(sizeof(DisclosureTransition) == 48, "DisclosureTransition layout changed");
+static_assert(sizeof(DisclosureTransition) == 56, "DisclosureTransition layout changed");
 
 class DisclosureTrace
 {

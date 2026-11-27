@@ -327,12 +327,25 @@ namespace
                 d.Error(path, "must be an object");
                 continue;
             }
-            WarnUnknownKeys(entry, { "name", "body", "head", "explanation", "description" }, path, d);
+            WarnUnknownKeys(entry, { "name", "body", "head", "strength", "explanation", "description" }, path, d);
             auto name        = GetString(entry, "name", path, d, true);
             auto head        = GetString(entry, "head", path, d, true);
             auto explanation = GetString(entry, "explanation", path, d, false);
             if (!name || !head)
                 continue;
+            // the strength w in (0, 1] of an assertion rule (1 when absent); action rules have none
+            double strength = 1.0;
+            if (auto s = entry.find("strength"); s != entry.end()) {
+                if (actionRules) {
+                    d.Error(Path(path, "strength"), "action rules have no strength (an action is enabled or not)");
+                    continue;
+                }
+                if (!s->is_number()) {
+                    d.Error(Path(path, "strength"), "must be a number in (0, 1]");
+                    continue;
+                }
+                strength = s->get<double>();
+            }
             std::vector<ParsedLiteral> body;
             bool ok = true;
             if (auto b = entry.find("body"); b != entry.end()) {
@@ -364,9 +377,10 @@ namespace
                 d.Error(Path(path, "head"), error);
                 continue;
             }
-            const bool added = actionRules
-                                     ? spec.specification.AddActionRule(*name, body, parsedHead, explanation.value_or(""), spec.signature, spec.pool, error)
-                                     : spec.specification.AddAssertionRule(*name, body, parsedHead, explanation.value_or(""), spec.signature, spec.pool, error);
+            const bool added =
+                  actionRules
+                        ? spec.specification.AddActionRule(*name, body, parsedHead, explanation.value_or(""), spec.signature, spec.pool, error)
+                        : spec.specification.AddAssertionRule(*name, body, parsedHead, explanation.value_or(""), strength, spec.signature, spec.pool, error);
             if (!added)
                 d.Error(path, error);
         }
@@ -514,44 +528,23 @@ namespace
         }
     }
 
-    void LoadCombination(const ordered_json& section, LoadedSpecification& spec, Diagnostics& d)
+    // "support": { "profile": "max-min" | "max-product" } - the propagation profile of the support model ((x) = min or *)
+    void LoadSupport(const ordered_json& doc, LoadedSpecification& spec, Diagnostics& d)
     {
-        auto& interpretation = spec.interpretation;
-        auto it              = section.find("combination");
-        if (it == section.end())
+        auto it = doc.find("support");
+        if (it == doc.end())
             return;
-        if (!it->is_array()) {
-            d.Error("interpretation.combination", "must be an array");
+        if (!it->is_object()) {
+            d.Error("support", "must be an object { \"profile\": \"max-min\" | \"max-product\" }");
             return;
         }
-        for (size_t i = 0; i < it->size(); i++) {
-            const auto& entry = (*it)[i];
-            const auto path   = Path("interpretation.combination", i);
-            if (!entry.is_object()) {
-                d.Error(path, "must be an object");
-                continue;
-            }
-            WarnUnknownKeys(entry, { "predicate", "aggregate", "description" }, path, d);
-            auto predicate = GetString(entry, "predicate", path, d, true);
-            auto aggregate = GetString(entry, "aggregate", path, d, true);
-            if (!predicate || !aggregate)
-                continue;
-            const auto p = ReadVerdictPredicate(*predicate, Path(path, "predicate"), spec, d);
-            if (!p)
-                continue;
-            bool duplicate = false;
-            for (const auto& c : interpretation.combinations)
-                duplicate |= c.predicate == *p;
-            if (duplicate) {
-                d.Error(Path(path, "predicate"), "the combination of '" + *predicate + "' is configured twice");
-                continue;
-            }
-            const auto f = AggregateFunctionFromName(*aggregate);
-            if (!f) {
-                d.Error(Path(path, "aggregate"), "unknown aggregate '" + *aggregate + "' (max, min, mean, noisy_or)");
-                continue;
-            }
-            interpretation.combinations.push_back({ *p, *f });
+        WarnUnknownKeys(*it, { "profile", "description" }, "support", d);
+        if (auto profile = GetString(*it, "profile", "support", d, false); profile.has_value()) {
+            const auto p = PropagationProfileFromName(*profile);
+            if (p)
+                spec.specification.profile = *p;
+            else
+                d.Error("support.profile", "unknown propagation profile '" + *profile + "' (max-min, max-product)");
         }
     }
 
@@ -575,7 +568,11 @@ namespace
         if (it->contains("fallback"))
             d.Error("interpretation.fallback", "removed: Inconclusive is the fallback (added by the framework)");
         if (it->contains("verdicts"))
-            d.Error("interpretation.verdicts", "removed: use \"combination\" (score combination) and \"labels\" (label conditions)");
+            d.Error("interpretation.verdicts", "removed: use \"labels\" (label conditions over the support of the verdict assertions)");
+        if (it->contains("combination"))
+            d.Error(
+                  "interpretation.combination",
+                  "removed: the support model aggregates the derivations of a verdict assertion in the core (maximum); a clause reads its support");
 
         // Omega_c: the conclusive labels; Inconclusive is appended by the framework
         auto outcomes = it->find("outcomes");
@@ -621,7 +618,6 @@ namespace
                 interpretation.outcomes.inconclusiveAlias = *alias;
         }
 
-        LoadCombination(*it, spec, d);
         LoadLabels(*it, spec, d);
         for (uint8 o = 0; o < interpretation.outcomes.inconclusiveIndex; o++)
             if (!interpretation.ConditionOf(o))
@@ -738,7 +734,17 @@ std::unique_ptr<LoadedSpecification> LoadSpecification(const ordered_json& doc, 
     }
     WarnUnknownKeys(
           doc,
-          { "$schema", "description", "sorts", "predicates", "actions", "verdicts", "assertion_rules", "action_rules", "interpretation", "stopping" },
+          { "$schema",
+            "description",
+            "sorts",
+            "predicates",
+            "actions",
+            "verdicts",
+            "assertion_rules",
+            "action_rules",
+            "support",
+            "interpretation",
+            "stopping" },
           "",
           d);
     LoadSorts(doc, *spec, d);
@@ -748,6 +754,7 @@ std::unique_ptr<LoadedSpecification> LoadSpecification(const ordered_json& doc, 
     LoadRules(doc, *spec, d, false);
     LoadRules(doc, *spec, d, true);
     spec->specification.AddBuiltinRules(spec->signature, spec->pool);
+    LoadSupport(doc, *spec, d);
     LoadInterpretation(doc, *spec, d);
     LoadStopping(doc, *spec, d);
     spec->specification.Compile(spec->signature);

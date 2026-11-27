@@ -11,15 +11,25 @@ DisclosureSink::DisclosureSink(DisclosureSession* owner, Subject selfSubject) : 
 
 bool DisclosureSink::Assert(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation)
 {
-    return Assert(p, std::span<const ArgValue>(args.begin(), args.size()), explanation);
+    return Assert(p, std::span<const ArgValue>(args.begin(), args.size()), 1.0, explanation);
 }
 
 bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, std::string_view explanation)
 {
+    return Assert(p, args, 1.0, explanation);
+}
+
+bool DisclosureSink::Assert(PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation)
+{
+    return Assert(p, std::span<const ArgValue>(args.begin(), args.size()), support, explanation);
+}
+
+bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, double support, std::string_view explanation)
+{
     if (!session)
         return false;
     std::string error;
-    if (!session->Disclose(p, args, explanation, &error)) {
+    if (!session->Disclose(p, args, explanation, &error, support)) {
         LOG_ERROR("HDF: DisclosureSink::Assert rejected: %s", error.c_str());
         return false;
     }

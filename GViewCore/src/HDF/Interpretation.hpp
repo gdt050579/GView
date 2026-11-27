@@ -1,17 +1,22 @@
 #pragma once
 
-// I : (Gamma_n, tau_X) -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
-// Omega_c, each with a condition = conjunction of clauses over the combined verdict scores of one subject:
-//   presence  exists V(Y, c): c OP t        absence  not exists V(Y, c): c OP t        OP in { >=, >, <=, < }
-// Absence is evaluated by the interpretation on Gamma_n (it is not negation in the calculus). Three stages:
-//   1. Combine:   per (V, Y) the scores of the V(Y, c) assertions are combined (max | min | mean | noisy_or, default max)
+// I : (K_n, tau_X) -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
+// Omega_c, each with a condition = conjunction of clauses over the support mu_n(V(Y)) of the verdict assertions of one
+// subject (one assertion per verdict predicate and subject: the support model already aggregated every derivation):
+//   presence  V(Y) present and mu(V(Y)) OP t      absence  no V(Y) present with mu(V(Y)) OP t      OP in { >=, >, <=, < }
+// An absence clause also holds when V(Y) is absent (absent is not "present at support 0"); it is evaluated by the
+// interpretation on K_n, it is not negation in the calculus. Three stages:
+//   1. Read:      per (V, Y) the support of V(Y), when the assertion is present
 //   2. Evaluate:  I_subj(Y): exactly one label holds -> that label; none -> Inconclusive (no label satisfied);
 //                 several -> Inconclusive (conflict). Labels are evaluated in declaration order, no priority is applied.
 //   3. Aggregate: over subjects(X) = { X } u descendants of X along ExtractedFrom, through a replaceable hook. Default: a
 //                 propagating label (Malicious) holds for X when it holds for any Y; a non-propagating label (Benign) holds
 //                 for X when I_subj(X) is that label and no propagating label holds for any Y; exactly-one rule again.
+// Settlement: a label settles immediately or at exhaustion (nothing selectable); a label that holds but is not settled
+// is provisional, and the outcome of a *finished* analysis with a provisional label is Inconclusive (the explanation
+// reports the provisional label and the exploration left incomplete).
 // Inconclusive is added by the framework: it has no condition and carries a structured reason; an instantiation may only
-// give it a display alias. Nothing here is an assertion rule: the interpretation reads Gamma_n, it never writes it.
+// give it a display alias. Nothing here is an assertion rule: the interpretation reads K_n, it never writes it.
 
 #include "AssertionBase.hpp"
 #include "Signature.hpp"
@@ -55,10 +60,7 @@ struct OutcomeSet {
     }
 };
 
-enum class AggregateFunction : uint8 { Max = 0, Min, Mean, NoisyOr };
 enum class ComparisonOperator : uint8 { GreaterEqual = 0, Greater, LessEqual, Less };
-std::string_view AggregateFunctionName(AggregateFunction f);
-std::optional<AggregateFunction> AggregateFunctionFromName(std::string_view name);
 std::string_view ComparisonOperatorName(ComparisonOperator op);
 std::optional<ComparisonOperator> ComparisonOperatorFromName(std::string_view name);
 
@@ -86,33 +88,25 @@ struct LabelCondition {
     std::vector<Clause> clauses;
 };
 
-// how the scores of several V(Y, c_i) are combined before the interpretation reads them (default: max)
-struct ScoreCombination {
-    PredicateId predicate{ INVALID_PREDICATE_ID };
-    AggregateFunction aggregate{ AggregateFunction::Max };
-};
-
 enum class SubjectAggregationKind : uint8 { Default = 0, Strict };
 std::string_view SubjectAggregationKindName(SubjectAggregationKind kind);
 std::optional<SubjectAggregationKind> SubjectAggregationKindFromName(std::string_view name);
 
 // ---- results ------------------------------------------------------------------------------------------------------
 
-// the combined score of (V, Y); only produced when at least one V(Y, c) is in Gamma
-struct CombinedScore {
+// mu_n(V(Y)): the support of the verdict assertion V(Y); only produced when V(Y) is in Gamma
+struct VerdictSupport {
     PredicateId predicate{ INVALID_PREDICATE_ID };
-    double score{ 0.0 };
-    uint32 count{ 0 };                             // V(Y, c) assertions combined
-    AssertionId strongest{ INVALID_ASSERTION_ID }; // the highest raw score (its DT is shown)
-    AggregateFunction aggregate{ AggregateFunction::Max };
+    double support{ 0.0 };
+    AssertionId assertion{ INVALID_ASSERTION_ID }; // V(Y) (its DT is the one that attains the support)
 };
 
 struct ClauseEvaluation {
     uint32 clause{ 0 };
     bool holds{ false };
-    bool present{ false };                       // a V(Y, c) assertion exists
-    double score{ 0.0 };                         // the combined score (when present)
-    AssertionId witness{ INVALID_ASSERTION_ID }; // the strongest V(Y, c) (INVALID when absent)
+    bool present{ false };                       // V(Y) is in Gamma
+    double support{ 0.0 };                       // mu_n(V(Y)) (when present)
+    AssertionId witness{ INVALID_ASSERTION_ID }; // V(Y) (INVALID when absent)
 };
 
 struct LabelEvaluation {
@@ -122,7 +116,8 @@ struct LabelEvaluation {
     std::vector<ClauseEvaluation> clauses;
 };
 
-enum class InconclusiveReason : uint8 { None = 0, NoLabelSatisfied, Conflict, NotEvaluated };
+// Provisional: the analysis finished while a conclusive label held but was not settled (exploration incomplete)
+enum class InconclusiveReason : uint8 { None = 0, NoLabelSatisfied, Conflict, NotEvaluated, Provisional };
 std::string_view InconclusiveReasonName(InconclusiveReason reason);
 
 // I_subj(Y)
@@ -130,20 +125,21 @@ struct SubjectDecision {
     SubjectId subject{ INVALID_SUBJECT_ID };
     Outcome outcome;
     InconclusiveReason reason{ InconclusiveReason::NotEvaluated };
-    std::vector<LabelEvaluation> labels; // one per label condition, in declaration order
-    std::vector<CombinedScore> scores;   // one per verdict predicate with at least one assertion about Y
+    std::vector<LabelEvaluation> labels;  // one per label condition, in declaration order
+    std::vector<VerdictSupport> supports; // one per verdict predicate whose assertion about Y is present
 
-    const CombinedScore* FindScore(PredicateId p) const;
+    const VerdictSupport* FindSupport(PredicateId p) const;
     const LabelEvaluation* FindLabel(uint8 outcome) const;
 };
 
-// I(Gamma_n, tau_X)
+// I(K_n, tau_X)
 struct InterpretationDecision {
     Outcome outcome;
     InconclusiveReason reason{ InconclusiveReason::NotEvaluated };
     bool conclusive{ false };                   // outcome != Inconclusive
     bool settled{ false };                      // conclusive and (settle == Immediate or nothing is selectable)
-    SettleMode settle{ SettleMode::Immediate }; // the settle mode of the decided label (when conclusive)
+    SettleMode settle{ SettleMode::Immediate }; // the settle mode of the decided (or provisional) label
+    uint8 provisionalLabel{ 0 };                // the label that held when the analysis finished (reason == Provisional)
     uint32 selectableCount{ 0 };                // |Selectable(Gamma_i)| the decision was evaluated with
     SubjectId input{ INVALID_SUBJECT_ID };      // X
     SubjectId deciding{ INVALID_SUBJECT_ID };   // the Y whose per-subject outcome decided (== input when not propagated)
@@ -199,23 +195,21 @@ class Interpretation
   public:
     OutcomeSet outcomes;
     std::vector<PredicateId> verdictPredicates; // V: the only predicates the interpretation reads
-    std::vector<ScoreCombination> combinations; // explicit entries; Combination(p) is max when absent
     std::vector<LabelCondition> labels;         // at most one condition per conclusive outcome, in declaration order
     SubjectAggregationKind aggregation{ SubjectAggregationKind::Default };
 
     // Omega = { Inconclusive }, no labels (HDF.json without an interpretation section)
     void SetDefault();
-    static double Aggregate(AggregateFunction f, std::span<const double> scores);
-    static bool Compare(ComparisonOperator op, double score, double value);
-    AggregateFunction Combination(PredicateId p) const;
+    static bool Compare(ComparisonOperator op, double support, double value);
     const LabelCondition* ConditionOf(uint8 outcome) const;
     // the hook selected by `aggregation`
     const SubjectAggregationInterface& DefaultHook() const;
 
     // I_subj(Y)
     SubjectDecision InterpretSubject(const AssertionBase& gamma, const Signature& signature, const ConstantPool& pool, SubjectId y, ConstantId yConstant) const;
-    // I(Gamma, X) over the provenance tree of x (x and its descendants); hook == nullptr: the hook of `aggregation`.
-    // selectableCount = |Selectable(Gamma_i)| of the session (it only decides whether an Exhaustion label is settled)
+    // I(K, X) over the provenance tree of x (x and its descendants); hook == nullptr: the hook of `aggregation`.
+    // selectableCount = |Selectable(Gamma_i)| of the session (it only decides whether an Exhaustion label is settled);
+    // finished: the analysis has stopped, so a label that holds but is not settled becomes Inconclusive (Provisional)
     InterpretationDecision Interpret(
           const AssertionBase& gamma,
           const Signature& signature,
@@ -223,7 +217,8 @@ class Interpretation
           const SubjectRegistry& registry,
           SubjectId x,
           uint32 selectableCount,
-          const SubjectAggregationInterface* hook = nullptr) const;
+          const SubjectAggregationInterface* hook = nullptr,
+          bool finished                           = false) const;
     // Inconclusive / NotEvaluated for x (the decision of a session that has not been interpreted yet)
     InterpretationDecision NotEvaluated(SubjectId x) const;
 };

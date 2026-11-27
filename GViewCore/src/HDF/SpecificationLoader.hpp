@@ -1,6 +1,7 @@
 #pragma once
 
-// HDF.json -> Signature (Sigma), ConstantPool (C), Specification (H = (R, A, V)), Interpretation (I) and StoppingPolicy (pi).
+// HDF.json -> Signature (Sigma), ConstantPool (C), Specification (H = (R, A, V) with the rule strengths and the propagation
+// profile of the support model), Interpretation (I) and StoppingPolicy (pi).
 // nlohmann::ordered_json, parsed without exceptions; every problem becomes a Diagnostic with its JSON path.
 
 #include "DisclosureSession.hpp"

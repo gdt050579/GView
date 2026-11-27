@@ -1307,6 +1307,10 @@ namespace HDF
         // false (and LOG_ERROR) on unknown predicate, wrong arity, value not representable in the declared sort, invalid subject
         bool Assert(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {});
         bool Assert(PredicateId p, std::span<const ArgValue> args, std::string_view explanation = {});
+        // the same with a direct support in [0, 1] (how much the tool trusts the observation; an assertion asserted
+        // without a support has support 1); an assertion asserted twice keeps the largest support reported for it
+        bool Assert(PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation = {});
+        bool Assert(PredicateId p, std::span<const ArgValue> args, double support, std::string_view explanation = {});
         // a fresh Subject constant y with ExtractedFrom(y, parent) and HasName(y, name); a window opened for it by the
         // executor (OpenBuffer / OpenItem) attaches to y
         Subject CreateSubject(std::string_view name, Subject parent);
@@ -1346,11 +1350,13 @@ namespace HDF
         // of their owner subject closes.
         virtual bool RegisterActionExecutor(ActionId a, Subject owner, Reference<ActionExecutorInterface> executor) = 0;
         virtual void UnregisterActionExecutor(Reference<ActionExecutorInterface> executor)                          = 0;
-        // an observation of subject s (inside the current scope, or a one-call observation when no scope is open)
-        virtual bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}) = 0;
-        virtual ObservationScope BeginObservation(Subject s, std::string_view label)                                             = 0;
-        virtual void ShowWindow()                                                                                                = 0;
-        virtual ~EngineInterface()                                                                                               = default;
+        // an observation of subject s (inside the current scope, or a one-call observation when no scope is open); the
+        // second form attaches a direct support in [0, 1] (the first form discloses at support 1)
+        virtual bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {})                 = 0;
+        virtual bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation = {}) = 0;
+        virtual ObservationScope BeginObservation(Subject s, std::string_view label)                                                             = 0;
+        virtual void ShowWindow()                                                                                                                = 0;
+        virtual ~EngineInterface()                                                                                                               = default;
 
         static inline bool IsValid(PredicateId id)
         {

@@ -200,13 +200,18 @@ Reference<AppCUI::Controls::Window> Engine::WindowOf(SubjectId s) const
 
 bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation)
 {
+    return Disclose(s, p, args, 1.0, explanation);
+}
+
+bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation)
+{
     auto* session = SessionOf(s);
     if (!session) {
         LOG_ERROR("HDF: Disclose on an unknown subject");
         return false;
     }
     std::string error;
-    if (!session->Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, &error)) {
+    if (!session->Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, &error, support)) {
         LOG_ERROR("HDF: disclosure rejected: %s", error.c_str());
         return false;
     }

@@ -13,34 +13,6 @@ std::optional<uint8> OutcomeSet::Find(std::string_view label) const
     return std::nullopt;
 }
 
-std::string_view AggregateFunctionName(AggregateFunction f)
-{
-    switch (f) {
-    case AggregateFunction::Max:
-        return "max";
-    case AggregateFunction::Min:
-        return "min";
-    case AggregateFunction::Mean:
-        return "mean";
-    case AggregateFunction::NoisyOr:
-        return "noisy_or";
-    }
-    return "?";
-}
-
-std::optional<AggregateFunction> AggregateFunctionFromName(std::string_view name)
-{
-    if (name == "max")
-        return AggregateFunction::Max;
-    if (name == "min")
-        return AggregateFunction::Min;
-    if (name == "mean")
-        return AggregateFunction::Mean;
-    if (name == "noisy_or")
-        return AggregateFunction::NoisyOr;
-    return std::nullopt;
-}
-
 std::string_view ComparisonOperatorName(ComparisonOperator op)
 {
     switch (op) {
@@ -120,13 +92,15 @@ std::string_view InconclusiveReasonName(InconclusiveReason reason)
         return "conflict";
     case InconclusiveReason::NotEvaluated:
         return "not evaluated";
+    case InconclusiveReason::Provisional:
+        return "provisional label, exploration incomplete";
     }
     return "?";
 }
 
-const CombinedScore* SubjectDecision::FindScore(PredicateId p) const
+const VerdictSupport* SubjectDecision::FindSupport(PredicateId p) const
 {
-    for (const auto& s : scores)
+    for (const auto& s : supports)
         if (s.predicate == p)
             return &s;
     return nullptr;
@@ -247,58 +221,23 @@ void Interpretation::SetDefault()
     outcomes.labels            = { "Inconclusive" };
     outcomes.inconclusiveIndex = 0;
     outcomes.inconclusiveAlias.clear();
-    combinations.clear();
     labels.clear();
     aggregation = SubjectAggregationKind::Default;
 }
 
-double Interpretation::Aggregate(AggregateFunction f, std::span<const double> scores)
-{
-    if (scores.empty())
-        return 0.0;
-    switch (f) {
-    case AggregateFunction::Max:
-        return *std::max_element(scores.begin(), scores.end());
-    case AggregateFunction::Min:
-        return *std::min_element(scores.begin(), scores.end());
-    case AggregateFunction::Mean: {
-        double sum = 0.0;
-        for (const auto s : scores)
-            sum += s;
-        return sum / static_cast<double>(scores.size());
-    }
-    case AggregateFunction::NoisyOr: {
-        // 1 - prod(1 - s_i), scores clamped to [0, 1]
-        double product = 1.0;
-        for (const auto s : scores)
-            product *= 1.0 - std::clamp(s, 0.0, 1.0);
-        return 1.0 - product;
-    }
-    }
-    return 0.0;
-}
-
-bool Interpretation::Compare(ComparisonOperator op, double score, double value)
+bool Interpretation::Compare(ComparisonOperator op, double support, double value)
 {
     switch (op) {
     case ComparisonOperator::GreaterEqual:
-        return score >= value;
+        return support >= value;
     case ComparisonOperator::Greater:
-        return score > value;
+        return support > value;
     case ComparisonOperator::LessEqual:
-        return score <= value;
+        return support <= value;
     case ComparisonOperator::Less:
-        return score < value;
+        return support < value;
     }
     return false;
-}
-
-AggregateFunction Interpretation::Combination(PredicateId p) const
-{
-    for (const auto& c : combinations)
-        if (c.predicate == p)
-            return c.aggregate;
-    return AggregateFunction::Max;
 }
 
 const LabelCondition* Interpretation::ConditionOf(uint8 outcome) const
@@ -319,43 +258,25 @@ const SubjectAggregationInterface& Interpretation::DefaultHook() const
 }
 
 SubjectDecision Interpretation::InterpretSubject(
-      const AssertionBase& gamma, const Signature& signature, const ConstantPool& pool, SubjectId y, ConstantId yConstant) const
+      const AssertionBase& gamma, const Signature& signature, [[maybe_unused]] const ConstantPool& pool, SubjectId y, ConstantId yConstant) const
 {
     SubjectDecision d;
     d.subject = y;
     d.outcome = outcomes.Inconclusive();
 
-    // 1. combine the scores of every (V, Y)
+    // 1. read mu_n(V(Y)) for every verdict predicate (one assertion per (V, Y): the arity of V is Subject)
     if (yConstant != INVALID_CONSTANT_ID) {
-        std::vector<double> scores;
         for (const auto p : verdictPredicates) {
             if (!signature.predicates.IsValid(p))
                 continue;
-            scores.clear();
-            CombinedScore combined;
-            combined.predicate    = p;
-            combined.aggregate    = Combination(p);
-            double strongestScore = 0.0;
-            for (const auto a : gamma.WithPredicateAndFirst(p, yConstant)) {
-                const auto args = gamma.Args(a);
-                if (args.size() != 2)
-                    continue;
-                const double score = pool.AsReal(args[1]);
-                scores.push_back(score);
-                if (combined.strongest == INVALID_ASSERTION_ID || score > strongestScore) {
-                    combined.strongest = a;
-                    strongestScore     = score;
-                }
-            }
-            if (scores.empty())
+            const auto a = gamma.Find(p, std::span<const ConstantId>(&yConstant, 1));
+            if (a == INVALID_ASSERTION_ID)
                 continue;
-            combined.count = static_cast<uint32>(scores.size());
-            combined.score = Aggregate(combined.aggregate, scores);
-            d.scores.push_back(combined);
+            d.supports.push_back({ p, gamma.Support(a), a });
         }
     }
 
-    // 2. evaluate every label condition on the combined scores (declaration order, no priority)
+    // 2. evaluate every label condition on the supports (declaration order, no priority)
     uint32 holding = 0;
     uint8 winner   = outcomes.inconclusiveIndex;
     d.labels.reserve(labels.size());
@@ -365,16 +286,16 @@ SubjectDecision Interpretation::InterpretSubject(
         le.holds   = true;
         le.clauses.reserve(condition.clauses.size());
         for (uint32 i = 0; i < condition.clauses.size(); i++) {
-            const auto& clause = condition.clauses[i];
-            const auto* score  = d.FindScore(clause.predicate);
+            const auto& clause  = condition.clauses[i];
+            const auto* support = d.FindSupport(clause.predicate);
             ClauseEvaluation ce;
             ce.clause  = i;
-            ce.present = score != nullptr;
-            if (score) {
-                ce.score   = score->score;
-                ce.witness = score->strongest;
+            ce.present = support != nullptr;
+            if (support) {
+                ce.support = support->support;
+                ce.witness = support->assertion;
             }
-            const bool satisfied = score && Compare(clause.op, score->score, clause.threshold);
+            const bool satisfied = support && Compare(clause.op, support->support, clause.threshold);
             ce.holds             = clause.kind == ClauseKind::Present ? satisfied : !satisfied;
             if (!ce.holds && le.firstFailedClause < 0)
                 le.firstFailedClause = static_cast<int32>(i);
@@ -415,7 +336,8 @@ InterpretationDecision Interpretation::Interpret(
       const SubjectRegistry& registry,
       SubjectId x,
       uint32 selectableCount,
-      const SubjectAggregationInterface* hook) const
+      const SubjectAggregationInterface* hook,
+      bool finished) const
 {
     auto out            = NotEvaluated(x);
     out.selectableCount = selectableCount;
@@ -446,6 +368,13 @@ InterpretationDecision Interpretation::Interpret(
         const auto* condition = ConditionOf(out.outcome.index);
         out.settle            = condition ? condition->settle : SettleMode::Immediate;
         out.settled           = out.settle == SettleMode::Immediate || selectableCount == 0;
+        // the outcome of a finished analysis is its label only when that label is settled
+        if (finished && !out.settled) {
+            out.provisionalLabel = out.outcome.index;
+            out.outcome          = outcomes.Inconclusive();
+            out.conclusive       = false;
+            out.reason           = InconclusiveReason::Provisional;
+        }
     }
     out.provenancePath = registry.ProvenancePath(out.deciding, x);
     if (out.provenancePath.empty()) {

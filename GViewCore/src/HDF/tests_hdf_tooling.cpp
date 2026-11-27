@@ -60,14 +60,14 @@ const std::string HAND_WRITTEN = R"J({
   "description": "test specification",
   "sorts": [ { "name": "Domain", "kind": "String" } ],
   "predicates": [
-    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ], "denotation": "{x} scores {score}", "generator": [ "Manual" ] },
+    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has maliciousness", "generator": [ "Manual" ] },
     { "name": "Orphan", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "gone", "generator": [ "Plugin:Removed" ] },
     { "name": "HandWritten", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "kept as is" }
   ],
   "verdicts": [ "HasMaliciousness" ],
   "assertion_rules": [
     { "name": "Injection", "body": [ "IsPE(x)", "HasImport(x, \"VirtualAlloc\")" ], "head": "IndicatesInjection(x)" },
-    { "name": "Score", "body": [ "IndicatesInjection(x)" ], "head": "HasMaliciousness(x, 0.80)" },
+    { "name": "Score", "body": [ "IndicatesInjection(x)" ], "head": "HasMaliciousness(x)", "strength": 0.80 },
     { "name": "Typed", "body": [ "HasSection(x, n, s)" ], "head": "SectionInfo(x, n, s, 3, \"tag\", true, 2.5)" }
   ],
   "action_rules": [ { "name": "Connections", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" } ],
@@ -195,8 +195,8 @@ TEST_CASE("hdf: tooling inference of derived predicates", "[hdf][tooling]")
     REQUIRE(derived[0].predicates[0].name == "IndicatesInjection");
     REQUIRE(derived[0].predicates[0].arity == std::vector<DeclaredArgument>{ { "x", "Subject" } });
     REQUIRE(derived[0].predicates[0].denotation == "IndicatesInjection({x})");
-    // a derived predicate used by another rule: Score's head is a Real constant
-    REQUIRE(derived[1].predicates[0].arity == std::vector<DeclaredArgument>{ { "x", "Subject" }, { "arg2", "Real" } });
+    // a derived verdict predicate: the strength of Score is not an argument of its head
+    REQUIRE(derived[1].predicates[0].arity == std::vector<DeclaredArgument>{ { "x", "Subject" } });
     // Int vs Real vs String vs Bool constants, sorts of variables from the body
     const std::vector<DeclaredArgument> typed = { { "x", "Subject" },   { "n", "String" },  { "s", "Int" },    { "arg4", "Int" },
                                                   { "arg5", "String" }, { "arg6", "Bool" }, { "arg7", "Real" } };
@@ -237,8 +237,10 @@ TEST_CASE("hdf: tooling augment merge rules", "[hdf][tooling]")
     // Manual: kept verbatim, the rule that derives it is added to its generators
     const auto* mal = FindEntry(out, "predicates", "HasMaliciousness");
     REQUIRE(mal);
-    REQUIRE((*mal)["denotation"] == "{x} scores {score}");
+    REQUIRE((*mal)["denotation"] == "{x} has maliciousness");
     REQUIRE((*mal)["generator"] == ordered_json::array({ "Manual", "Rule:Score" }));
+    // the hand-written rule keeps its strength
+    REQUIRE(out["assertion_rules"][1]["strength"] == 0.80);
     // no generator key => Manual
     const auto* hand = FindEntry(out, "predicates", "HandWritten");
     REQUIRE(hand);

@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 
 namespace GView::HDF
 {
@@ -21,6 +22,20 @@ namespace
             pos++;
     }
 } // namespace
+
+std::string_view PropagationProfileName(PropagationProfile profile)
+{
+    return profile == PropagationProfile::MaxProduct ? "max-product" : "max-min";
+}
+
+std::optional<PropagationProfile> PropagationProfileFromName(std::string_view name)
+{
+    if (name == "max-min")
+        return PropagationProfile::MaxMin;
+    if (name == "max-product")
+        return PropagationProfile::MaxProduct;
+    return std::nullopt;
+}
 
 bool ParseLiteral(std::string_view text, ParsedLiteral& out, std::string& error)
 {
@@ -142,9 +157,9 @@ bool Specification::AddVerdictPredicate(PredicateId p, Signature& signature, std
         return false;
     }
     auto& symbol = signature.predicates.GetMutable(p);
-    if (symbol.arity.size() != 2 || signature.sorts.Kind(symbol.arity[0].sort) != SortKind::Subject ||
-        signature.sorts.Kind(symbol.arity[1].sort) != SortKind::Real) {
-        error = "verdict predicate '" + symbol.name + "' must have the arity Subject x Real";
+    // V(x) with x : Subject; the number read by the interpretation is the support of V(X), not an argument
+    if (symbol.arity.size() != 1 || signature.sorts.Kind(symbol.arity[0].sort) != SortKind::Subject) {
+        error = "verdict predicate '" + symbol.name + "' must have the arity Subject (its score is the support of the assertion)";
         return false;
     }
     if (IsVerdict(p)) {
@@ -293,17 +308,23 @@ bool Specification::AddAssertionRule(
       std::span<const ParsedLiteral> body,
       const ParsedLiteral& head,
       std::string_view explanation,
+      double strength,
       const Signature& signature,
       ConstantPool& pool,
       std::string& error)
 {
     if (!CheckRuleName(name, error))
         return false;
+    if (!(strength > 0.0 && strength <= 1.0)) { // also rejects NaN
+        error = "rule '" + std::string(name) + "': the strength must be a number in (0, 1]";
+        return false;
+    }
     // keep the arenas unchanged when the rule is rejected
     const auto termsSize = terms.size(), literalsSize = bodyLiterals.size();
     AssertionRule rule;
     rule.name        = std::string(name);
     rule.explanation = std::string(explanation);
+    rule.strength    = strength;
     bool ok          = CompileBody(rule, body, signature, pool, error);
     if (ok) {
         const auto p = signature.predicates.Find(head.name);
@@ -397,13 +418,14 @@ bool Specification::AddAssertionRule(
       const Signature& signature,
       ConstantPool& pool,
       std::string& error,
-      std::string_view explanation)
+      std::string_view explanation,
+      double strength)
 {
     std::vector<ParsedLiteral> parsedBody;
     ParsedLiteral parsedHead;
     if (!ParseAll(body, head, parsedBody, parsedHead, error))
         return false;
-    return AddAssertionRule(name, parsedBody, parsedHead, explanation, signature, pool, error);
+    return AddAssertionRule(name, parsedBody, parsedHead, explanation, strength, signature, pool, error);
 }
 
 bool Specification::AddActionRule(
@@ -528,7 +550,13 @@ std::string Specification::FormatRule(const AssertionRule& rule, const Signature
             result.append(", ");
         result.append(FormatLiteral(rule, BodyLiteral(rule, p), signature, pool));
     }
-    result.append(rule.bodyCount ? " |- " : "|- ");
+    result.append(rule.bodyCount ? " |-" : "|-");
+    if (rule.strength < 1.0) {
+        char w[32];
+        snprintf(w, sizeof(w), "_%.2f", rule.strength);
+        result.append(w);
+    }
+    result.push_back(' ');
     result.append(FormatLiteral(rule, rule.head, signature, pool));
     return result;
 }

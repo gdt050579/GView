@@ -1,12 +1,24 @@
 #pragma once
 
-// H = (R, A, V): safe assertion rules (lambda1..lambdan |- lambda), action rules (lambda1..lambdan ||- <a>(t1..tk)) and
-// verdict predicates V, compiled into flat arenas with the indexes used by the entailment algorithms.
+// H = (R, A, V): safe assertion rules with a strength (lambda1..lambdan |-_w lambda), action rules
+// (lambda1..lambdan ||- <a>(t1..tk)) and verdict predicates V, compiled into flat arenas with the indexes used by the
+// entailment algorithms. The propagation profile of the support model (the composition operator (x) of the chapter) is
+// declared alongside H by the instantiation.
 
 #include "ConstantPool.hpp"
 
 namespace GView::HDF
 {
+// the composition operator (x) of the support model: max-min ((x) = min) or max-product ((x) = *)
+enum class PropagationProfile : uint8 { MaxMin = 0, MaxProduct = 1 };
+std::string_view PropagationProfileName(PropagationProfile profile);
+std::optional<PropagationProfile> PropagationProfileFromName(std::string_view name);
+// a (x) b
+inline double Compose(PropagationProfile profile, double a, double b)
+{
+    return profile == PropagationProfile::MaxProduct ? a * b : (a < b ? a : b);
+}
+
 // positive literal p(t1..tk); the terms are a range of Specification::terms
 struct Literal {
     PredicateId predicate{ INVALID_PREDICATE_ID };
@@ -38,6 +50,7 @@ struct RuleBody {
 
 struct AssertionRule : RuleBody {
     Literal head;
+    double strength{ 1.0 }; // w in (0, 1]: the support of the head when every premise has full support (validated at load)
     bool isVerdictRule{ false };
 };
 
@@ -69,9 +82,10 @@ class Specification
 
     std::vector<Term> terms;
     std::vector<Literal> bodyLiterals;
-    std::vector<AssertionRule> assertionRules;  // R
-    std::vector<ActionRule> actionRules;        // A
-    std::vector<PredicateId> verdictPredicates; // V
+    std::vector<AssertionRule> assertionRules;                // R
+    std::vector<ActionRule> actionRules;                      // A
+    std::vector<PredicateId> verdictPredicates;               // V
+    PropagationProfile profile{ PropagationProfile::MaxMin }; // (x) of the support model, declared alongside H
 
     // indexes (built by Compile, sized by the predicate count at that time)
     std::vector<std::vector<RuleOccurrence>> assertionRulesByBodyPredicate;
@@ -81,11 +95,13 @@ class Specification
     StringKeyMap<RuleId> actionRuleNames;
 
     bool AddVerdictPredicate(PredicateId p, Signature& signature, std::string& error);
+    // strength = w in (0, 1] (a rule written without a strength has w = 1)
     bool AddAssertionRule(
           std::string_view name,
           std::span<const ParsedLiteral> body,
           const ParsedLiteral& head,
           std::string_view explanation,
+          double strength,
           const Signature& signature,
           ConstantPool& pool,
           std::string& error);
@@ -105,7 +121,8 @@ class Specification
           const Signature& signature,
           ConstantPool& pool,
           std::string& error,
-          std::string_view explanation = {});
+          std::string_view explanation = {},
+          double strength              = 1.0);
     bool AddActionRule(
           std::string_view name,
           std::initializer_list<std::string_view> body,
@@ -147,7 +164,7 @@ class Specification
     {
         return p < actionRulesByBodyPredicate.size() ? std::span<const RuleOccurrence>(actionRulesByBodyPredicate[p]) : std::span<const RuleOccurrence>();
     }
-    // "IsPE(x), HasImport(x, \"VirtualAlloc\") |- Head(x)" (original body order)
+    // "IsPE(x), HasImport(x, \"VirtualAlloc\") |- Head(x)" (original body order; "|-_0.75" when the strength is below 1)
     std::string FormatRule(const AssertionRule& rule, const Signature& signature, const ConstantPool& pool) const;
     std::string FormatRule(const ActionRule& rule, const Signature& signature, const ConstantPool& pool) const;
     std::string FormatLiteral(const RuleBody& rule, const Literal& literal, const Signature& signature, const ConstantPool& pool) const;

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <cstdio>
 #include <functional>
@@ -38,21 +39,23 @@ constexpr std::string_view CORE_SPEC = R"JSON({
     { "name": "Injection", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} can inject code" },
     { "name": "IsSigned", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is signed" },
     { "name": "HasValidSignature", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has a valid signature" },
-    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ], "denotation": "{x} has maliciousness {score}" },
-    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ], "denotation": "{x} has benignity {score}" }
+    { "name": "HasEntropy", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "e", "sort": "Real" } ], "denotation": "{x} has entropy {e}" },
+    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has maliciousness" },
+    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} has benignity" }
   ],
   "verdicts": [ "HasMaliciousness", "HasBenignity" ],
   "assertion_rules": [
     { "name": "Contains", "body": [ "ExtractedFrom(y, x)", "IsPE(y)" ], "head": "ContainsExecutable(x)" },
     { "name": "Inject", "body": [ "IsPE(x)", "HasImport(x, \"VirtualAlloc\")", "HasImport(x, \"WriteProcessMemory\")" ], "head": "Injection(x)", "explanation": "allocates and writes memory in another process" },
-    { "name": "Verdict", "body": [ "Injection(x)" ], "head": "HasMaliciousness(x, 0.8)" },
-    { "name": "DownloaderImport", "body": [ "HasImport(x, \"URLDownloadToFileA\")" ], "head": "HasMaliciousness(x, 0.6)" },
-    { "name": "Signed", "body": [ "IsSigned(x)", "HasValidSignature(x)" ], "head": "HasBenignity(x, 0.85)" }
+    { "name": "Verdict", "body": [ "Injection(x)" ], "head": "HasMaliciousness(x)", "strength": 0.8 },
+    { "name": "DownloaderImport", "body": [ "HasImport(x, \"URLDownloadToFileA\")" ], "head": "HasMaliciousness(x)", "strength": 0.6 },
+    { "name": "Signed", "body": [ "IsSigned(x)", "HasValidSignature(x)" ], "head": "HasBenignity(x)", "strength": 0.85 }
   ],
   "action_rules": [
     { "name": "UnpackArchive", "body": [ "IsArchive(x)" ], "head": "Unpack(x)" },
     { "name": "RescanPE", "body": [ "IsPE(x)" ], "head": "Rescan(x)" }
   ],
+  "support": { "profile": "max-min" },
   "interpretation": {
     "outcomes": [ "Malicious", "Benign" ],
     "labels": [
@@ -136,7 +139,27 @@ struct Fixture : SessionHost {
     {
         return spec->pool.InternString(spec->signature.stringSort, text);
     }
+    // discloses the verdict assertion V(subject) with a direct support (the tool's report)
+    bool Verdict(DisclosureSession& session, std::string_view predicate, SubjectId subject, double support)
+    {
+        return session.Disclose(P(predicate), { Subject{ subject } }, {}, nullptr, support);
+    }
 };
+
+// mu(gamma) of the unique assertion p(c1..ck) of gamma (REQUIREs it to be present)
+double SupportOf(const DisclosureSession& s, PredicateId p, std::initializer_list<ConstantId> args)
+{
+    const auto id = s.Gamma().Find(p, std::span<const ConstantId>(args.begin(), args.size()));
+    REQUIRE(id != INVALID_ASSERTION_ID);
+    return s.Gamma().Support(id);
+}
+
+// X, tau_X |= gamma @ s: gamma is in Gamma_n and mu_n(gamma) >= s
+bool Satisfies(const DisclosureSession& s, PredicateId p, std::initializer_list<ConstantId> args, double support)
+{
+    const auto id = s.Gamma().Find(p, std::span<const ConstantId>(args.begin(), args.size()));
+    return id != INVALID_ASSERTION_ID && id < s.Result().finalState.assertionCount && s.Gamma().Support(id) >= support;
+}
 
 std::set<std::vector<uint32>> AsSet(const AssertionBase& gamma)
 {
@@ -232,7 +255,9 @@ TEST_CASE("hdf: term encoding and struct sizes", "[hdf]")
     STATIC_REQUIRE(sizeof(DerivationRecord) == 16);
     STATIC_REQUIRE(sizeof(GroundAction) == 20);
     STATIC_REQUIRE(sizeof(Substitution) == 68);
-    STATIC_REQUIRE(sizeof(DisclosureTransition) == 48);
+    STATIC_REQUIRE(sizeof(DisclosureTransition) == 56);
+    STATIC_REQUIRE(sizeof(KnowledgeState) == 8);
+    STATIC_REQUIRE(sizeof(AssertionBase::SupportChange) == 16);
 }
 
 TEST_CASE("hdf: literal parser", "[hdf]")
@@ -317,13 +342,13 @@ std::string WithRule(std::string_view rule, std::string_view section = "assertio
       ")J") +
            std::string(section) + R"J(": [ )J" + std::string(rule) + " ] }";
 }
-// the verdict predicates V and W, the non-verdict predicate N (all Subject x Real) and the given interpretation body
+// the verdict predicates V and W, the non-verdict predicate N (all of arity Subject) and the given interpretation body
 std::string Interp(std::string_view body)
 {
     return std::string(R"J({ "predicates": [
-        { "name": "V", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "s", "sort": "Real" } ] },
-        { "name": "W", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "s", "sort": "Real" } ] },
-        { "name": "N", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "s", "sort": "Real" } ] } ],
+        { "name": "V", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "W", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "N", "arity": [ { "name": "x", "sort": "Subject" } ] } ],
       "verdicts": [ "V", "W" ], "interpretation": { )J") +
            std::string(body) + " } }";
 }
@@ -359,6 +384,17 @@ TEST_CASE("hdf: loader validation", "[hdf]")
         // empty body => the head must be ground
         { WithRule(R"J({ "name": "R", "body": [], "head": "IsPE(x)" })J"), "unsafe rule" },
         { WithRule(R"J({ "name": "R", "body": [], "head": "Flag" })J"), "" },
+        // the strength w of an assertion rule is a number in (0, 1]; action rules have none
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Flag", "strength": 0.5 })J"), "" },
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Flag", "strength": 1 })J"), "" },
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Flag", "strength": 0 })J"), "(0, 1]" },
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Flag", "strength": 1.5 })J"), "(0, 1]" },
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Flag", "strength": "high" })J"), "(0, 1]" },
+        { WithRule(R"J({ "name": "R", "body": [ "IsPE(x)" ], "head": "Check(x)", "strength": 0.5 })J", "action_rules"), "no strength" },
+        // the propagation profile of the support model
+        { R"J({ "support": { "profile": "max-product" } })J", "" },
+        { R"J({ "support": { "profile": "sum" } })J", "unknown propagation profile" },
+        { R"J({ "support": [ ] })J", "must be an object" },
         // subjects can not be constants in rules
         { WithRule(R"J({ "name": "R", "body": [ "IsPE(\"s0\")" ], "head": "Flag" })J"), "ill-sorted" },
         // an action in a body, a predicate as an action head, an action as an assertion head
@@ -383,8 +419,11 @@ TEST_CASE("hdf: loader validation", "[hdf]")
           "" },
         // built-in action with a different arity
         { R"J({ "actions": [ { "name": "ReanalyzeSelection", "arity": [ { "name": "x", "sort": "Int" } ], "repeatable": true } ] })J", "built-in action" },
-        // verdict predicates have the arity Subject x Real
-        { R"J({ "predicates": [ { "name": "W", "arity": [ { "name": "x", "sort": "Subject" } ] } ], "verdicts": [ "W" ] })J", "Subject x Real" },
+        // verdict predicates have the arity Subject (the score is the support of the assertion, not an argument)
+        { R"J({ "predicates": [ { "name": "W", "arity": [ { "name": "x", "sort": "Subject" } ] } ], "verdicts": [ "W" ] })J", "" },
+        { R"J({ "predicates": [ { "name": "W", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "s", "sort": "Real" } ] } ], "verdicts": [ "W" ] })J",
+          "arity Subject" },
+        { R"J({ "predicates": [ { "name": "W", "arity": [ { "name": "s", "sort": "Int" } ] } ], "verdicts": [ "W" ] })J", "arity Subject" },
         { R"J({ "verdicts": [ "Missing" ] })J", "unknown verdict predicate" },
         // Omega = Omega_c u { Inconclusive }: the specification declares only the conclusive labels
         { R"J({ "interpretation": { "outcomes": [ "Malicious", "Benign" ] } })J", "" },
@@ -400,7 +439,7 @@ TEST_CASE("hdf: loader validation", "[hdf]")
         // label conditions
         { Interp(R"J("outcomes": [ "M", "B" ], "labels": [ { "outcome": "M", "propagate": true, "clauses": [ { "present": "V", "op": ">=", "value": 0.7 },
                      { "absent": "W", "op": ">=", "value": 0.7 } ] }, { "outcome": "B", "clauses": [ { "present": "W", "op": ">", "value": 0.5 } ] } ],
-                     "combination": [ { "predicate": "V", "aggregate": "noisy_or" } ], "aggregation": "strict")J"),
+                     "aggregation": "strict")J"),
           "" },
         { Interp(R"J("outcomes": [ "M" ], "labels": [ { "outcome": "M", "clauses": [ { "present": "V", "absent": "W", "op": ">=", "value": 0.7 } ] } ])J"),
           "exactly one of" },
@@ -429,11 +468,8 @@ TEST_CASE("hdf: loader validation", "[hdf]")
                 R"J("outcomes": [ "M", "B" ], "labels": [ { "outcome": "M", "settle": "immediate", "clauses": [ { "present": "V", "op": ">=", "value": 0.7 } ] },
                      { "outcome": "B", "settle": "exhaustion", "clauses": [ { "present": "W", "op": ">=", "value": 0.7 } ] } ])J"),
           "" },
-        // score combination
-        { Interp(R"J("outcomes": [ "M" ], "combination": [ { "predicate": "V", "aggregate": "median" } ])J"), "unknown aggregate" },
-        { Interp(R"J("outcomes": [ "M" ], "combination": [ { "predicate": "N", "aggregate": "max" } ])J"), "not a verdict predicate" },
-        { Interp(R"J("outcomes": [ "M" ], "combination": [ { "predicate": "V", "aggregate": "max" }, { "predicate": "V", "aggregate": "min" } ])J"),
-          "configured twice" },
+        // the score combination of the earlier schema is gone: the support model aggregates in the core
+        { Interp(R"J("outcomes": [ "M" ], "combination": [ { "predicate": "V", "aggregate": "max" } ])J"), "removed: the support model" },
         // wrong types are errors
         { R"J({ "predicates": { } })J", "must be an array" },
         { R"J({ "stopping": { "max_steps": -3 } })J", "non-negative" },
@@ -535,13 +571,33 @@ TEST_CASE("hdf: sort checking at disclosure", "[hdf]")
     REQUIRE_FALSE(s.Disclose(f.P("HasSection"), { Subject{ x }, 7, 4096 }, {}, &error));         // Int at String
     REQUIRE_FALSE(s.Disclose(f.P("HasSection"), { Subject{ x }, ".text", uint64(0xFFFFFFFFFFFFFFFFull) }, {}, &error));
     REQUIRE_FALSE(s.Disclose(f.P("HasSection"), { Subject{ x }, ".text" }, {}, &error)); // arity
-    REQUIRE_FALSE(s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, std::numeric_limits<double>::quiet_NaN() }, {}, &error));
+    REQUIRE_FALSE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, std::numeric_limits<double>::quiet_NaN() }, {}, &error));
     REQUIRE_FALSE(s.Disclose(f.P("IsPE"), { Subject{ x2 } }, {}, &error)); // subject of another session
     REQUIRE_FALSE(s.Disclose(f.P("IsPE"), { Subject{ 999999 } }, {}, &error));
     REQUIRE_FALSE(s.Disclose(f.P("IsPE"), { "x" }, {}, &error));
     REQUIRE_FALSE(s.Disclose(f.spec->signature.extractedFrom, { Subject{ x }, Subject{ x } }, {}, &error)); // reserved
     REQUIRE_FALSE(s.Disclose(INVALID_PREDICATE_ID, { Subject{ x } }, {}, &error));
     REQUIRE(s.Disclose(f.P("ContactsDomain"), { Subject{ x }, "c2.example" }, "seen in strings", &error));
+    // the direct support b: a value in [0, 1] (1 when the tool reports none); the largest report of an assertion wins
+    REQUIRE_FALSE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, {}, &error, 1.5));
+    REQUIRE_FALSE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, {}, &error, -0.1));
+    REQUIRE_FALSE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, {}, &error, std::numeric_limits<double>::quiet_NaN()));
+    REQUIRE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, "heuristic", &error, 0.5));
+    const ConstantId entropyArgs[] = { s.SubjectConstant(x), *f.spec->pool.InternReal(f.spec->signature.realSort, 7.8) };
+    const auto entropy             = s.Gamma().Find(f.P("HasEntropy"), entropyArgs);
+    REQUIRE(entropy != INVALID_ASSERTION_ID);
+    REQUIRE(s.Gamma().Support(entropy) == 0.5);
+    REQUIRE(
+          SupportOf(s, f.P("ContactsDomain"), { s.SubjectConstant(x), f.spec->pool.FindString(f.spec->signature.sorts.Find("Domain"), "c2.example") }) == 1.0);
+    REQUIRE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, {}, &error, 0.2)); // a weaker report changes nothing
+    REQUIRE(s.Gamma().Support(entropy) == 0.5);
+    REQUIRE(s.Gamma().SupportLogSize() == 0);
+    REQUIRE(s.Disclose(f.P("HasEntropy"), { Subject{ x }, 7.8 }, "better tool", &error, 0.9)); // a stronger one raises it
+    REQUIRE(s.Gamma().Support(entropy) == 0.9);
+    REQUIRE(s.Gamma().SupportLogSize() == 1);
+    REQUIRE(s.Gamma().SupportLog()[0].assertion == entropy);
+    REQUIRE(s.Gamma().SupportLog()[0].previous == 0.5);
+    REQUIRE(f.spec->pool.Strings().Get(s.Gamma().Explanation(entropy)) == "better tool");
     s.EndInitialExtraction();
     // the Domain-sorted constant differs from the String-sorted one
     REQUIRE(
@@ -550,6 +606,8 @@ TEST_CASE("hdf: sort checking at disclosure", "[hdf]")
     const auto list = s.Gamma().WithPredicate(f.P("ContactsDomain"));
     REQUIRE(list.size() == 1);
     REQUIRE(f.spec->pool.Strings().Get(s.Gamma().Explanation(list[0])) == "seen in strings");
+    // the built-ins of a subject are always at support 1 (they record what the tool did)
+    REQUIRE(SupportOf(s, f.spec->signature.hasContent, { s.SubjectConstant(x) }) == 1.0);
 }
 
 TEST_CASE("hdf: join with shared variables across subjects", "[hdf]")
@@ -581,13 +639,57 @@ TEST_CASE("hdf: join with shared variables across subjects", "[hdf]")
     REQUIRE(Denotation::Assertion(s, id) == "archive.zip contains an executable");
 }
 
-TEST_CASE("hdf: closure equals the naive fixpoint (random rule sets), idempotent, monotone", "[hdf]")
+namespace
+{
+// atom -> mu(atom) of a base (the annotated state as a map)
+std::map<std::vector<uint32>, double> AsAnnotated(const AssertionBase& gamma)
+{
+    std::map<std::vector<uint32>, double> result;
+    for (AssertionId a = 0; a < gamma.Size(); a++) {
+        std::vector<uint32> row{ gamma.Predicate(a) };
+        for (auto c : gamma.Args(a))
+            row.push_back(c);
+        result[row] = gamma.Support(a);
+    }
+    return result;
+}
+
+bool SameAnnotated(const std::map<std::vector<uint32>, double>& a, const std::map<std::vector<uint32>, double>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (const auto& [atom, support] : a) {
+        auto it = b.find(atom);
+        if (it == b.end() || std::abs(it->second - support) > 1e-12)
+            return false;
+    }
+    return true;
+}
+
+// the recorded derivations form a DAG (no assertion depends on itself)
+bool Acyclic(const DerivationIndex& dt, AssertionId a, std::vector<uint8>& onPath)
+{
+    if (onPath[a])
+        return false;
+    onPath[a] = 1;
+    for (const auto premise : dt.Premises(dt.Get(a)))
+        if (!Acyclic(dt, premise, onPath))
+            return false;
+    onPath[a] = 0;
+    return true;
+}
+} // namespace
+
+TEST_CASE("hdf: annotated closure equals the naive support fixpoint (random rule sets), idempotent, monotone", "[hdf]")
 {
     std::mt19937 rng(20261013);
-    for (int round = 0; round < 60; round++) {
+    const double strengths[] = { 1.0, 0.9, 0.7, 0.5 };
+    const double supports[]  = { 1.0, 0.8, 0.6, 0.4 };
+    for (int round = 0; round < 80; round++) {
         auto spec = std::make_unique<LoadedSpecification>();
         auto& sig = spec->signature;
         std::string error;
+        spec->specification.profile = round % 2 ? PropagationProfile::MaxProduct : PropagationProfile::MaxMin;
         const uint32 predicateCount = 6;
         std::vector<PredicateId> preds;
         for (uint32 p = 0; p < predicateCount; p++) {
@@ -628,62 +730,101 @@ TEST_CASE("hdf: closure equals the naive fixpoint (random rule sets), idempotent
             std::vector<std::string> vs(bodyVars.begin(), bodyVars.end());
             for (uint32 i = 0; i < sig.predicates.Get(preds[hp]).Arity(); i++)
                 head.terms.push_back({ ParsedTerm::Kind::Variable, false, vs[rng() % vs.size()] });
-            REQUIRE(spec->specification.AddAssertionRule("R" + std::to_string(r), body, head, "", sig, spec->pool, error));
+            REQUIRE(spec->specification.AddAssertionRule("R" + std::to_string(r), body, head, "", strengths[rng() % 4], sig, spec->pool, error));
         }
         spec->specification.Compile(sig);
 
-        // random facts over the constants 0..7
-        std::vector<std::pair<PredicateId, std::vector<ConstantId>>> facts;
+        // random facts over the constants 0..7, each with a direct support (a fact may be reported twice: b = max)
+        struct Fact {
+            PredicateId predicate;
+            std::vector<ConstantId> args;
+            double support;
+        };
+        std::vector<Fact> facts;
         const uint32 factCount = 10 + rng() % 190;
         for (uint32 i = 0; i < factCount; i++) {
             const uint32 p = rng() % predicateCount;
             std::vector<ConstantId> args;
             for (uint32 a = 0; a < sig.predicates.Get(preds[p]).Arity(); a++)
                 args.push_back(*spec->pool.InternInt(sig.intSort, rng() % 8));
-            facts.emplace_back(preds[p], args);
+            facts.push_back({ preds[p], args, supports[rng() % 4] });
         }
         AssertionBase semi, naive, subset;
         DerivationIndex dt, dtSubset;
+        std::vector<AssertionId> raised;
         for (size_t i = 0; i < facts.size(); i++) {
-            auto r = semi.Insert(facts[i].first, facts[i].second);
+            auto r = semi.Insert(facts[i].predicate, facts[i].args, EMPTY_STRING_ID, facts[i].support);
             if (r.inserted)
                 dt.Record(r.id, DerivationKind::InitialExtraction, 0, 0, 0, 0);
-            naive.Insert(facts[i].first, facts[i].second);
+            naive.Insert(facts[i].predicate, facts[i].args, EMPTY_STRING_ID, facts[i].support);
             if (i % 2 == 0) {
-                auto rs = subset.Insert(facts[i].first, facts[i].second);
+                auto rs = subset.Insert(facts[i].predicate, facts[i].args, EMPTY_STRING_ID, facts[i].support);
                 if (rs.inserted)
                     dtSubset.Record(rs.id, DerivationKind::InitialExtraction, 0, 0, 0, 0);
             }
         }
-        auto res = AssertionEntailment::Close(semi, spec->specification, 0, dt, 1, DEFAULT_MAX_DERIVED, true);
+        auto res = AssertionEntailment::Close(semi, spec->specification, 0, raised, dt, 1, DEFAULT_MAX_DERIVED, true);
         REQUIRE_FALSE(res.limitReached);
         AssertionEntailment::CloseNaive(naive, spec->specification, DEFAULT_MAX_DERIVED);
+        // same assertions (dom mu* = Cl_R(dom b)) and the same supports (Fix(b))
         REQUIRE(AsSet(semi) == AsSet(naive));
+        REQUIRE(SameAnnotated(AsAnnotated(semi), AsAnnotated(naive)));
+        // Proposition (termination): stationary after at most N rounds, N = |Cl_R(dom b)| (+ the empty last round)
+        REQUIRE(res.rounds <= semi.Size() + 1);
+        // max-min never creates a value: every support is a strength or a reported support
+        if (spec->specification.profile == PropagationProfile::MaxMin)
+            for (AssertionId a = 0; a < semi.Size(); a++) {
+                const double v = semi.Support(a);
+                bool known     = false;
+                for (const double w : strengths)
+                    known |= v == w;
+                for (const double b : supports)
+                    known |= v == b;
+                REQUIRE(known);
+            }
+        // the recorded derivations form a DAG (a raise never passes through the raised assertion itself)
         REQUIRE(dt.Size() == semi.Size());
+        std::vector<uint8> onPath(semi.Size(), 0);
         for (AssertionId a = 0; a < semi.Size(); a++)
-            for (auto premise : dt.Premises(dt.Get(a)))
-                REQUIRE(premise < a);
-        // idempotent: Cl_R(Cl_R(G)) = Cl_R(G)
+            REQUIRE(Acyclic(dt, a, onPath));
+        // idempotent: Fix(Fix(b)) = Fix(b)
         const auto before = semi.Size();
-        REQUIRE(AssertionEntailment::Close(semi, spec->specification, 0, dt, 2, DEFAULT_MAX_DERIVED, true).derived == 0);
+        const auto again  = AssertionEntailment::Close(semi, spec->specification, 0, raised, dt, 2, DEFAULT_MAX_DERIVED, true);
+        REQUIRE(again.derived == 0);
+        REQUIRE(again.raised == 0);
         REQUIRE(semi.Size() == before);
-        // monotone: G' subset G => Cl_R(G') subset Cl_R(G)
-        AssertionEntailment::Close(subset, spec->specification, 0, dtSubset, 1, DEFAULT_MAX_DERIVED, true);
-        const auto big = AsSet(semi);
-        for (const auto& row : AsSet(subset))
-            REQUIRE(big.contains(row));
-        // incremental closure (fact by fact) reaches the same fixpoint
+        // monotone: b' <= b => Fix(b') <= Fix(b) (as sets and pointwise)
+        AssertionEntailment::Close(subset, spec->specification, 0, raised, dtSubset, 1, DEFAULT_MAX_DERIVED, true);
+        const auto big = AsAnnotated(semi);
+        for (const auto& [atom, support] : AsAnnotated(subset)) {
+            REQUIRE(big.contains(atom));
+            REQUIRE(support <= big.at(atom) + 1e-12);
+        }
+        // incremental closure (fact by fact, raises re-propagated) reaches the same fixpoint
         AssertionBase incremental;
         DerivationIndex dtIncremental;
         for (const auto& fact : facts) {
             const auto begin = incremental.Size();
-            auto r           = incremental.Insert(fact.first, fact.second);
-            if (r.inserted) {
+            auto r           = incremental.Insert(fact.predicate, fact.args, EMPTY_STRING_ID, fact.support);
+            if (r.inserted)
                 dtIncremental.Record(r.id, DerivationKind::InitialExtraction, 0, 0, 0, 0);
-                AssertionEntailment::Close(incremental, spec->specification, begin, dtIncremental, 1, DEFAULT_MAX_DERIVED, false);
+            if (r.inserted || r.raised) {
+                const AssertionId raisedNow[] = { r.id };
+                AssertionEntailment::Close(
+                      incremental,
+                      spec->specification,
+                      begin,
+                      r.raised ? std::span<const AssertionId>(raisedNow, 1) : std::span<const AssertionId>(),
+                      dtIncremental,
+                      1,
+                      DEFAULT_MAX_DERIVED,
+                      false);
             }
         }
-        REQUIRE(AsSet(incremental) == big);
+        REQUIRE(SameAnnotated(AsAnnotated(incremental), big));
+        // snapshots: mu_i is readable from the support log (the value before every later raise)
+        for (const auto& change : incremental.SupportLog())
+            REQUIRE(change.previous < incremental.Support(change.assertion));
     }
 }
 
@@ -702,11 +843,11 @@ TEST_CASE("hdf: MAX_DERIVED_PER_STEP guard", "[hdf]")
         const ConstantId args[] = { *spec->pool.InternInt(spec->signature.intSort, i), *spec->pool.InternInt(spec->signature.intSort, i + 1) };
         dt.Record(gamma.Insert(p, args).id, DerivationKind::InitialExtraction, 0, 0, 0, 0);
     }
-    const auto capped = AssertionEntailment::Close(gamma, spec->specification, 0, dt, 1, 500, false);
+    const auto capped = AssertionEntailment::Close(gamma, spec->specification, 0, {}, dt, 1, 500, false);
     REQUIRE(capped.limitReached);
     REQUIRE(capped.derived <= 500);
     // the capped closure is sound: continuing reaches the full transitive closure (100 * 101 / 2 pairs)
-    const auto rest = AssertionEntailment::Close(gamma, spec->specification, 0, dt, 2, DEFAULT_MAX_DERIVED, false);
+    const auto rest = AssertionEntailment::Close(gamma, spec->specification, 0, {}, dt, 2, DEFAULT_MAX_DERIVED, false);
     REQUIRE_FALSE(rest.limitReached);
     REQUIRE(gamma.Size() == 5050);
 }
@@ -842,9 +983,13 @@ TEST_CASE("hdf: transition ranges, prefix inclusion and derivation records", "[h
         // the premises of an action-disclosed assertion are the enabling premises of beta (IsArchive(a.zip))
         REQUIRE(s.Derivations().Premises(record).size() == 1);
     }
-    // two-level derivation tree: HasMaliciousness <- Injection <- {IsPE, HasImport, HasImport} <- IsArchive (enabling)
+    // two-level derivation tree: HasMaliciousness <- Injection <- {IsPE, HasImport, HasImport} <- IsArchive (enabling);
+    // its support is the strength of Verdict composed with full premises: 0.8 (x) 1 = 0.8
     const auto verdicts = s.Gamma().WithPredicate(f.P("HasMaliciousness"));
     REQUIRE(verdicts.size() == 1);
+    REQUIRE(s.Gamma().Support(verdicts[0]) == 0.8);
+    REQUIRE(s.Gamma().Support(s.Gamma().WithPredicate(f.P("Injection"))[0]) == 1.0);
+    REQUIRE(s.StateAfter(2).supportLogCount == 0); // nothing was raised
     const auto tree = DerivationTree::Build(s.Derivations(), verdicts[0]);
     REQUIRE_FALSE(tree.truncated);
     REQUIRE(tree.nodes.size() == 1 + 1 + 3 + 3);
@@ -906,8 +1051,8 @@ namespace
 // Malicious and Benign overlap: a subject with both scores satisfies both conditions (I_subj = Inconclusive / Conflict)
 constexpr std::string_view CONFLICT_SPEC = R"JSON({
   "predicates": [
-    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ] },
-    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "score", "sort": "Real" } ] }
+    { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ] },
+    { "name": "HasBenignity", "arity": [ { "name": "x", "sort": "Subject" } ] }
   ],
   "verdicts": [ "HasMaliciousness", "HasBenignity" ],
   "interpretation": {
@@ -924,11 +1069,6 @@ constexpr std::string_view CONFLICT_SPEC = R"JSON({
 constexpr uint8 MALICIOUS = 0;
 constexpr uint8 BENIGN    = 1;
 
-double RealArg(const DisclosureSession& s, AssertionId a)
-{
-    return s.Pool().AsReal(s.Gamma().Args(a)[1]);
-}
-
 bool Contains(const std::string& text, std::string_view fragment)
 {
     return text.find(fragment) != std::string::npos;
@@ -940,21 +1080,67 @@ uint32 Selectable(const DisclosureSession& s)
 }
 } // namespace
 
-TEST_CASE("hdf: score combination functions", "[hdf]")
+TEST_CASE("hdf: support composition (max-min, max-product) and aggregation by maximum", "[hdf]")
 {
-    const double scores[] = { 0.2, 0.5, 0.9 };
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::Max, scores) == 0.9);
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::Min, scores) == 0.2);
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::Mean, scores) == Catch::Approx(1.6 / 3));
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::NoisyOr, scores) == Catch::Approx(1.0 - 0.8 * 0.5 * 0.1));
-    const double clampTest[] = { 1.5, -2.0 };
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::NoisyOr, clampTest) == Catch::Approx(1.0));
-    REQUIRE(Interpretation::Aggregate(AggregateFunction::Max, std::span<const double>()) == 0.0);
+    // the two profiles of the support model and the comparison operators of the clauses
+    REQUIRE(Compose(PropagationProfile::MaxMin, 0.9, 0.8) == 0.8);
+    REQUIRE(Compose(PropagationProfile::MaxProduct, 0.9, 0.8) == Catch::Approx(0.72));
+    REQUIRE(Compose(PropagationProfile::MaxMin, 1.0, 0.75) == 0.75); // 1 is the identity of (x)
+    REQUIRE(Compose(PropagationProfile::MaxProduct, 1.0, 0.75) == 0.75);
+    REQUIRE(Compose(PropagationProfile::MaxProduct, 0.0, 0.75) == 0.0); // 0 annihilates
+    REQUIRE(PropagationProfileFromName("max-min") == PropagationProfile::MaxMin);
+    REQUIRE(PropagationProfileFromName("max-product") == PropagationProfile::MaxProduct);
+    REQUIRE_FALSE(PropagationProfileFromName("noisy-or").has_value());
     REQUIRE(Interpretation::Compare(ComparisonOperator::GreaterEqual, 0.7, 0.7));
     REQUIRE_FALSE(Interpretation::Compare(ComparisonOperator::Greater, 0.7, 0.7));
     REQUIRE(Interpretation::Compare(ComparisonOperator::LessEqual, 0.3, 0.3));
     REQUIRE_FALSE(Interpretation::Compare(ComparisonOperator::Less, 0.3, 0.3));
     REQUIRE_FALSE(ComparisonOperatorFromName("==").has_value()); // the operator set is { >=, >, <=, < }
+
+    // the chapter's example: composition along a conjunctive rule versus aggregation of two forwarding rules
+    const std::string_view conjunctive = R"J({
+      "predicates": [
+        { "name": "HasSuspiciousBehavior", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "HasKnownBadHash", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ] } ],
+      "verdicts": [ "HasMaliciousness" ],
+      "assertion_rules": [ { "name": "Both", "body": [ "HasSuspiciousBehavior(x)", "HasKnownBadHash(x)" ], "head": "HasMaliciousness(x)", "strength": 0.9 } ],
+      "support": { "profile": "PROFILE" }, "stopping": { "policy": "manual" } })J";
+    const std::string_view forwarding  = R"J({
+      "predicates": [
+        { "name": "HasSuspiciousBehavior", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "HasKnownBadHash", "arity": [ { "name": "x", "sort": "Subject" } ] },
+        { "name": "HasMaliciousness", "arity": [ { "name": "x", "sort": "Subject" } ] } ],
+      "verdicts": [ "HasMaliciousness" ],
+      "assertion_rules": [ { "name": "FromBehavior", "body": [ "HasSuspiciousBehavior(x)" ], "head": "HasMaliciousness(x)" },
+                           { "name": "FromHash", "body": [ "HasKnownBadHash(x)" ], "head": "HasMaliciousness(x)" } ],
+      "support": { "profile": "PROFILE" }, "stopping": { "policy": "manual" } })J";
+    auto withProfile                   = [](std::string_view json, std::string_view profile) {
+        std::string text(json);
+        const auto at = text.find("PROFILE");
+        REQUIRE(at != std::string::npos);
+        return text.replace(at, 7, profile);
+    };
+    auto maliciousness = [](std::string_view json) {
+        Fixture f(json);
+        auto& s      = f.NewSession();
+        const auto x = s.BeginRoot("X", false);
+        REQUIRE(f.Verdict(s, "HasSuspiciousBehavior", x, 0.80));
+        REQUIRE(f.Verdict(s, "HasKnownBadHash", x, 0.95));
+        s.EndInitialExtraction();
+        const ConstantId cx = s.SubjectConstant(x);
+        const auto a        = s.Gamma().Find(f.P("HasMaliciousness"), std::span<const ConstantId>(&cx, 1));
+        REQUIRE(a != INVALID_ASSERTION_ID);
+        return std::pair(s.Gamma().Support(a), f.spec->specification.assertionRules[s.Derivations().Get(a).ruleOrAction].name);
+    };
+    // both premises are needed: 0.9 (x) 0.80 (x) 0.95
+    REQUIRE(maliciousness(withProfile(conjunctive, "max-min")).first == 0.80);
+    REQUIRE(maliciousness(withProfile(conjunctive, "max-product")).first == Catch::Approx(0.684));
+    // two alternative justifications: max(0.80, 0.95), the recorded derivation is the stronger one
+    const auto best = maliciousness(withProfile(forwarding, "max-min"));
+    REQUIRE(best.first == 0.95);
+    REQUIRE(best.second == "FromHash");
+    REQUIRE(maliciousness(withProfile(forwarding, "max-product")).first == 0.95);
 }
 
 TEST_CASE("hdf: Omega = Omega_c u {Inconclusive} is built by the loader", "[hdf]")
@@ -981,7 +1167,9 @@ TEST_CASE("hdf: Omega = Omega_c u {Inconclusive} is built by the loader", "[hdf]
     REQUIRE(interpretation.labels[1].settle == SettleMode::Exhaustion);
     REQUIRE(interpretation.labels[1].clauses[1].op == ComparisonOperator::Greater);
     REQUIRE(interpretation.aggregation == SubjectAggregationKind::Default);
-    REQUIRE(interpretation.Combination(f.P("HasMaliciousness")) == AggregateFunction::Max); // the default combination
+    REQUIRE(f.spec->specification.profile == PropagationProfile::MaxMin);
+    REQUIRE(f.spec->specification.assertionRules[f.spec->specification.assertionRuleNames.at("Verdict")].strength == 0.8);
+    REQUIRE(f.spec->specification.assertionRules[f.spec->specification.assertionRuleNames.at("Contains")].strength == 1.0);
     REQUIRE(f.spec->stopping.kind == StoppingPolicyKind::Conclusive);
 
     // the alias only renames Inconclusive in the output
@@ -1003,10 +1191,7 @@ TEST_CASE("hdf: Omega = Omega_c u {Inconclusive} is built by the loader", "[hdf]
 
     // no interpretation section: Omega = { Inconclusive }
     Diagnostics d;
-    auto bare = LoadSpecificationText(
-          R"J({ "predicates": [ { "name": "V", "arity": [ { "name": "x", "sort": "Subject" }, { "name": "s", "sort": "Real" } ] } ],
-                                            "verdicts": [ "V" ] })J",
-          d);
+    auto bare = LoadSpecificationText(R"J({ "predicates": [ { "name": "V", "arity": [ { "name": "x", "sort": "Subject" } ] } ], "verdicts": [ "V" ] })J", d);
     REQUIRE(bare);
     REQUIRE(d.Contains("missing", Diagnostic::Severity::Warning));
     REQUIRE(bare->interpretation.outcomes.labels == std::vector<std::string>{ "Inconclusive" });
@@ -1028,14 +1213,14 @@ TEST_CASE("hdf: per-subject interpretation (clauses, exactly-one rule, reasons)"
     const auto benignBlocked   = s.CreateSubject("benignBlocked", root, true, false);
     const auto none            = s.CreateSubject("none", root, true, false);
     const auto two             = s.CreateSubject("two", root, true, false);
-    REQUIRE(s.Disclose(mal, { Subject{ m }, 0.80 }));
-    REQUIRE(s.Disclose(mal, { Subject{ blocked }, 0.80 }));
-    REQUIRE(s.Disclose(ben, { Subject{ blocked }, 0.85 }));
-    REQUIRE(s.Disclose(ben, { Subject{ b }, 0.85 }));
-    REQUIRE(s.Disclose(ben, { Subject{ benignBlocked }, 0.85 }));
-    REQUIRE(s.Disclose(mal, { Subject{ benignBlocked }, 0.35 }));
-    REQUIRE(s.Disclose(mal, { Subject{ two }, 0.75 }));
-    REQUIRE(s.Disclose(mal, { Subject{ two }, 0.60 }));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", m, 0.80));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", blocked, 0.80));
+    REQUIRE(f.Verdict(s, "HasBenignity", blocked, 0.85));
+    REQUIRE(f.Verdict(s, "HasBenignity", b, 0.85));
+    REQUIRE(f.Verdict(s, "HasBenignity", benignBlocked, 0.85));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", benignBlocked, 0.35));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", two, 0.60));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", two, 0.75));
     s.EndInitialExtraction();
     auto subject = [&](SubjectId y) { return interpretation.InterpretSubject(s.Gamma(), f.spec->signature, f.spec->pool, y, s.SubjectConstant(y)); };
 
@@ -1049,7 +1234,7 @@ TEST_CASE("hdf: per-subject interpretation (clauses, exactly-one rule, reasons)"
         REQUIRE(label->holds);
         REQUIRE(label->firstFailedClause == -1);
         REQUIRE(label->clauses[0].present);
-        REQUIRE(label->clauses[0].score == 0.80);
+        REQUIRE(label->clauses[0].support == 0.80);
         REQUIRE(label->clauses[0].witness != INVALID_ASSERTION_ID);
         REQUIRE_FALSE(label->clauses[1].present); // no HasBenignity(m, c): the absence clause holds
         REQUIRE(label->clauses[1].holds);
@@ -1063,10 +1248,10 @@ TEST_CASE("hdf: per-subject interpretation (clauses, exactly-one rule, reasons)"
         const auto* malicious = d.FindLabel(MALICIOUS);
         REQUIRE(malicious->firstFailedClause == 1); // no HasBenignity >= 0.70
         REQUIRE(malicious->clauses[1].present);
-        REQUIRE(malicious->clauses[1].score == 0.85);
+        REQUIRE(malicious->clauses[1].support == 0.85);
         const auto* benign = d.FindLabel(BENIGN);
         REQUIRE(benign->firstFailedClause == 1); // no HasMaliciousness > 0.30
-        REQUIRE(benign->clauses[1].score == 0.80);
+        REQUIRE(benign->clauses[1].support == 0.80);
     }
     SECTION("Benign")
     {
@@ -1082,14 +1267,14 @@ TEST_CASE("hdf: per-subject interpretation (clauses, exactly-one rule, reasons)"
         const auto* benign = d.FindLabel(BENIGN);
         REQUIRE(benign->firstFailedClause == 1);
         REQUIRE(benign->clauses[1].present);
-        REQUIRE(benign->clauses[1].score == 0.35);
+        REQUIRE(benign->clauses[1].support == 0.35);
         REQUIRE(d.FindLabel(MALICIOUS)->firstFailedClause == 0); // 0.35 < 0.70
     }
     SECTION("no verdict assertion: the presence clauses are missing")
     {
         const auto d = subject(none);
         REQUIRE(d.reason == InconclusiveReason::NoLabelSatisfied);
-        REQUIRE(d.scores.empty());
+        REQUIRE(d.supports.empty());
         for (const auto o : { MALICIOUS, BENIGN }) {
             const auto* label = d.FindLabel(o);
             REQUIRE(label->firstFailedClause == 0);
@@ -1097,53 +1282,80 @@ TEST_CASE("hdf: per-subject interpretation (clauses, exactly-one rule, reasons)"
             REQUIRE(label->clauses[0].witness == INVALID_ASSERTION_ID);
         }
     }
-    SECTION("two HasMaliciousness scores combined by max")
+    SECTION("the same verdict assertion reported twice keeps the largest support (b = max of the reports)")
     {
         const auto d = subject(two);
         REQUIRE(d.outcome.index == MALICIOUS);
-        const auto* score = d.FindScore(mal);
-        REQUIRE(score);
-        REQUIRE(score->score == 0.75);
-        REQUIRE(score->count == 2);
-        REQUIRE(score->aggregate == AggregateFunction::Max);
-        REQUIRE(RealArg(s, score->strongest) == 0.75);
-        REQUIRE(d.FindLabel(MALICIOUS)->clauses[0].witness == score->strongest);
+        const auto* support = d.FindSupport(mal);
+        REQUIRE(support);
+        REQUIRE(support->support == 0.75);
+        REQUIRE(s.Gamma().WithPredicateAndFirst(mal, s.SubjectConstant(two)).size() == 1); // one assertion per (V, Y)
+        REQUIRE(d.FindLabel(MALICIOUS)->clauses[0].witness == support->assertion);
     }
-    SECTION("an invalid subject constant reads no score")
+    SECTION("an invalid subject constant reads no support")
     {
         const auto d = interpretation.InterpretSubject(s.Gamma(), f.spec->signature, f.spec->pool, m, INVALID_CONSTANT_ID);
-        REQUIRE(d.scores.empty());
+        REQUIRE(d.supports.empty());
         REQUIRE(d.reason == InconclusiveReason::NoLabelSatisfied);
     }
 }
 
-TEST_CASE("hdf: score combination is replaceable per verdict predicate", "[hdf]")
+TEST_CASE("hdf: the support of a verdict assertion is its best derivation; a better one raises it and replaces the tree", "[hdf]")
 {
-    std::string json(CORE_SPEC);
-    const std::string anchor = R"J("outcomes": [ "Malicious", "Benign" ],)J";
-    const auto at            = json.find(anchor);
-    REQUIRE(at != std::string::npos);
-    json.insert(at + anchor.size(), R"J( "combination": [ { "predicate": "HasMaliciousness", "aggregate": "mean" } ],)J");
-    Fixture f(json);
-    REQUIRE(f.spec->interpretation.Combination(f.P("HasMaliciousness")) == AggregateFunction::Mean);
-    REQUIRE(f.spec->interpretation.Combination(f.P("HasBenignity")) == AggregateFunction::Max);
+    Fixture f;
     auto& s      = f.NewSession(ManualPolicy());
     const auto x = s.BeginRoot("x", true);
-    REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.75 }));
-    REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.60 }));
-    REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.60 })); // set semantics: one assertion per score
+    REQUIRE(s.Disclose(f.P("HasImport"), { Subject{ x }, "URLDownloadToFileA" })); // DownloaderImport |-_0.6
     s.EndInitialExtraction();
-    const auto d = f.spec->interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), x, Selectable(s));
-    REQUIRE(d.subjects.size() == 1);
-    const auto* score = d.subjects[0].FindScore(f.P("HasMaliciousness"));
-    REQUIRE(score->count == 2);
-    REQUIRE(score->score == Catch::Approx(0.675));
-    REQUIRE(RealArg(s, score->strongest) == 0.75); // the DT still shows the strongest assertion
-    // 0.675 fails ">= 0.70": Inconclusive, the first failed clause of Malicious is its presence clause
-    REQUIRE_FALSE(d.conclusive);
-    REQUIRE(d.reason == InconclusiveReason::NoLabelSatisfied);
-    REQUIRE(d.subjects[0].FindLabel(MALICIOUS)->firstFailedClause == 0);
-    REQUIRE(d.subjects[0].FindLabel(MALICIOUS)->clauses[0].present);
+    const auto mal      = f.P("HasMaliciousness");
+    const ConstantId cx = s.SubjectConstant(x);
+    const auto a        = s.Gamma().Find(mal, std::span<const ConstantId>(&cx, 1));
+    REQUIRE(a != INVALID_ASSERTION_ID);
+    REQUIRE(s.Gamma().Support(a) == 0.6);
+    REQUIRE(f.spec->specification.assertionRules[s.Derivations().Get(a).ruleOrAction].name == "DownloaderImport");
+    // satisfaction with a support: X, tau_X |= gamma @ s iff gamma in Gamma_n and mu_n(gamma) >= s
+    REQUIRE(Satisfies(s, mal, { cx }, 0.6));
+    REQUIRE_FALSE(Satisfies(s, mal, { cx }, 0.7));
+    const auto k0 = s.State();
+    REQUIRE(k0.supportLogCount == 0);
+    // a second derivation with a higher contribution (Verdict |-_0.8 via Injection): the support is raised and the recorded
+    // derivation becomes the one that attains it (its premise Injection(x) is younger than the raised assertion)
+    s.BeginObservation(x, "imports");
+    REQUIRE(s.Disclose(f.P("IsPE"), { Subject{ x } }));
+    REQUIRE(s.Disclose(f.P("HasImport"), { Subject{ x }, "VirtualAlloc" }));
+    REQUIRE(s.Disclose(f.P("HasImport"), { Subject{ x }, "WriteProcessMemory" }));
+    s.EndObservation();
+    REQUIRE(s.Gamma().Support(a) == 0.8);
+    REQUIRE(f.spec->specification.assertionRules[s.Derivations().Get(a).ruleOrAction].name == "Verdict");
+    REQUIRE(s.Derivations().Premises(s.Derivations().Get(a))[0] > a);
+    REQUIRE(Satisfies(s, mal, { cx }, 0.8));
+    // K_0 still reads 0.6 through the support log; the transition records the raise
+    REQUIRE(s.Gamma().SupportAt(a, k0.supportLogCount) == 0.6);
+    REQUIRE(s.Gamma().SupportAt(a, s.State().supportLogCount) == 0.8);
+    REQUIRE(s.StateAfter(0).supportLogCount == 0);
+    REQUIRE(s.StateAfter(1).supportLogCount == 1);
+    REQUIRE(s.Trace().transitions[1].supportLogFrom == 0);
+    REQUIRE(s.Trace().transitions[1].supportLogTo == 1);
+    // the explanation shows the attaining tree, the composition of its support and the raise in the trace
+    REQUIRE(s.LastDecision().outcome.index == MALICIOUS);
+    const auto md = ExplanationFormatter::ToMarkdown(Explanation::Build(s, f.spec->interpretation, x), f.spec->interpretation);
+    REQUIRE(Contains(md, "HasMaliciousness(x) @ 0.80  -- x has maliciousness"));
+    REQUIRE(Contains(md, "Rule Verdict: Injection(x) |-_0.80 HasMaliciousness(x)"));
+    REQUIRE(Contains(md, "support: 0.80 (x) 1.00 = 0.80 (max-min)"));
+    REQUIRE(Contains(md, "HasMaliciousness(x) (support 0.60 -> 0.80)"));
+    REQUIRE(Contains(md, "[Injection(x) @ 1.00; rule Inject]"));
+    REQUIRE(Contains(md, "rule Verdict (strength 0.80)"));
+    // the same evidence disclosed at once gives the same support (Fix(b) does not depend on the order of the reports)
+    auto& t      = f.NewSession(ManualPolicy());
+    const auto y = t.BeginRoot("y", true);
+    REQUIRE(t.Disclose(f.P("IsPE"), { Subject{ y } }));
+    REQUIRE(t.Disclose(f.P("HasImport"), { Subject{ y }, "VirtualAlloc" }));
+    REQUIRE(t.Disclose(f.P("HasImport"), { Subject{ y }, "WriteProcessMemory" }));
+    REQUIRE(t.Disclose(f.P("HasImport"), { Subject{ y }, "URLDownloadToFileA" }));
+    t.EndInitialExtraction();
+    const ConstantId cy = t.SubjectConstant(y);
+    REQUIRE(SupportOf(t, mal, { cy }) == 0.8);
+    REQUIRE(f.spec->specification.assertionRules[t.Derivations().Get(t.Gamma().Find(mal, std::span<const ConstantId>(&cy, 1))).ruleOrAction].name == "Verdict");
 }
 
 TEST_CASE("hdf: conflict between two labels of one subject", "[hdf]")
@@ -1151,8 +1363,8 @@ TEST_CASE("hdf: conflict between two labels of one subject", "[hdf]")
     Fixture f(CONFLICT_SPEC);
     auto& s      = f.NewSession(f.spec->stopping);
     const auto x = s.BeginRoot("dual.exe", true);
-    REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.80 }));
-    REQUIRE(s.Disclose(f.P("HasBenignity"), { Subject{ x }, 0.90 }));
+    REQUIRE(f.Verdict(s, "HasMaliciousness", x, 0.80));
+    REQUIRE(f.Verdict(s, "HasBenignity", x, 0.90));
     s.EndInitialExtraction();
     const auto& d = s.LastDecision();
     REQUIRE(s.HasDecision());
@@ -1166,7 +1378,7 @@ TEST_CASE("hdf: conflict between two labels of one subject", "[hdf]")
     REQUIRE(Contains(md, "reason: conflict (Malicious, Benign)"));
     REQUIRE(Contains(md, "Malicious holds for dual.exe:"));
     REQUIRE(Contains(md, "Benign holds for dual.exe:"));
-    REQUIRE(Contains(md, "HasBenignity(dual.exe, .) = max{0.90} = 0.90 >= 0.70 [holds]"));
+    REQUIRE(Contains(md, "HasBenignity(dual.exe) @ 0.90 >= 0.70 [holds]"));
     REQUIRE(Contains(md, "core stop reason: none (in progress)"));
 }
 
@@ -1178,8 +1390,8 @@ TEST_CASE("hdf: aggregation over subjects (maliciousness propagates upward, beni
         auto& s            = f.NewSession(); // conclusive
         const auto install = s.BeginRoot("installer.exe", true);
         const auto payload = s.CreateSubject("payload.exe", install, true, false);
-        REQUIRE(s.Disclose(f.P("HasBenignity"), { Subject{ install }, 0.85 }));
-        REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ payload }, 0.80 }));
+        REQUIRE(f.Verdict(s, "HasBenignity", install, 0.85));
+        REQUIRE(f.Verdict(s, "HasMaliciousness", payload, 0.80));
         s.EndInitialExtraction();
         const auto& d = s.LastDecision();
         REQUIRE(d.conclusive);
@@ -1196,12 +1408,13 @@ TEST_CASE("hdf: aggregation over subjects (maliciousness propagates upward, beni
         REQUIRE(ExplanationFormatter::DecisionSummary(d, f.spec->interpretation, s.Registry()) == "Malicious (conclusive, via payload.exe)");
         const auto e = Explanation::Build(s, f.spec->interpretation, install);
         REQUIRE(e.witnesses.size() == 1);
-        REQUIRE(RealArg(s, e.witnesses[0].first) == 0.80);
+        REQUIRE(s.Gamma().Support(e.witnesses[0].first) == 0.80);
         const auto md = ExplanationFormatter::ToMarkdown(e, f.spec->interpretation);
         REQUIRE(Contains(md, "I_subj(installer.exe) = Benign"));
         REQUIRE(Contains(md, "I_subj(payload.exe) = Malicious, propagated to installer.exe along installer.exe -> payload.exe"));
-        REQUIRE(Contains(md, "HasMaliciousness(payload.exe, .) = max{0.80} = 0.80 >= 0.70 [holds]"));
-        REQUIRE(Contains(md, "no HasBenignity(payload.exe, c) with c >= 0.70 [holds: no assertion]"));
+        REQUIRE(Contains(md, "HasMaliciousness(payload.exe) @ 0.80 >= 0.70 [holds]"));
+        REQUIRE(Contains(md, "no HasBenignity(payload.exe) with support >= 0.70 [holds: absent]"));
+        REQUIRE(Contains(md, "support 0.80 (reported by the tool)"));
         REQUIRE(Contains(md, "## Provenance\ninstaller.exe -> payload.exe"));
     }
     SECTION("a benign child does not make an inconclusive parent benign")
@@ -1210,7 +1423,7 @@ TEST_CASE("hdf: aggregation over subjects (maliciousness propagates upward, beni
         auto& s           = f.NewSession(ManualPolicy());
         const auto parent = s.BeginRoot("parent.zip", true);
         const auto child  = s.CreateSubject("signed.exe", parent, true, false);
-        REQUIRE(s.Disclose(f.P("HasBenignity"), { Subject{ child }, 0.85 }));
+        REQUIRE(f.Verdict(s, "HasBenignity", child, 0.85));
         s.EndInitialExtraction();
         const auto& interpretation = f.spec->interpretation;
         const auto d               = interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), parent, Selectable(s));
@@ -1229,8 +1442,8 @@ TEST_CASE("hdf: aggregation over subjects (maliciousness propagates upward, beni
         const auto a = s.CreateSubject("a", x, true, false);
         const auto b = s.CreateSubject("b", a, true, false);
         const auto c = s.CreateSubject("c", x, true, false);
-        REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ c }, 0.95 }));
-        REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ b }, 0.75 }));
+        REQUIRE(f.Verdict(s, "HasMaliciousness", c, 0.95));
+        REQUIRE(f.Verdict(s, "HasMaliciousness", b, 0.75));
         s.EndInitialExtraction();
         const auto d = f.spec->interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), x, Selectable(s));
         REQUIRE(d.outcome.index == MALICIOUS);
@@ -1251,9 +1464,9 @@ TEST_CASE("hdf: aggregation over subjects (maliciousness propagates upward, beni
             auto& s          = f.NewSession(ManualPolicy());
             const auto x     = s.BeginRoot("package", true);
             const auto inner = s.CreateSubject("dual.exe", x, true, false);
-            REQUIRE(s.Disclose(f.P("HasBenignity"), { Subject{ x }, 0.90 }));
-            REQUIRE(s.Disclose(f.P("HasMaliciousness"), { Subject{ inner }, 0.80 }));
-            REQUIRE(s.Disclose(f.P("HasBenignity"), { Subject{ inner }, 0.80 }));
+            REQUIRE(f.Verdict(s, "HasBenignity", x, 0.90));
+            REQUIRE(f.Verdict(s, "HasMaliciousness", inner, 0.80));
+            REQUIRE(f.Verdict(s, "HasBenignity", inner, 0.80));
             s.EndInitialExtraction();
             const auto& d = s.LastDecision();
             REQUIRE(d.subjects[1].reason == InconclusiveReason::Conflict);
@@ -1315,19 +1528,68 @@ TEST_CASE("hdf: explanation of each outcome reason", "[hdf]")
         REQUIRE(e.stopReason == StopReason::Conclusive);
         REQUIRE(Contains(md, "I_subj(sample.exe) = Malicious\n"));
         REQUIRE(Contains(md, "Malicious holds for sample.exe:"));
-        REQUIRE(Contains(md, "HasMaliciousness(sample.exe, .) = max{0.80} = 0.80 >= 0.70 [holds]"));
-        REQUIRE(Contains(md, "no HasBenignity(sample.exe, c) with c >= 0.70 [holds: no assertion]"));
+        REQUIRE(Contains(md, "HasMaliciousness(sample.exe) @ 0.80 >= 0.70 [holds]"));
+        REQUIRE(Contains(md, "no HasBenignity(sample.exe) with support >= 0.70 [holds: absent]"));
         REQUIRE_FALSE(Contains(md, "propagated"));
         REQUIRE(Contains(md, "## Verdict assertions"));
-        REQUIRE(Contains(md, "Rule Verdict: Injection(x) |- HasMaliciousness(x, 0.80)"));
-        REQUIRE(Contains(md, "sample.exe can inject code"));
-        REQUIRE_FALSE(Contains(md, "Why: ")); // the Verdict rule has no explanation
+        REQUIRE(Contains(md, "HasMaliciousness(sample.exe) @ 0.80  -- sample.exe has maliciousness"));
+        REQUIRE(Contains(md, "Rule Verdict: Injection(x) |-_0.80 HasMaliciousness(x)"));
+        REQUIRE(Contains(md, "  - Injection(sample.exe) @ 1.00  -- sample.exe can inject code"));
+        REQUIRE(Contains(md, "support: 0.80 (x) 1.00 = 0.80 (max-min)")); // the strength carried over unchanged: the premise is at 1
+        REQUIRE_FALSE(Contains(md, "Why: "));                             // the Verdict rule has no explanation
         REQUIRE(Contains(md, "## Stop reason\nconclusive"));
         REQUIRE(e.witnesses.size() == 1);
         const auto treeText = ExplanationFormatter::DerivationTreeText(s, e.witnesses[0].second);
-        REQUIRE(Contains(treeText, "rule Inject"));
-        REQUIRE(Contains(treeText, "initial extraction"));
+        REQUIRE(Contains(treeText, "[HasMaliciousness(sample.exe) @ 0.80; rule Verdict (strength 0.80)]"));
+        REQUIRE(Contains(treeText, "[Injection(sample.exe) @ 1.00; rule Inject]"));
+        REQUIRE(Contains(treeText, "[IsPE(sample.exe) @ 1.00; initial extraction]"));
         REQUIRE(Contains(md, "## Derivation trees"));
+    }
+    SECTION("a provisional label when the analysis stops is Inconclusive: the label, its condition and the unexplored actions")
+    {
+        Fixture f;
+        LambdaExecutor unpack;
+        unpack.fn                  = [&](const GroundActionView&, const ActionInput*, DisclosureSink&) { return ActionStatus::Success; };
+        f.executors[f.A("Unpack")] = &unpack;
+        auto& s                    = f.NewSession(); // conclusive
+        const auto x               = s.BeginRoot("signed.zip", false);
+        s.Disclose(f.P("IsArchive"), { Subject{ x } });
+        s.Disclose(f.P("IsSigned"), { Subject{ x } });
+        s.Disclose(f.P("HasValidSignature"), { Subject{ x } });
+        s.EndInitialExtraction();
+        REQUIRE(s.LastDecision().outcome.index == BENIGN); // holds, provisional (Unpack(signed.zip) is selectable)
+        REQUIRE_FALSE(s.LastDecision().settled);
+        REQUIRE_FALSE(s.IsFinished());
+        s.Finish(StopReason::ManualStop);
+        const auto& d = s.LastDecision();
+        REQUIRE_FALSE(d.conclusive);
+        REQUIRE(d.outcome.index == f.spec->interpretation.outcomes.inconclusiveIndex);
+        REQUIRE(d.reason == InconclusiveReason::Provisional);
+        REQUIRE(d.provisionalLabel == BENIGN);
+        REQUIRE(d.settle == SettleMode::Exhaustion);
+        REQUIRE(d.selectableCount == 1);
+        REQUIRE(
+              ExplanationFormatter::DecisionSummary(d, f.spec->interpretation, s.Registry()) ==
+              "Inconclusive (provisional Benign: exploration incomplete, 1 selectable action(s) remained)");
+        const auto e = Explanation::Build(s, f.spec->interpretation, x);
+        REQUIRE(e.outcome == "Inconclusive");
+        REQUIRE(e.witnesses.size() == 1); // the condition the provisional label satisfied is still explained
+        const auto md = ExplanationFormatter::ToMarkdown(e, f.spec->interpretation);
+        REQUIRE(Contains(
+              md,
+              "reason: provisional label Benign when the analysis stopped (it settles at exhaustion and 1 selectable action(s) remained: exploration "
+              "incomplete)"));
+        REQUIRE(Contains(md, "Benign holds for signed.zip:"));
+        REQUIRE(Contains(md, "HasBenignity(signed.zip) @ 0.85 >= 0.70 [holds]"));
+        REQUIRE(Contains(md, "unexplored actions:\n  - Unpack signed.zip  [<Unpack>(signed.zip)]"));
+        REQUIRE(Contains(md, "core stop reason: manual stop"));
+        // the interpretation of the same state while the analysis is running keeps the provisional label
+        REQUIRE(f.spec->interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), x, 1, nullptr, false).outcome.index == BENIGN);
+        REQUIRE(
+              f.spec->interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), x, 1, nullptr, true).reason ==
+              InconclusiveReason::Provisional);
+        // settled labels are unaffected by the stop: with nothing selectable the finished analysis is Benign
+        REQUIRE(f.spec->interpretation.Interpret(s.Gamma(), f.spec->signature, f.spec->pool, s.Registry(), x, 0, nullptr, true).outcome.index == BENIGN);
     }
     SECTION("no label satisfied: the first failed clause of each label")
     {
@@ -1343,8 +1605,8 @@ TEST_CASE("hdf: explanation of each outcome reason", "[hdf]")
         REQUIRE(e.witnesses.empty());
         REQUIRE(Contains(md, "I_subj(dropper.exe) = Inconclusive (no label satisfied)"));
         REQUIRE(Contains(md, "reason: no label satisfied"));
-        REQUIRE(Contains(md, "  Malicious: HasMaliciousness(dropper.exe, .) = max{0.60} = 0.60, not >= 0.70 [fails]"));
-        REQUIRE(Contains(md, "  Benign: HasBenignity(dropper.exe, .) missing [fails]"));
+        REQUIRE(Contains(md, "  Malicious: HasMaliciousness(dropper.exe) @ 0.60, not >= 0.70 [fails]"));
+        REQUIRE(Contains(md, "  Benign: HasBenignity(dropper.exe) absent [fails]"));
         REQUIRE(Contains(md, "core stop reason: none (in progress)"));
         REQUIRE_FALSE(Contains(md, "## Verdict assertions"));
         REQUIRE(ExplanationFormatter::DecisionSummary(s.LastDecision(), f.spec->interpretation, s.Registry()) == "Inconclusive (no label satisfied)");
@@ -1357,13 +1619,12 @@ TEST_CASE("hdf: explanation of each outcome reason", "[hdf]")
         Fixture f;
         auto& s      = f.NewSession(ManualPolicy());
         const auto x = s.BeginRoot("tool.exe", true);
-        s.Disclose(f.P("HasBenignity"), { Subject{ x }, 0.85 });
-        s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.35 });
+        REQUIRE(f.Verdict(s, "HasBenignity", x, 0.85));
+        REQUIRE(f.Verdict(s, "HasMaliciousness", x, 0.35));
         s.EndInitialExtraction();
         const auto md = ExplanationFormatter::ToMarkdown(Explanation::Build(s, f.spec->interpretation, x), f.spec->interpretation);
-        REQUIRE(Contains(
-              md, "  Benign: no HasMaliciousness(tool.exe, c) with c > 0.30 [fails: HasMaliciousness(tool.exe, .) = max{0.35} = 0.35 > 0.30 present]"));
-        REQUIRE(Contains(md, "  Malicious: HasMaliciousness(tool.exe, .) = max{0.35} = 0.35, not >= 0.70 [fails]"));
+        REQUIRE(Contains(md, "  Benign: no HasMaliciousness(tool.exe) with support > 0.30 [fails: HasMaliciousness(tool.exe) @ 0.35 > 0.30 present]"));
+        REQUIRE(Contains(md, "  Malicious: HasMaliciousness(tool.exe) @ 0.35, not >= 0.70 [fails]"));
     }
 }
 
@@ -1489,7 +1750,7 @@ TEST_CASE("hdf: stopping policy", "[hdf]")
         auto& m      = f.NewSession();
         const auto z = m.BeginRoot("dropper.zip", true);
         m.Disclose(f.P("IsArchive"), { Subject{ z } });
-        m.Disclose(f.P("HasMaliciousness"), { Subject{ z }, 0.90 });
+        REQUIRE(f.Verdict(m, "HasMaliciousness", z, 0.90));
         m.EndInitialExtraction();
         REQUIRE_FALSE(m.Selectable().empty());
         REQUIRE(m.IsFinished());
@@ -1525,15 +1786,48 @@ TEST_CASE("hdf: stopping policy", "[hdf]")
         auto& s      = f.NewSession(policy);
         const auto x = s.BeginRoot("a.zip", false);
         s.Disclose(f.P("IsArchive"), { Subject{ x } });
-        s.Disclose(f.P("HasMaliciousness"), { Subject{ x }, 0.90 }); // conclusive, but the policy is exhaustive
+        REQUIRE(f.Verdict(s, "HasMaliciousness", x, 0.90)); // conclusive, but the policy is exhaustive
         s.EndInitialExtraction();
         REQUIRE(s.LastDecision().conclusive);
         REQUIRE_FALSE(s.IsFinished());
         REQUIRE(s.Selectable().size() == 1);
+        REQUIRE(s.CurrentStopReason() == StopReason::None);
         REQUIRE(s.Step(FindBeta(s, f.A("Unpack"), x)).status == StepStatus::Executed);
         REQUIRE(s.Selectable().empty());
         REQUIRE(s.IsFinished());
         REQUIRE(s.GetStopReason() == StopReason::NoSelectableActions);
+    }
+    SECTION("no selectable action ends the loop over A under any policy, without freezing the session")
+    {
+        // a subject without content and without evidence: nothing is selectable from the start
+        Fixture f;
+        auto& s      = f.NewSession(ManualPolicy());
+        const auto x = s.BeginRoot("folder", false);
+        s.EndInitialExtraction();
+        REQUIRE(s.Selectable().empty());
+        REQUIRE_FALSE(s.IsFinished());
+        REQUIRE(s.GetStopReason() == StopReason::None);
+        REQUIRE(s.CurrentStopReason() == StopReason::NoSelectableActions); // the third stopping condition of the chapter
+        REQUIRE(s.Result().stopReason == StopReason::NoSelectableActions);
+        const auto md = ExplanationFormatter::ToMarkdown(Explanation::Build(s, f.spec->interpretation, x), f.spec->interpretation);
+        REQUIRE(Contains(md, "## Stop reason\nno selectable actions"));
+        // the tool can still extend the state outside A (an item opened by hand, a plugin command) and the loop resumes
+        REQUIRE(s.Disclose(f.P("IsArchive"), { Subject{ x } }));
+        REQUIRE(s.Selectable().size() == 1);
+        REQUIRE(s.CurrentStopReason() == StopReason::None);
+        REQUIRE(s.Result().stopReason == StopReason::None);
+        // the same under the default (conclusive) policy
+        auto& c      = f.NewSession();
+        const auto y = c.BeginRoot("folder2", false);
+        c.EndInitialExtraction();
+        REQUIRE_FALSE(c.IsFinished());
+        REQUIRE(c.CurrentStopReason() == StopReason::NoSelectableActions);
+        // still open: an item opened by hand becomes a child of the subject (Init_T(item)), it does not start a new session
+        const auto item = c.BeginChild("item", y, true);
+        REQUIRE(item != INVALID_SUBJECT_ID);
+        c.EndInitialExtraction();
+        REQUIRE(c.Registry().Get(y).children == std::vector<SubjectId>{ item });
+        REQUIRE(c.CurrentStopReason() == StopReason::None); // ReanalyzeSelection(item) is selectable
     }
     SECTION("max_steps")
     {
@@ -1697,7 +1991,7 @@ TEST_CASE("hdf: benchmark closure with a 3-literal join over 10k facts", "[.][hd
         }
         facts            = gamma.Size();
         const auto start = std::chrono::steady_clock::now();
-        derived          = AssertionEntailment::Close(gamma, spec->specification, 0, dt, 1, DEFAULT_MAX_DERIVED, true).derived;
+        derived          = AssertionEntailment::Close(gamma, spec->specification, 0, {}, dt, 1, DEFAULT_MAX_DERIVED, true).derived;
         closureTimes.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     });
     std::sort(closureTimes.begin(), closureTimes.end());

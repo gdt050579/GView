@@ -149,7 +149,7 @@ void HDFWindow::RebuildSubjectTree()
         const auto& assertions = bySubject[s];
         for (size_t i = 0; i < assertions.size() && i < MAX_TREE_ASSERTIONS; i++) {
             const auto a = assertions[i];
-            auto child   = node.AddChild(Denotation::Assertion(*session, a));
+            auto child   = node.AddChild(Denotation::Assertion(*session, a) + Denotation::SupportSuffix(*session, a));
             child.SetData(Key(ItemKind::Assertion, a));
             child.SetText(1, sig.predicates.Get(gamma.Predicate(a)).name);
             const auto expl = session->Pool().Strings().Get(gamma.Explanation(a));
@@ -222,7 +222,7 @@ void HDFWindow::RebuildActions()
                 continue;
             if (!assertions.empty())
                 assertions += "; ";
-            assertions += Denotation::Assertion(*session, a);
+            assertions += Denotation::Assertion(*session, a) + Denotation::SupportSuffix(*session, a);
         }
         if (tr.closureIncomplete)
             status += " (closure capped)";

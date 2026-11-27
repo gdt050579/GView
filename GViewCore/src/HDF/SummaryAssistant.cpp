@@ -14,7 +14,7 @@ std::string SummaryAssistant::SerializeKnowledgeState(const DisclosureSession& s
     for (AssertionId a = 0; a < count; a++) {
         if (gamma.Predicate(a) == session.GetSignature().hasName)
             continue;
-        prompt += "- " + Denotation::Assertion(session, a) + "\n";
+        prompt += "- " + Denotation::Assertion(session, a) + Denotation::SupportSuffix(session, a) + "\n";
     }
     if (count < gamma.Size())
         prompt += "- ... (" + std::to_string(gamma.Size() - count) + " more)\n";

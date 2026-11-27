@@ -4,6 +4,16 @@
 
 namespace GView::HDF
 {
+namespace
+{
+    std::string Number(double value)
+    {
+        char text[64];
+        snprintf(text, sizeof(text), "%.2f", value);
+        return text;
+    }
+} // namespace
+
 std::string Denotation::Constant(const ConstantPool& pool, const SubjectRegistry& registry, ConstantId c)
 {
     if (pool.IsValid(c) && pool.Kind(c) == SortKind::Subject) {
@@ -87,10 +97,13 @@ std::string Denotation::Source(const DisclosureSession& session, AssertionId id)
         return "initial extraction";
     case DerivationKind::Observation:
         return "observation '" + std::string(session.Pool().Strings().Get(record.ruleOrAction)) + "'";
-    case DerivationKind::Rule:
-        return "rule " + (record.ruleOrAction < session.GetSpecification().assertionRules.size()
-                                ? session.GetSpecification().assertionRules[record.ruleOrAction].name
-                                : std::string("?"));
+    case DerivationKind::Rule: {
+        const auto& rules = session.GetSpecification().assertionRules;
+        if (record.ruleOrAction >= rules.size())
+            return "rule ?";
+        const auto& rule = rules[record.ruleOrAction];
+        return "rule " + rule.name + (rule.strength < 1.0 ? " (strength " + Number(rule.strength) + ")" : std::string());
+    }
     case DerivationKind::Action:
     case DerivationKind::Completion: {
         std::string text = record.kind == DerivationKind::Action ? "disclosed by " : "completion of ";
@@ -103,22 +116,39 @@ std::string Denotation::Source(const DisclosureSession& session, AssertionId id)
     return "?";
 }
 
+std::string Denotation::SupportSuffix(const DisclosureSession& session, AssertionId id)
+{
+    if (id >= session.Gamma().Size() || session.Gamma().Support(id) >= 1.0)
+        return {};
+    return " @ " + Number(session.Gamma().Support(id));
+}
+
 Explanation Explanation::Build(const DisclosureSession& session, const Interpretation& interpretation, SubjectId root)
 {
     Explanation e;
     e.session  = &session;
     e.root     = root;
     e.decision = interpretation.Interpret(
-          session.Gamma(), session.GetSignature(), session.Pool(), session.Registry(), root, static_cast<uint32>(session.Selectable().size()));
-    e.outcome    = std::string(interpretation.outcomes.Label(e.decision.outcome));
-    e.stopReason = session.GetStopReason();
-    e.finalState = session.State();
-    if (!e.decision.conclusive)
+          session.Gamma(),
+          session.GetSignature(),
+          session.Pool(),
+          session.Registry(),
+          root,
+          static_cast<uint32>(session.Selectable().size()),
+          nullptr,
+          session.IsFinished());
+    e.outcome              = std::string(interpretation.outcomes.Label(e.decision.outcome));
+    e.stopReason           = session.CurrentStopReason();
+    e.finalState           = session.State();
+    const bool provisional = e.decision.reason == InconclusiveReason::Provisional;
+    if (!e.decision.conclusive && !provisional)
         return e;
-    // the witnesses: the strongest assertion of every present clause of the winning label, for the deciding subject
+    // the witnesses: the verdict assertion of every present clause of the winning (or provisional) label, for the
+    // deciding subject
+    const uint8 winner    = provisional ? e.decision.provisionalLabel : e.decision.outcome.index;
     const auto* deciding  = e.decision.FindSubject(e.decision.deciding);
-    const auto* condition = interpretation.ConditionOf(e.decision.outcome.index);
-    const auto* label     = deciding ? deciding->FindLabel(e.decision.outcome.index) : nullptr;
+    const auto* condition = interpretation.ConditionOf(winner);
+    const auto* label     = deciding ? deciding->FindLabel(winner) : nullptr;
     if (!condition || !label)
         return e;
     for (const auto& eval : label->clauses) {
@@ -144,6 +174,8 @@ std::string ExplanationFormatter::DerivationTreeText(const DisclosureSession& se
         text.append(Denotation::Assertion(session, node.assertion));
         text.append("   [");
         text.append(Denotation::Atom(session, node.assertion));
+        text.append(" @ ");
+        text.append(Number(session.Gamma().Support(node.assertion)));
         text.append("; ");
         text.append(Denotation::Source(session, node.assertion));
         text.append(node.repeated ? "; derivation shown above]\n" : "]\n");
@@ -155,46 +187,25 @@ std::string ExplanationFormatter::DerivationTreeText(const DisclosureSession& se
 
 namespace
 {
-    constexpr size_t MAX_SCORES_SHOWN   = 8;
     constexpr size_t MAX_SUBJECTS_SHOWN = 32;
-
-    std::string Number(double value)
-    {
-        char text[64];
-        snprintf(text, sizeof(text), "%.2f", value);
-        return text;
-    }
+    constexpr size_t MAX_ACTIONS_SHOWN  = 32;
 
     std::string SubjectName(const SubjectRegistry& registry, SubjectId s)
     {
         return registry.IsValid(s) ? registry.Get(s).name : std::string("?");
     }
 
-    // "max{0.75, 0.60} = 0.75": the combined score of (V, Y) with the raw scores in Gamma order
-    std::string Combined(const DisclosureSession& session, const SubjectDecision& subject, PredicateId p)
+    // "w (x) s1 (x) .. (x) sn = s (max-min)": how the support of a rule-derived assertion was composed
+    std::string Composition(const DisclosureSession& session, AssertionId a)
     {
-        const auto* score = subject.FindScore(p);
-        if (!score)
-            return "?";
-        std::string text(AggregateFunctionName(score->aggregate));
-        text += "{";
-        const auto& registry = session.Registry();
-        const auto c         = registry.IsValid(subject.subject) ? registry.Get(subject.subject).constant : INVALID_CONSTANT_ID;
-        size_t shown         = 0;
-        if (c != INVALID_CONSTANT_ID) {
-            for (const auto a : session.Gamma().WithPredicateAndFirst(p, c)) {
-                const auto args = session.Gamma().Args(a);
-                if (args.size() != 2)
-                    continue;
-                if (shown == MAX_SCORES_SHOWN) {
-                    text += ", ...";
-                    break;
-                }
-                text += (shown > 0 ? ", " : "") + Number(session.Pool().AsReal(args[1]));
-                shown++;
-            }
-        }
-        return text + "} = " + Number(score->score);
+        const auto& record = session.Derivations().Get(a);
+        const auto& rules  = session.GetSpecification().assertionRules;
+        if (record.kind != DerivationKind::Rule || record.ruleOrAction >= rules.size())
+            return "support " + Number(session.Gamma().Support(a)) + " (reported by the tool)";
+        std::string text = "support: " + Number(rules[record.ruleOrAction].strength);
+        for (const auto premise : session.Derivations().Premises(record))
+            text += " (x) " + Number(session.Gamma().Support(premise));
+        return text + " = " + Number(session.Gamma().Support(a)) + " (" + std::string(PropagationProfileName(session.GetSpecification().profile)) + ")";
     }
 
     std::string LabelList(const Interpretation& interpretation, std::span<const uint8> labels)
@@ -241,18 +252,19 @@ std::string ExplanationFormatter::ClauseText(
     const std::string name = predicates.IsValid(clause.predicate) ? predicates.Get(clause.predicate).name : std::string("?");
     const std::string y    = SubjectName(session.Registry(), subject.subject);
     const std::string op   = std::string(ComparisonOperatorName(clause.op)) + " " + Number(clause.threshold);
+    const std::string atom = name + "(" + y + ")";
     if (clause.kind == ClauseKind::Present) {
         if (!eval.present)
-            return name + "(" + y + ", .) missing [fails]";
-        const std::string value = name + "(" + y + ", .) = " + Combined(session, subject, clause.predicate);
+            return atom + " absent [fails]";
+        const std::string value = atom + " @ " + Number(eval.support);
         return eval.holds ? value + " " + op + " [holds]" : value + ", not " + op + " [fails]";
     }
-    const std::string statement = "no " + name + "(" + y + ", c) with c " + op;
+    const std::string statement = "no " + atom + " with support " + op;
     if (!eval.present)
-        return statement + " [holds: no assertion]";
+        return statement + " [holds: absent]";
     if (eval.holds)
-        return statement + " [holds: " + Combined(session, subject, clause.predicate) + ", not " + op + "]";
-    return statement + " [fails: " + name + "(" + y + ", .) = " + Combined(session, subject, clause.predicate) + " " + op + " present]";
+        return statement + " [holds: @ " + Number(eval.support) + ", not " + op + "]";
+    return statement + " [fails: " + atom + " @ " + Number(eval.support) + " " + op + " present]";
 }
 
 std::string ExplanationFormatter::DecisionSummary(const InterpretationDecision& d, const Interpretation& interpretation, const SubjectRegistry& registry)
@@ -271,6 +283,9 @@ std::string ExplanationFormatter::DecisionSummary(const InterpretationDecision& 
     }
     if (d.reason == InconclusiveReason::Conflict)
         return text + " (conflict: " + LabelList(interpretation, d.conflictingLabels) + ")";
+    if (d.reason == InconclusiveReason::Provisional)
+        return text + " (provisional " + std::string(interpretation.outcomes.Label({ d.provisionalLabel })) + ": exploration incomplete, " +
+               std::to_string(d.selectableCount) + " selectable action(s) remained)";
     return text + " (" + std::string(InconclusiveReasonName(d.reason)) + ")";
 }
 
@@ -309,7 +324,27 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
         return text;
     }
 
-    if (d.reason == InconclusiveReason::Conflict) {
+    if (d.reason == InconclusiveReason::Provisional) {
+        // the label held when the analysis stopped but its exploration was not completed: the condition it satisfied
+        // and the actions that were left unexplored
+        const std::string label(interpretation.outcomes.Label({ d.provisionalLabel }));
+        text += "reason: provisional label " + label + " when the analysis stopped (it settles at exhaustion and " + std::to_string(d.selectableCount) +
+                " selectable action(s) remained: exploration incomplete)\n";
+        if (y && y != x)
+            text += SubjectOutcome(interpretation, registry, *y) + "\n";
+        if (const auto* condition = interpretation.ConditionOf(d.provisionalLabel); condition && y)
+            text += HoldingCondition(session, interpretation, *y, *condition);
+        text += "unexplored actions:\n";
+        size_t shown = 0;
+        for (const auto beta : session.Selectable()) {
+            if (shown == MAX_ACTIONS_SHOWN) {
+                text += "  ... (" + std::to_string(session.Selectable().size() - shown) + " more)\n";
+                break;
+            }
+            text += "  - " + Denotation::Action(session, beta) + "  [" + Denotation::ActionAtom(session, beta) + "]\n";
+            shown++;
+        }
+    } else if (d.reason == InconclusiveReason::Conflict) {
         text += "reason: conflict (" + LabelList(interpretation, d.conflictingLabels) + ")";
         if (y && y != x)
             text += " on " + SubjectName(registry, y->subject) + " (" + std::string(SubjectAggregationKindName(interpretation.aggregation)) +
@@ -390,7 +425,7 @@ std::string ExplanationFormatter::TraceTable(const DisclosureSession& session)
                 continue; // provenance names are implied by the subject names
             if (!disclosed.empty())
                 disclosed += ", ";
-            disclosed += Denotation::Atom(session, a);
+            disclosed += Denotation::Atom(session, a) + Denotation::SupportSuffix(session, a);
         }
         if (tr.completionAssertion != INVALID_ASSERTION_ID && tr.completionAssertion < gamma.Size()) {
             if (!disclosed.empty())
@@ -402,7 +437,15 @@ std::string ExplanationFormatter::TraceTable(const DisclosureSession& session)
              a++) {
             if (!disclosed.empty())
                 disclosed += ", ";
-            disclosed += Denotation::Atom(session, a) + " (derived)";
+            disclosed += Denotation::Atom(session, a) + Denotation::SupportSuffix(session, a) + " (derived)";
+        }
+        // the support raises of existing assertions (direct re-disclosure or a better derivation)
+        for (uint32 i = tr.supportLogFrom; i < tr.supportLogTo && i < gamma.SupportLogSize(); i++) {
+            const auto& change = gamma.SupportLog()[i];
+            if (!disclosed.empty())
+                disclosed += ", ";
+            disclosed += Denotation::Atom(session, change.assertion) + " (support " + Number(change.previous) + " -> " +
+                         Number(gamma.SupportAt(change.assertion, i + 1)) + ")";
         }
         text += "| " + step + " | " + beta + " | " + (disclosed.empty() ? std::string("-") : disclosed) + " | " + std::to_string(tr.toCount) + " |\n";
     }
@@ -425,7 +468,7 @@ std::string ExplanationFormatter::ToMarkdown(const Explanation& e, const Interpr
         md += "## Verdict assertions\n";
         for (const auto& [a, tree] : e.witnesses) {
             const auto& record = session.Derivations().Get(a);
-            md += Denotation::Atom(session, a) + "  -- " + Denotation::Assertion(session, a) + "\n";
+            md += Denotation::Atom(session, a) + " @ " + Number(session.Gamma().Support(a)) + "  -- " + Denotation::Assertion(session, a) + "\n";
             if (record.kind == DerivationKind::Rule && record.ruleOrAction < session.GetSpecification().assertionRules.size()) {
                 const auto& rule = session.GetSpecification().assertionRules[record.ruleOrAction];
                 md += "Rule " + rule.name + ": " + session.GetSpecification().FormatRule(rule, session.GetSignature(), session.Pool()) + "\n";
@@ -433,11 +476,12 @@ std::string ExplanationFormatter::ToMarkdown(const Explanation& e, const Interpr
                     md += "Why: " + rule.explanation + "\n";
                 md += "Instantiated premises:\n";
                 for (const auto premise : session.Derivations().Premises(record))
-                    md += "  - " + Denotation::Atom(session, premise) + "  -- " + Denotation::Assertion(session, premise) + "\n";
+                    md += "  - " + Denotation::Atom(session, premise) + " @ " + Number(session.Gamma().Support(premise)) + "  -- " +
+                          Denotation::Assertion(session, premise) + "\n";
             } else {
                 md += "Source: " + Denotation::Source(session, a) + "\n";
             }
-            md += "\n";
+            md += Composition(session, a) + "\n\n";
         }
         md += "## Derivation trees\n";
         for (const auto& [a, tree] : e.witnesses)

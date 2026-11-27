@@ -46,6 +46,22 @@ bool DerivationIndex::Record(AssertionId id, DerivationKind kind, uint32 ruleOrA
     return true;
 }
 
+bool DerivationIndex::Replace(AssertionId id, DerivationKind kind, uint32 ruleOrAction, uint32 premiseOffset, uint8 premiseCount, uint32 transition)
+{
+    if (id >= records.size())
+        return false;
+    for (uint32 i = 0; i < premiseCount; i++)
+        if (premiseOffset + i >= premises.size() || premises[premiseOffset + i] == id)
+            return false;
+    auto& record         = records[id];
+    record.kind          = kind;
+    record.premiseCount  = premiseCount;
+    record.ruleOrAction  = ruleOrAction;
+    record.premiseOffset = premiseOffset;
+    record.transition    = transition;
+    return true;
+}
+
 DerivationTree DerivationTree::Build(const DerivationIndex& index, AssertionId root, uint32 maxDepth, uint32 maxNodes, bool shareSubtrees)
 {
     DerivationTree tree;
@@ -77,7 +93,7 @@ DerivationTree DerivationTree::Build(const DerivationIndex& index, AssertionId r
             continue;
         }
         for (auto it = premises.rbegin(); it != premises.rend(); ++it)
-            if (*it < current.assertion) // always true (checked by Record); keeps the walk finite even on corrupted data
+            if (*it != current.assertion && *it < index.Size()) // the walk is bounded by maxDepth / maxNodes in any case
                 stack.push_back({ *it, current.depth + 1, nodeIndex });
     }
     return tree;

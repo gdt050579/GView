@@ -143,6 +143,7 @@ bool DisclosureSession::OpenScope(TransitionKind kind, SubjectId subject, String
     scope.transition.label          = label;
     scope.transition.fromCount      = gamma.Size();
     scope.transition.disclosedBegin = gamma.Size();
+    scope.transition.supportLogFrom = gamma.SupportLogSize();
     return true;
 }
 
@@ -156,13 +157,16 @@ void DisclosureSession::CloseScope()
     const auto transitionIndex = trace.Size();
     const bool fireGround      = !groundRulesFired;
     groundRulesFired           = true;
-    const auto closure         = AssertionEntailment::Close(gamma, specification, tr.disclosedBegin, derivations, transitionIndex, maxDerived, fireGround);
+    // K_i+1 = Fix(b_i+1): the delta is what the scope disclosed plus the existing assertions it re-disclosed more strongly
+    const auto closure =
+          AssertionEntailment::Close(gamma, specification, tr.disclosedBegin, scope.raised, derivations, transitionIndex, maxDerived, fireGround);
     if (closure.limitReached) {
         tr.closureIncomplete = 1;
         LOG_ERROR("HDF: MAX_DERIVED_PER_STEP (%u) reached, the closure of transition %u is incomplete", maxDerived, transitionIndex);
     }
-    tr.toCount   = gamma.Size();
-    tr.timestamp = NowMilliseconds();
+    tr.toCount      = gamma.Size();
+    tr.supportLogTo = gamma.SupportLogSize();
+    tr.timestamp    = NowMilliseconds();
     trace.transitions.push_back(tr);
     scope = Scope{};
     if (!hasInitialState && tr.kind == TransitionKind::InitialExtraction && tr.subject == root) {
@@ -203,24 +207,37 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
         host->OnTransition(*this, transitionIndex);
 }
 
-bool DisclosureSession::InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl)
+bool DisclosureSession::InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double support)
 {
-    const auto r = gamma.Insert(p, args, expl);
+    const auto r = gamma.Insert(p, args, expl, support);
     if (r.id == INVALID_ASSERTION_ID)
         return false;
-    if (!r.inserted)
-        return true; // set semantics: already known
+    if (!r.inserted && !r.raised)
+        return true; // set semantics: already known, not more strongly
+    // the direct disclosure is the derivation of a new assertion, and the best one of an assertion it raised
     const auto transitionIndex = trace.Size();
+    DerivationKind kind        = DerivationKind::InitialExtraction;
+    uint32 ruleOrAction = scope.transition.subject, premiseOffset = 0;
+    uint8 premiseCount = 0;
     switch (scope.transition.kind) {
     case TransitionKind::InitialExtraction:
-        derivations.Record(r.id, DerivationKind::InitialExtraction, scope.transition.subject, 0, 0, transitionIndex);
         break;
     case TransitionKind::Observation:
-        derivations.Record(r.id, DerivationKind::Observation, scope.transition.label, 0, 0, transitionIndex);
+        kind         = DerivationKind::Observation;
+        ruleOrAction = scope.transition.label;
         break;
     case TransitionKind::Action:
-        derivations.Record(r.id, DerivationKind::Action, scope.transition.action, scope.premiseOffset, scope.premiseCount, transitionIndex);
+        kind          = DerivationKind::Action;
+        ruleOrAction  = scope.transition.action;
+        premiseOffset = scope.premiseOffset;
+        premiseCount  = scope.premiseCount;
         break;
+    }
+    if (r.inserted) {
+        derivations.Record(r.id, kind, ruleOrAction, premiseOffset, premiseCount, transitionIndex);
+    } else {
+        derivations.Replace(r.id, kind, ruleOrAction, premiseOffset, premiseCount, transitionIndex);
+        scope.raised.push_back(r.id); // part of the closure delta of this transition
     }
     return true;
 }
@@ -237,9 +254,9 @@ SubjectId DisclosureSession::BeginRoot(std::string_view name, bool hasContent)
     OpenScope(TransitionKind::InitialExtraction, root, EMPTY_STRING_ID);
     const ConstantId x = entry.constant;
     const ConstantId nameArgs[2]{ x, pool.InternString(signature.stringSort, registry.Get(root).name) };
-    InsertDisclosed(signature.hasName, nameArgs, EMPTY_STRING_ID);
+    InsertDisclosed(signature.hasName, nameArgs, EMPTY_STRING_ID, 1.0);
     if (hasContent)
-        InsertDisclosed(signature.hasContent, std::span<const ConstantId>(&x, 1), EMPTY_STRING_ID);
+        InsertDisclosed(signature.hasContent, std::span<const ConstantId>(&x, 1), EMPTY_STRING_ID, 1.0);
     if (host)
         host->OnSubjectCreated(*this, root);
     return root;
@@ -252,15 +269,16 @@ SubjectId DisclosureSession::CreateSubject(std::string_view name, SubjectId pare
     const auto y = registry.Create(name, parent, index, hasContent);
     if (y == INVALID_SUBJECT_ID)
         return y;
-    auto& entry        = registry.GetMutable(y);
-    entry.constant     = pool.InternSubject(signature.subjectSort, y);
+    auto& entry    = registry.GetMutable(y);
+    entry.constant = pool.InternSubject(signature.subjectSort, y);
+    // provenance and the other built-in assertions record what the tool did: always at support 1
     const ConstantId c = entry.constant;
     const ConstantId provenance[2]{ c, SubjectConstant(parent) };
-    InsertDisclosed(signature.extractedFrom, provenance, EMPTY_STRING_ID);
+    InsertDisclosed(signature.extractedFrom, provenance, EMPTY_STRING_ID, 1.0);
     const ConstantId nameArgs[2]{ c, pool.InternString(signature.stringSort, registry.Get(y).name) };
-    InsertDisclosed(signature.hasName, nameArgs, EMPTY_STRING_ID);
+    InsertDisclosed(signature.hasName, nameArgs, EMPTY_STRING_ID, 1.0);
     if (hasContent)
-        InsertDisclosed(signature.hasContent, std::span<const ConstantId>(&c, 1), EMPTY_STRING_ID);
+        InsertDisclosed(signature.hasContent, std::span<const ConstantId>(&c, 1), EMPTY_STRING_ID, 1.0);
     if (markPending)
         pendingSubject = y;
     if (host)
@@ -346,7 +364,7 @@ bool DisclosureSession::ConvertArgs(PredicateId p, std::span<const ArgValue> val
     return true;
 }
 
-bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values, std::string_view explanation, std::string* error)
+bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values, std::string_view explanation, std::string* error, double support)
 {
     std::string localError;
     std::string& err = error ? *error : localError;
@@ -356,6 +374,10 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
     }
     if (!signature.predicates.IsValid(p)) {
         err = "unknown predicate";
+        return false;
+    }
+    if (!(support >= 0.0 && support <= 1.0)) { // also rejects NaN
+        err = "the support of an assertion must be a number in [0, 1]";
         return false;
     }
     const auto& symbol = signature.predicates.Get(p);
@@ -373,7 +395,7 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
     const auto expl = explanation.empty() ? EMPTY_STRING_ID : pool.Strings().Intern(explanation.substr(0, MAX_STRING_CONSTANT));
     const std::span<const ConstantId> ground(args, values.size());
     if (scope.open)
-        return InsertDisclosed(p, ground, expl);
+        return InsertDisclosed(p, ground, expl, support);
     // outside any scope: a one-call observation
     SubjectId subject = root;
     for (size_t i = 0; i < values.size(); i++)
@@ -382,7 +404,7 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
             break;
         }
     OpenScope(TransitionKind::Observation, subject, pool.Strings().Intern("Disclose"));
-    const bool ok = InsertDisclosed(p, ground, expl);
+    const bool ok = InsertDisclosed(p, ground, expl, support);
     CloseScope();
     return ok;
 }
@@ -391,7 +413,7 @@ bool DisclosureSession::AssertGround(PredicateId p, std::span<const ConstantId> 
 {
     if (!scope.open || !signature.predicates.IsValid(p) || args.size() != signature.predicates.Get(p).arity.size())
         return false;
-    return InsertDisclosed(p, args, EMPTY_STRING_ID);
+    return InsertDisclosed(p, args, EMPTY_STRING_ID, 1.0);
 }
 
 GroundActionView DisclosureSession::ViewOf(GroundActionId beta) const
@@ -468,11 +490,11 @@ StepResult DisclosureSession::Step(GroundActionId beta, const ActionInput* input
     DisclosureSink sink(this, Subject{ subject });
     const auto status = executor->Execute(view, input, sink);
 
-    // Gamma_i+1 = Cl_R(Gamma_i u Gamma_beta u D_beta); D_beta = { Done_a(c1..ck) } only for a successful execution
+    // b_i+1 = b_i u b_beta u D_beta, K_i+1 = Fix(b_i+1); D_beta = { Done_a(c1..ck) } at support 1, only for a successful execution
     scope.transition.status       = status;
     scope.transition.disclosedEnd = gamma.Size();
     if (status == ActionStatus::Success && !action.repeatable && action.donePredicate != INVALID_PREDICATE_ID) {
-        const auto r = gamma.Insert(action.donePredicate, ground);
+        const auto r = gamma.Insert(action.donePredicate, ground, EMPTY_STRING_ID, 1.0);
         if (r.inserted)
             derivations.Record(r.id, DerivationKind::Completion, beta, scope.premiseOffset, scope.premiseCount, trace.Size());
         scope.transition.completionAssertion = r.id;
@@ -491,7 +513,8 @@ void DisclosureSession::RefreshDecision()
 {
     if (!registry.IsValid(root))
         return;
-    lastDecision  = interpretation.Interpret(gamma, signature, pool, registry, root, static_cast<uint32>(selectable.size()));
+    // a finished analysis keeps a provisional label only when it is settled (Interpret maps the rest to Inconclusive)
+    lastDecision  = interpretation.Interpret(gamma, signature, pool, registry, root, static_cast<uint32>(selectable.size()), nullptr, finished);
     decisionValid = true;
 }
 
@@ -506,16 +529,25 @@ void DisclosureSession::Finish(StopReason reason)
     generation++;
 }
 
+StopReason DisclosureSession::CurrentStopReason() const
+{
+    if (stopReason != StopReason::None)
+        return stopReason;
+    // the loop over A has ended when nothing is selectable (the third stopping condition of the chapter); the session is
+    // not frozen by it because the tool can still extend K through transitions outside A
+    return decisionValid && selectable.empty() ? StopReason::NoSelectableActions : StopReason::None;
+}
+
 DisclosureResult DisclosureSession::Result() const
 {
-    return { State(), &trace, stopReason };
+    return { State(), &trace, CurrentStopReason() };
 }
 
 KnowledgeState DisclosureSession::StateAfter(uint32 transition) const
 {
     if (transition >= trace.Size())
         return State();
-    return { trace.transitions[transition].toCount };
+    return { trace.transitions[transition].toCount, trace.transitions[transition].supportLogTo };
 }
 
 } // namespace GView::HDF
