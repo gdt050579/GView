@@ -17,10 +17,12 @@ std::string_view StopReasonName(StopReason reason);
 class DisclosureSession;
 
 // pi: when the process stops by itself. After every transition the session evaluates I on K_i+1 and asks the policy.
-//   Conclusive (default): stop as soon as I is conclusive and settled (a label with settle = exhaustion settles only when
-//                         nothing is selectable; a conflict is not a stop: the outcome is Inconclusive)
+//   Conclusive (default): stop as soon as I(K_i) is in Omega_c, i.e. the candidate outcome is conclusive and settled (a
+//                         label with settle = exhaustion settles only when Exhausted(Gamma_i): no non-repeatable action is
+//                         selectable; a conflict is not a stop: the outcome is Inconclusive)
 //   Manual:               never stop by itself (the analyst stops)
-//   Exhaustive:           stop (freeze the session) when nothing is selectable
+//   Exhaustive:           stop (freeze the session) when the exploration is exhausted (stop reason PolicyLimit; it is
+//                         NoSelectableActions when nothing at all is selectable)
 // Independently of the policy, the loop over A has ended whenever Selectable(Gamma_i) is empty: CurrentStopReason() then
 // reports NoSelectableActions without freezing the session, which GView can still extend through transitions outside A
 // (observations, items opened by hand).
@@ -36,7 +38,7 @@ struct StoppingPolicyInterface {
 
 struct StoppingPolicy {
     StoppingPolicyKind kind{ StoppingPolicyKind::Conclusive };
-    uint32 maxSteps{ 0 };                             // 0 = unlimited (checked before the policy)
+    uint32 maxSteps{ 0 };                             // 0 = unlimited (applies when the policy gives no reason)
     const StoppingPolicyInterface* custom{ nullptr }; // replaces kind when set (not owned)
 };
 
@@ -91,7 +93,8 @@ class DisclosureSession
     GroundActionSet enabled;
     std::vector<uint8> completed; // per beta of enabled
     std::vector<GroundActionId> selectable;
-    uint32 enabledUpTo{ 0 }; // Enabled has been computed for Gamma[0, enabledUpTo)
+    uint32 pendingCount{ 0 }; // selectable non-repeatable actions (0 <=> Exhausted(Gamma_i))
+    uint32 enabledUpTo{ 0 };  // Enabled has been computed for Gamma[0, enabledUpTo)
     uint64 generation{ 0 };
 
     struct Scope {
@@ -100,7 +103,7 @@ class DisclosureSession
         uint32 premiseOffset{ 0 };
         uint8 premiseCount{ 0 };
         bool open{ false };
-        std::vector<AssertionId> raised; // existing assertions re-disclosed with a higher direct support (closure delta)
+        std::vector<AssertionId> raised; // existing assertions re-disclosed with a higher base certainty (closure delta)
     } scope;
 
     SubjectId root{ INVALID_SUBJECT_ID };
@@ -118,7 +121,7 @@ class DisclosureSession
     void CloseScope();
     void AfterTransition(uint32 transitionIndex);
     void RefreshDecision();
-    bool InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double support);
+    bool InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double certainty);
     bool ConvertArgs(PredicateId p, std::span<const ArgValue> values, ConstantId* out, std::string& error);
 
   public:
@@ -176,15 +179,15 @@ class DisclosureSession
 
     // --- disclosure ------------------------------------------------------------------------------------------------
     // asserts p(args) about the current scope (a one-call observation is opened when no scope is open) with the direct
-    // support reported by the tool (in [0, 1]; 1 when the tool reports none); an assertion disclosed again keeps the
-    // largest support reported for it
-    bool Disclose(PredicateId p, std::span<const ArgValue> args, std::string_view explanation, std::string* error = nullptr, double support = 1.0);
-    bool Disclose(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}, std::string* error = nullptr, double support = 1.0)
+    // certainty reported by the tool (in [0, 1]; 1 when the tool reports none); an assertion disclosed again keeps the
+    // largest certainty reported for it
+    bool Disclose(PredicateId p, std::span<const ArgValue> args, std::string_view explanation, std::string* error = nullptr, double certainty = 1.0);
+    bool Disclose(PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}, std::string* error = nullptr, double certainty = 1.0)
     {
-        return Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, error, support);
+        return Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, error, certainty);
     }
 
-    // engine-internal: inserts a ground assertion (built-ins allowed) into the open scope, at full support
+    // engine-internal: inserts a ground assertion (built-ins allowed) into the open scope, at full certainty
     bool AssertGround(PredicateId p, std::span<const ConstantId> args);
 
     // --- the disclosure step Gamma_i ->beta_i Gamma_i+1 ---------------------------------------------------------
@@ -217,6 +220,16 @@ class DisclosureSession
     {
         return selectable;
     }
+    // Exhausted(Gamma_i): no non-repeatable action is selectable (the repeatable ones are left out on purpose)
+    inline bool IsExhausted() const
+    {
+        return pendingCount == 0;
+    }
+    // |Selectable(Gamma_i) n { <a>(..) | a non-repeatable }|
+    inline uint32 PendingCount() const
+    {
+        return pendingCount;
+    }
     inline bool IsCompleted(GroundActionId beta) const
     {
         return beta < completed.size() && completed[beta] != 0;
@@ -224,7 +237,7 @@ class DisclosureSession
     // K_i = (Gamma_i, mu_i) as a snapshot of the log
     inline KnowledgeState State() const
     {
-        return { gamma.Size(), gamma.SupportLogSize() };
+        return { gamma.Size(), gamma.CertaintyLogSize() };
     }
     inline KnowledgeState InitialState() const
     {

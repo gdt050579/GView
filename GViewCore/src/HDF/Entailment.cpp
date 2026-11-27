@@ -14,7 +14,7 @@ namespace
             uint32 argOffset;
             uint32 premiseOffset;
             RuleId rule;
-            double support;
+            double certainty;
             uint8 arity;
             uint8 premiseCount;
         };
@@ -32,7 +32,7 @@ namespace
             return { args.data() + e.argOffset, e.arity };
         }
         // true when the head was not buffered yet; a buffered head keeps the better of the two contributions
-        bool Add(PredicateId p, std::span<const ConstantId> values, double support, RuleId rule, std::span<const AssertionId> body)
+        bool Add(PredicateId p, std::span<const ConstantId> values, double certainty, RuleId rule, std::span<const AssertionId> body)
         {
             const uint64 h = HashAtom(p, values.data(), static_cast<uint32>(values.size()));
             const auto id  = index.Find(h, [&](uint32 other) {
@@ -43,8 +43,8 @@ namespace
             });
             if (id != INVALID_INDEX) {
                 auto& e = entries[id];
-                if (support > e.support) {
-                    e.support       = support;
+                if (certainty > e.certainty) {
+                    e.certainty     = certainty;
                     e.rule          = rule;
                     e.premiseOffset = static_cast<uint32>(premises.size());
                     e.premiseCount  = static_cast<uint8>(body.size());
@@ -52,8 +52,8 @@ namespace
                 }
                 return false;
             }
-            Entry e{ p,       static_cast<uint32>(args.size()),  static_cast<uint32>(premises.size()), rule,
-                     support, static_cast<uint8>(values.size()), static_cast<uint8>(body.size()) };
+            Entry e{ p,         static_cast<uint32>(args.size()),  static_cast<uint32>(premises.size()), rule,
+                     certainty, static_cast<uint8>(values.size()), static_cast<uint8>(body.size()) };
             args.insert(args.end(), values.begin(), values.end());
             premises.insert(premises.end(), body.begin(), body.end());
             entries.push_back(e);
@@ -97,9 +97,8 @@ ClosureResult AssertionEntailment::Close(
     ClosureResult result;
     PendingHeads pending;
     ConstantId head[MAX_ARITY];
-    bool stop                  = false;
-    const PropagationProfile x = h.profile;
-    // the raised assertions of the current round (old ids whose support changed) and those collected for the next one
+    bool stop = false;
+    // the raised assertions of the current round (old ids whose certainty changed) and those collected for the next one
     std::vector<AssertionId> raisedNow(raised.begin(), raised.end()), raisedNext;
 
     auto collect = [&](RuleId r) {
@@ -110,11 +109,11 @@ ClosureResult AssertionEntailment::Close(
             // c_{r,theta} = w_r (x) mu(theta(lambda_1)) (x) .. (x) mu(theta(lambda_n))
             double c = rule.strength;
             for (uint32 i = 0; i < rule.bodyCount; i++)
-                c = Compose(x, c, gamma.Support(premises[i]));
+                c = Compose(c, gamma.Certainty(premises[i]));
             const std::span<const ConstantId> values(head, rule.head.arity);
             const auto existing = gamma.Find(rule.head.predicate, values);
-            if (existing != INVALID_ASSERTION_ID && gamma.Support(existing) >= c)
-                return true; // nothing new: neither a new assertion nor a better support
+            if (existing != INVALID_ASSERTION_ID && gamma.Certainty(existing) >= c)
+                return true; // nothing new: neither a new assertion nor a better certainty
             if (pending.Add(rule.head.predicate, values, c, r, std::span<const AssertionId>(premises, rule.bodyCount)) &&
                 result.derived + result.raised + pending.entries.size() >= maxDerived) {
                 stop = true;
@@ -158,13 +157,13 @@ ClosureResult AssertionEntailment::Close(
         for (const auto& e : pending.entries) {
             const auto existing = gamma.Find(e.predicate, pending.Args(e));
             if (existing == INVALID_ASSERTION_ID) {
-                const auto inserted = gamma.Insert(e.predicate, pending.Args(e), EMPTY_STRING_ID, e.support);
+                const auto inserted = gamma.Insert(e.predicate, pending.Args(e), EMPTY_STRING_ID, e.certainty, false);
                 if (!inserted.inserted)
                     continue; // only possible when the 32-bit id space is exhausted
                 const auto offset = dt.StorePremises(std::span<const AssertionId>(pending.premises.data() + e.premiseOffset, e.premiseCount));
                 dt.Record(inserted.id, DerivationKind::Rule, e.rule, offset, e.premiseCount, transition);
                 result.derived++;
-            } else if (gamma.RaiseSupport(existing, e.support)) {
+            } else if (gamma.RaiseCertainty(existing, e.certainty)) {
                 // the better derivation becomes the recorded one (the tree that attains mu)
                 const auto offset = dt.StorePremises(std::span<const AssertionId>(pending.premises.data() + e.premiseOffset, e.premiseCount));
                 dt.Replace(existing, DerivationKind::Rule, e.rule, offset, e.premiseCount, transition);
@@ -192,7 +191,7 @@ ClosureResult AssertionEntailment::CloseNaive(AssertionBase& gamma, const Specif
     struct Found {
         PredicateId predicate;
         std::vector<ConstantId> values;
-        double support;
+        double certainty;
     };
     std::vector<Found> found;
     bool changed = true;
@@ -208,13 +207,13 @@ ClosureResult AssertionEntailment::CloseNaive(AssertionBase& gamma, const Specif
                     return true;
                 double c = rule.strength;
                 for (uint32 i = 0; i < rule.bodyCount; i++)
-                    c = Compose(h.profile, c, gamma.Support(premises[i]));
+                    c = Compose(c, gamma.Certainty(premises[i]));
                 found.push_back({ rule.head.predicate, std::vector<ConstantId>(head, head + rule.head.arity), c });
                 return true;
             });
         }
         for (const auto& f : found) {
-            const auto r = gamma.Insert(f.predicate, f.values, EMPTY_STRING_ID, f.support);
+            const auto r = gamma.Insert(f.predicate, f.values, EMPTY_STRING_ID, f.certainty, false);
             if (r.inserted)
                 result.derived++;
             else if (r.raised)

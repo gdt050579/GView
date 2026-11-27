@@ -65,7 +65,7 @@ class Engine final : public EngineInterface, public SessionHost, public ActionEx
     bool RegisterActionExecutor(ActionId a, Subject owner, Reference<ActionExecutorInterface> executor) override;
     void UnregisterActionExecutor(Reference<ActionExecutorInterface> executor) override;
     bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, std::string_view explanation = {}) override;
-    bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation = {}) override;
+    bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double certainty, std::string_view explanation = {}) override;
     ObservationScope BeginObservation(Subject s, std::string_view label) override;
     void ShowWindow() override;
 

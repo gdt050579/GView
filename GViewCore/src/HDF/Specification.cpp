@@ -23,20 +23,6 @@ namespace
     }
 } // namespace
 
-std::string_view PropagationProfileName(PropagationProfile profile)
-{
-    return profile == PropagationProfile::MaxProduct ? "max-product" : "max-min";
-}
-
-std::optional<PropagationProfile> PropagationProfileFromName(std::string_view name)
-{
-    if (name == "max-min")
-        return PropagationProfile::MaxMin;
-    if (name == "max-product")
-        return PropagationProfile::MaxProduct;
-    return std::nullopt;
-}
-
 bool ParseLiteral(std::string_view text, ParsedLiteral& out, std::string& error)
 {
     out.name.clear();
@@ -157,9 +143,9 @@ bool Specification::AddVerdictPredicate(PredicateId p, Signature& signature, std
         return false;
     }
     auto& symbol = signature.predicates.GetMutable(p);
-    // V(x) with x : Subject; the number read by the interpretation is the support of V(X), not an argument
+    // V(x) with x : Subject; the number read by the interpretation is the certainty of V(X), not an argument
     if (symbol.arity.size() != 1 || signature.sorts.Kind(symbol.arity[0].sort) != SortKind::Subject) {
-        error = "verdict predicate '" + symbol.name + "' must have the arity Subject (its score is the support of the assertion)";
+        error = "verdict predicate '" + symbol.name + "' must have the arity Subject (its score is the certainty of the assertion)";
         return false;
     }
     if (IsVerdict(p)) {

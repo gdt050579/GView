@@ -528,24 +528,12 @@ namespace
         }
     }
 
-    // "support": { "profile": "max-min" | "max-product" } - the propagation profile of the support model ((x) = min or *)
-    void LoadSupport(const ordered_json& doc, LoadedSpecification& spec, Diagnostics& d)
+    // "support": { "profile": .. } of the earlier schema: the uncertainty domain is fixed by the framework (max-min), an
+    // instantiation only declares the strengths of its rules
+    void RejectPropagationProfile(const ordered_json& doc, Diagnostics& d)
     {
-        auto it = doc.find("support");
-        if (it == doc.end())
-            return;
-        if (!it->is_object()) {
-            d.Error("support", "must be an object { \"profile\": \"max-min\" | \"max-product\" }");
-            return;
-        }
-        WarnUnknownKeys(*it, { "profile", "description" }, "support", d);
-        if (auto profile = GetString(*it, "profile", "support", d, false); profile.has_value()) {
-            const auto p = PropagationProfileFromName(*profile);
-            if (p)
-                spec.specification.profile = *p;
-            else
-                d.Error("support.profile", "unknown propagation profile '" + *profile + "' (max-min, max-product)");
-        }
+        if (doc.contains("support"))
+            d.Error("support", "removed: the uncertainty domain is fixed by the framework (max-min); declare the strengths of the rules");
     }
 
     void LoadInterpretation(const ordered_json& doc, LoadedSpecification& spec, Diagnostics& d)
@@ -568,11 +556,11 @@ namespace
         if (it->contains("fallback"))
             d.Error("interpretation.fallback", "removed: Inconclusive is the fallback (added by the framework)");
         if (it->contains("verdicts"))
-            d.Error("interpretation.verdicts", "removed: use \"labels\" (label conditions over the support of the verdict assertions)");
+            d.Error("interpretation.verdicts", "removed: use \"labels\" (label conditions over the certainty of the verdict assertions)");
         if (it->contains("combination"))
             d.Error(
                   "interpretation.combination",
-                  "removed: the support model aggregates the derivations of a verdict assertion in the core (maximum); a clause reads its support");
+                  "removed: the uncertainty model aggregates the derivations of a verdict assertion in the core (maximum); a clause reads its certainty");
 
         // Omega_c: the conclusive labels; Inconclusive is appended by the framework
         auto outcomes = it->find("outcomes");
@@ -754,7 +742,7 @@ std::unique_ptr<LoadedSpecification> LoadSpecification(const ordered_json& doc, 
     LoadRules(doc, *spec, d, false);
     LoadRules(doc, *spec, d, true);
     spec->specification.AddBuiltinRules(spec->signature, spec->pool);
-    LoadSupport(doc, *spec, d);
+    RejectPropagationProfile(doc, d);
     LoadInterpretation(doc, *spec, d);
     LoadStopping(doc, *spec, d);
     spec->specification.Compile(spec->signature);

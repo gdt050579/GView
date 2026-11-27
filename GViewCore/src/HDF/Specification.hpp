@@ -2,21 +2,17 @@
 
 // H = (R, A, V): safe assertion rules with a strength (lambda1..lambdan |-_w lambda), action rules
 // (lambda1..lambdan ||- <a>(t1..tk)) and verdict predicates V, compiled into flat arenas with the indexes used by the
-// entailment algorithms. The propagation profile of the support model (the composition operator (x) of the chapter) is
-// declared alongside H by the instantiation.
+// entailment algorithms. The uncertainty domain is not part of H: the framework fixes it (D_min, see Compose).
 
 #include "ConstantPool.hpp"
 
 namespace GView::HDF
 {
-// the composition operator (x) of the support model: max-min ((x) = min) or max-product ((x) = *)
-enum class PropagationProfile : uint8 { MaxMin = 0, MaxProduct = 1 };
-std::string_view PropagationProfileName(PropagationProfile profile);
-std::optional<PropagationProfile> PropagationProfileFromName(std::string_view name);
-// a (x) b
-inline double Compose(PropagationProfile profile, double a, double b)
+// The uncertainty domain of HDF, fixed by the framework: D_min = ([0, 1], <=, 0, 1, max, min). The composition (x), used
+// along a derivation, is the minimum; the combination (+), used across alternative derivations, is the maximum.
+inline double Compose(double a, double b)
 {
-    return profile == PropagationProfile::MaxProduct ? a * b : (a < b ? a : b);
+    return a < b ? a : b;
 }
 
 // positive literal p(t1..tk); the terms are a range of Specification::terms
@@ -50,7 +46,7 @@ struct RuleBody {
 
 struct AssertionRule : RuleBody {
     Literal head;
-    double strength{ 1.0 }; // w in (0, 1]: the support of the head when every premise has full support (validated at load)
+    double strength{ 1.0 }; // w in (0, 1]: the certainty of the head when every premise has full certainty (validated at load)
     bool isVerdictRule{ false };
 };
 
@@ -82,10 +78,9 @@ class Specification
 
     std::vector<Term> terms;
     std::vector<Literal> bodyLiterals;
-    std::vector<AssertionRule> assertionRules;                // R
-    std::vector<ActionRule> actionRules;                      // A
-    std::vector<PredicateId> verdictPredicates;               // V
-    PropagationProfile profile{ PropagationProfile::MaxMin }; // (x) of the support model, declared alongside H
+    std::vector<AssertionRule> assertionRules;  // R
+    std::vector<ActionRule> actionRules;        // A
+    std::vector<PredicateId> verdictPredicates; // V
 
     // indexes (built by Compile, sized by the predicate count at that time)
     std::vector<std::vector<RuleOccurrence>> assertionRulesByBodyPredicate;

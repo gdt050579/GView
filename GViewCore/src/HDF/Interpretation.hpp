@@ -1,20 +1,21 @@
 #pragma once
 
-// I : (K_n, tau_X) -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
-// Omega_c, each with a condition = conjunction of clauses over the support mu_n(V(Y)) of the verdict assertions of one
-// subject (one assertion per verdict predicate and subject: the support model already aggregated every derivation):
+// I : K_X -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
+// Omega_c, each with a condition = conjunction of clauses over the certainty mu_n(V(Y)) of the verdict assertions of one
+// subject (one assertion per verdict predicate and subject: the uncertainty model already aggregated every derivation):
 //   presence  V(Y) present and mu(V(Y)) OP t      absence  no V(Y) present with mu(V(Y)) OP t      OP in { >=, >, <=, < }
-// An absence clause also holds when V(Y) is absent (absent is not "present at support 0"); it is evaluated by the
-// interpretation on K_n, it is not negation in the calculus. Three stages:
-//   1. Read:      per (V, Y) the support of V(Y), when the assertion is present
-//   2. Evaluate:  I_subj(Y): exactly one label holds -> that label; none -> Inconclusive (no label satisfied);
-//                 several -> Inconclusive (conflict). Labels are evaluated in declaration order, no priority is applied.
-//   3. Aggregate: over subjects(X) = { X } u descendants of X along ExtractedFrom, through a replaceable hook. Default: a
-//                 propagating label (Malicious) holds for X when it holds for any Y; a non-propagating label (Benign) holds
-//                 for X when I_subj(X) is that label and no propagating label holds for any Y; exactly-one rule again.
-// Settlement: a label settles immediately or at exhaustion (nothing selectable); a label that holds but is not settled
-// is provisional, and the outcome of a *finished* analysis with a provisional label is Inconclusive (the explanation
-// reports the provisional label and the exploration left incomplete).
+// An absence clause also holds when V(Y) is absent (absent is not "present at certainty 0"); it is evaluated by the
+// interpretation on K_i, it is not negation in the calculus. The chapter's three steps:
+//   1. label(Y) for every Y in Subj_X(Gamma) = { X } u descendants of X along ExtractedFrom: the certainty of
+//                 every V(Y) is read, then exactly one label holds -> that label; none -> Inconclusive (no label
+//                 satisfied); several -> Inconclusive (conflict). Labels are evaluated in declaration order, no priority.
+//   2. cand(K):   the candidate outcome for X, through a replaceable hook. Default: a propagating label (Malicious) holds
+//                 for X when it holds for any Y; a non-propagating label (Benign) holds for X when label(X) is that label
+//                 and no propagating label holds for any Y; exactly-one rule again. Strict: a non-propagating label also
+//                 needs its absence clauses to hold for every Y (e.g. no HasMaliciousness > 0.30 anywhere).
+//   3. settled:   cand(K) is conclusive and settle(cand) = immediate or Exhausted(Gamma) (no non-repeatable action is
+//                 selectable). I(K) = cand(K) when settled, Inconclusive (provisional) otherwise; the explanation then
+//                 reports the candidate, the condition it satisfied and the non-repeatable actions left unexecuted.
 // Inconclusive is added by the framework: it has no condition and carries a structured reason; an instantiation may only
 // give it a display alias. Nothing here is an assertion rule: the interpretation reads K_n, it never writes it.
 
@@ -72,9 +73,9 @@ struct Clause {
     double threshold{ 0.0 };
 };
 
-// when a decision for a label is final (settled): Immediate = as soon as the label is decided; Exhaustion = only when
-// nothing is selectable any more (absence clauses read the current knowledge: a selectable action may still disclose
-// the evidence an absence clause excludes)
+// settle : Omega_c -> { immediate, at exhaustion }: Immediate = the candidate is settled as soon as it holds; Exhaustion =
+// only when Exhausted(Gamma_i) (no non-repeatable action is selectable: such an action may still disclose the evidence
+// an absence clause excludes; the repeatable ones are left out, they would keep the exploration open forever)
 enum class SettleMode : uint8 { Immediate = 0, Exhaustion };
 std::string_view SettleModeName(SettleMode mode);
 std::optional<SettleMode> SettleModeFromName(std::string_view name);
@@ -94,18 +95,18 @@ std::optional<SubjectAggregationKind> SubjectAggregationKindFromName(std::string
 
 // ---- results ------------------------------------------------------------------------------------------------------
 
-// mu_n(V(Y)): the support of the verdict assertion V(Y); only produced when V(Y) is in Gamma
-struct VerdictSupport {
+// mu_n(V(Y)): the certainty of the verdict assertion V(Y); only produced when V(Y) is in Gamma
+struct VerdictCertainty {
     PredicateId predicate{ INVALID_PREDICATE_ID };
-    double support{ 0.0 };
-    AssertionId assertion{ INVALID_ASSERTION_ID }; // V(Y) (its DT is the one that attains the support)
+    double certainty{ 0.0 };
+    AssertionId assertion{ INVALID_ASSERTION_ID }; // V(Y) (its DT is the one that attains the certainty)
 };
 
 struct ClauseEvaluation {
     uint32 clause{ 0 };
     bool holds{ false };
     bool present{ false };                       // V(Y) is in Gamma
-    double support{ 0.0 };                       // mu_n(V(Y)) (when present)
+    double certainty{ 0.0 };                     // mu_n(V(Y)) (when present)
     AssertionId witness{ INVALID_ASSERTION_ID }; // V(Y) (INVALID when absent)
 };
 
@@ -116,41 +117,43 @@ struct LabelEvaluation {
     std::vector<ClauseEvaluation> clauses;
 };
 
-// Provisional: the analysis finished while a conclusive label held but was not settled (exploration incomplete)
+// Provisional: the candidate outcome cand(K) is conclusive but not settled (the exploration it requires is incomplete)
 enum class InconclusiveReason : uint8 { None = 0, NoLabelSatisfied, Conflict, NotEvaluated, Provisional };
 std::string_view InconclusiveReasonName(InconclusiveReason reason);
 
-// I_subj(Y)
+// label(Y)
 struct SubjectDecision {
     SubjectId subject{ INVALID_SUBJECT_ID };
     Outcome outcome;
     InconclusiveReason reason{ InconclusiveReason::NotEvaluated };
-    std::vector<LabelEvaluation> labels;  // one per label condition, in declaration order
-    std::vector<VerdictSupport> supports; // one per verdict predicate whose assertion about Y is present
+    std::vector<LabelEvaluation> labels;       // one per label condition, in declaration order
+    std::vector<VerdictCertainty> certainties; // one per verdict predicate whose assertion about Y is present
 
-    const VerdictSupport* FindSupport(PredicateId p) const;
+    const VerdictCertainty* FindCertainty(PredicateId p) const;
     const LabelEvaluation* FindLabel(uint8 outcome) const;
 };
 
-// I(K_n, tau_X)
+// I(K_i)
 struct InterpretationDecision {
-    Outcome outcome;
-    InconclusiveReason reason{ InconclusiveReason::NotEvaluated };
-    bool conclusive{ false };                   // outcome != Inconclusive
-    bool settled{ false };                      // conclusive and (settle == Immediate or nothing is selectable)
-    SettleMode settle{ SettleMode::Immediate }; // the settle mode of the decided (or provisional) label
-    uint8 provisionalLabel{ 0 };                // the label that held when the analysis finished (reason == Provisional)
-    uint32 selectableCount{ 0 };                // |Selectable(Gamma_i)| the decision was evaluated with
-    SubjectId input{ INVALID_SUBJECT_ID };      // X
-    SubjectId deciding{ INVALID_SUBJECT_ID };   // the Y whose per-subject outcome decided (== input when not propagated)
-    std::vector<SubjectId> provenancePath;      // deciding -> ... -> input
-    std::vector<SubjectDecision> subjects;      // X first, then its descendants in pre-order
-    std::vector<uint8> conflictingLabels;       // the labels in conflict (reason == Conflict)
+    Outcome outcome;                                               // I(K_i)
+    InconclusiveReason reason{ InconclusiveReason::NotEvaluated }; // why outcome is Inconclusive (None when conclusive)
+    bool conclusive{ false };                                      // outcome in Omega_c (<=> settled)
+    bool settled{ false };                                         // settled(K_i): cand conclusive and its settle policy met
+    Outcome candidate;                                             // cand(K_i), the label before the settlement check
+    SettleMode settle{ SettleMode::Immediate };                    // settle(cand) when cand is conclusive
+    uint32 pendingCount{ 0 };                                      // selectable non-repeatable actions of K_i (0 <=> Exhausted(Gamma_i))
+    static constexpr uint8 NO_LABEL = 0xFF;
+    uint8 blockedLabel{ NO_LABEL };           // strict aggregation: the label of X blocked by the absence clause failed on `deciding`
+    SubjectId input{ INVALID_SUBJECT_ID };    // X
+    SubjectId deciding{ INVALID_SUBJECT_ID }; // the Y whose per-subject outcome decided (== input when not propagated)
+    std::vector<SubjectId> provenancePath;    // deciding -> ... -> input
+    std::vector<SubjectDecision> subjects;    // X first, then its descendants in pre-order
+    std::vector<uint8> conflictingLabels;     // the labels in conflict (reason == Conflict)
 
     const SubjectDecision* FindSubject(SubjectId s) const;
 };
 
-// the replaceable aggregation over subjects(X); subjects[0] is I_subj(X), the rest are the descendants in pre-order. It
+// the replaceable aggregation over subjects(X); subjects[0] is label(X), the rest are the descendants in pre-order. It
 // fills outcome, reason, conclusive, deciding and conflictingLabels of out (Interpret sets the rest).
 struct SubjectAggregationInterface {
     virtual void Aggregate(
@@ -163,11 +166,11 @@ struct SubjectAggregationInterface {
 };
 
 // propagating labels hold for X when they hold for any Y (the first Y in pre-order decides); non-propagating labels hold
-// for X when I_subj(X) is that label and no propagating label holds; then the exactly-one rule
+// for X when label(X) is that label and no propagating label holds; then the exactly-one rule
 class DefaultSubjectAggregation : public SubjectAggregationInterface
 {
   protected:
-    // strict: a non-propagating label is also blocked when any Y != X is Inconclusive because of a conflict
+    // strict: a non-propagating label is also blocked when any Y != X fails one of its absence clauses
     void Run(const Interpretation& interpretation, std::span<const SubjectDecision> subjects, InterpretationDecision& out, bool strict) const;
 
   public:
@@ -200,25 +203,23 @@ class Interpretation
 
     // Omega = { Inconclusive }, no labels (HDF.json without an interpretation section)
     void SetDefault();
-    static bool Compare(ComparisonOperator op, double support, double value);
+    static bool Compare(ComparisonOperator op, double certainty, double value);
     const LabelCondition* ConditionOf(uint8 outcome) const;
     // the hook selected by `aggregation`
     const SubjectAggregationInterface& DefaultHook() const;
 
-    // I_subj(Y)
+    // label(Y)
     SubjectDecision InterpretSubject(const AssertionBase& gamma, const Signature& signature, const ConstantPool& pool, SubjectId y, ConstantId yConstant) const;
-    // I(K, X) over the provenance tree of x (x and its descendants); hook == nullptr: the hook of `aggregation`.
-    // selectableCount = |Selectable(Gamma_i)| of the session (it only decides whether an Exhaustion label is settled);
-    // finished: the analysis has stopped, so a label that holds but is not settled becomes Inconclusive (Provisional)
+    // I(K) for the input subject x over its provenance tree (x and its descendants); hook == nullptr: the hook of
+    // `aggregation`. pendingCount = the selectable non-repeatable actions of the session (Exhausted(Gamma) <=> 0)
     InterpretationDecision Interpret(
           const AssertionBase& gamma,
           const Signature& signature,
           const ConstantPool& pool,
           const SubjectRegistry& registry,
           SubjectId x,
-          uint32 selectableCount,
-          const SubjectAggregationInterface* hook = nullptr,
-          bool finished                           = false) const;
+          uint32 pendingCount,
+          const SubjectAggregationInterface* hook = nullptr) const;
     // Inconclusive / NotEvaluated for x (the decision of a session that has not been interpreted yet)
     InterpretationDecision NotEvaluated(SubjectId x) const;
 };

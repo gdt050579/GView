@@ -2,8 +2,8 @@
 
 // DT(gamma): one flat DerivationRecord per assertion, premises stored as a range of one shared vector. The record is the
 // derivation whose value attains mu(gamma): the first derivation is recorded when the assertion enters Gamma and is
-// replaced whenever a better-supported derivation raises mu(gamma) (alternative derivations are aggregated by maximum, so
-// this one tree explains the support completely). The premises of a first record have smaller ids than the assertion; a
+// replaced whenever a more certain derivation raises mu(gamma) (alternative derivations are aggregated by maximum, so
+// this one tree explains the certainty completely). The premises of a first record have smaller ids than the assertion; a
 // replaced record may cite larger ids, but the DAG stays acyclic because a derivation can never raise an assertion through
 // its own earlier value (the composition never exceeds its arguments). The tree is materialized on demand by
 // DerivationTree::Build.
@@ -41,7 +41,7 @@ class DerivationIndex
     uint32 StorePremises(std::span<const AssertionId> ids);
     // id must be the next assertion id (records are appended in id order)
     bool Record(AssertionId id, DerivationKind kind, uint32 ruleOrAction, uint32 premiseOffset, uint8 premiseCount, uint32 transition);
-    // replaces the record of an existing assertion with the derivation that raised its support (premises != id)
+    // replaces the record of an existing assertion with the derivation that raised its certainty (a rule's premises != id)
     bool Replace(AssertionId id, DerivationKind kind, uint32 ruleOrAction, uint32 premiseOffset, uint8 premiseCount, uint32 transition);
     inline uint32 Size() const
     {
@@ -68,8 +68,10 @@ struct DerivationTreeNode {
     bool repeated; // already expanded earlier in the tree (shared premise): its premises are not repeated
 };
 
-// a materialized derivation tree, pre-order (a node is followed by its premises). Derivations form a DAG (a premise can
-// support several assertions); with shareSubtrees every assertion is expanded once and later occurrences are marked.
+// a materialized derivation tree DT(gamma), pre-order (a node is followed by its premises): a rule node has the ground
+// premises of its rule instance as children; a directly disclosed assertion (initial extraction, action, observation,
+// completion) is a leaf with its base certainty. Derivations form a DAG (a premise can back several assertions); with
+// shareSubtrees every assertion is expanded once and later occurrences are marked.
 struct DerivationTree {
     std::vector<DerivationTreeNode> nodes;
     bool truncated{ false }; // maxDepth / maxNodes reached

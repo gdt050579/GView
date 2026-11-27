@@ -30,7 +30,8 @@ void AssertionBase::Reserve(uint32 predicateCount, uint32 assertionCount)
         argOffset.reserve(static_cast<size_t>(assertionCount) + 1);
         hash.reserve(assertionCount);
         explanation.reserve(assertionCount);
-        support.reserve(assertionCount);
+        certainty.reserve(assertionCount);
+        base.reserve(assertionCount);
     }
 }
 
@@ -44,13 +45,15 @@ uint32 AssertionBase::FindId(PredicateId p, std::span<const ConstantId> values, 
     });
 }
 
-AssertionBase::InsertResult AssertionBase::Insert(PredicateId p, std::span<const ConstantId> values, StringId expl, double directSupport)
+AssertionBase::InsertResult AssertionBase::Insert(PredicateId p, std::span<const ConstantId> values, StringId expl, double value, bool disclosed)
 {
     const uint64 h       = hashFunction(p, values.data(), static_cast<uint32>(values.size()));
     const uint32 present = FindId(p, values, h);
     if (present != INVALID_INDEX) {
-        // b(gamma) is the largest support reported for gamma
-        const bool raised = RaiseSupport(present, directSupport);
+        // b(gamma) is the largest certainty reported for gamma; mu(gamma) >= b(gamma) always
+        if (disclosed && value > base[present])
+            base[present] = value;
+        const bool raised = RaiseCertainty(present, value);
         if (raised && expl != EMPTY_STRING_ID)
             explanation[present] = expl;
         return { present, false, raised };
@@ -64,7 +67,8 @@ AssertionBase::InsertResult AssertionBase::Insert(PredicateId p, std::span<const
     argOffset.push_back(static_cast<uint32>(args.size()));
     hash.push_back(h);
     explanation.push_back(expl);
-    support.push_back(directSupport);
+    certainty.push_back(value);
+    base.push_back(disclosed ? value : NOT_DISCLOSED);
     byHash.Insert(h, id, [this](uint32 existing) { return hash[existing]; });
     if (p >= byPredicate.size())
         byPredicate.resize(static_cast<size_t>(p) + 1);
@@ -74,22 +78,22 @@ AssertionBase::InsertResult AssertionBase::Insert(PredicateId p, std::span<const
     return { id, true, false };
 }
 
-bool AssertionBase::RaiseSupport(AssertionId id, double value)
+bool AssertionBase::RaiseCertainty(AssertionId id, double value)
 {
-    if (id >= support.size() || !(value > support[id]))
+    if (id >= certainty.size() || !(value > certainty[id]))
         return false;
-    supportLog.push_back({ id, support[id] });
-    support[id] = value;
+    certaintyLog.push_back({ id, certainty[id] });
+    certainty[id] = value;
     return true;
 }
 
-double AssertionBase::SupportAt(AssertionId id, uint32 supportLogCount) const
+double AssertionBase::CertaintyAt(AssertionId id, uint32 certaintyLogCount) const
 {
     // undo the raises recorded after the snapshot, newest first: the oldest undone raise holds the value at the snapshot
-    double value = support[id];
-    for (size_t i = supportLog.size(); i > supportLogCount; i--)
-        if (supportLog[i - 1].assertion == id)
-            value = supportLog[i - 1].previous;
+    double value = certainty[id];
+    for (size_t i = certaintyLog.size(); i > certaintyLogCount; i--)
+        if (certaintyLog[i - 1].assertion == id)
+            value = certaintyLog[i - 1].previous;
     return value;
 }
 
@@ -115,8 +119,8 @@ std::span<const AssertionId> AssertionBase::WithPredicateAndFirst(PredicateId p,
 size_t AssertionBase::MemoryBytes() const
 {
     size_t total = pred.capacity() * sizeof(PredicateId) + argOffset.capacity() * sizeof(uint32) + args.capacity() * sizeof(ConstantId) +
-                   hash.capacity() * sizeof(uint64) + explanation.capacity() * sizeof(StringId) + support.capacity() * sizeof(double) +
-                   supportLog.capacity() * sizeof(SupportChange) + byHash.MemoryBytes();
+                   hash.capacity() * sizeof(uint64) + explanation.capacity() * sizeof(StringId) + (certainty.capacity() + base.capacity()) * sizeof(double) +
+                   certaintyLog.capacity() * sizeof(CertaintyChange) + byHash.MemoryBytes();
     for (const auto& list : byPredicate)
         total += sizeof(list) + list.capacity() * sizeof(AssertionId);
     // unordered_map node: key + vector header + next pointer + cached hash (typical implementations), plus the bucket array

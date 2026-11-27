@@ -93,14 +93,14 @@ std::string_view InconclusiveReasonName(InconclusiveReason reason)
     case InconclusiveReason::NotEvaluated:
         return "not evaluated";
     case InconclusiveReason::Provisional:
-        return "provisional label, exploration incomplete";
+        return "provisional: the candidate outcome is not settled";
     }
     return "?";
 }
 
-const VerdictSupport* SubjectDecision::FindSupport(PredicateId p) const
+const VerdictCertainty* SubjectDecision::FindCertainty(PredicateId p) const
 {
-    for (const auto& s : supports)
+    for (const auto& s : certainties)
         if (s.predicate == p)
             return &s;
     return nullptr;
@@ -131,6 +131,7 @@ void DefaultSubjectAggregation::Run(
     out.outcome       = omega.Inconclusive();
     out.conclusive    = false;
     out.reason        = InconclusiveReason::NotEvaluated;
+    out.blockedLabel  = InterpretationDecision::NO_LABEL;
     out.conflictingLabels.clear();
     if (subjects.empty())
         return;
@@ -150,20 +151,29 @@ void DefaultSubjectAggregation::Run(
                 break;
             }
     }
-    const SubjectDecision* conflicted = nullptr;
-    if (strict)
-        for (size_t i = 1; i < subjects.size() && !conflicted; i++)
-            if (subjects[i].reason == InconclusiveReason::Conflict)
-                conflicted = &subjects[i];
+    // strict: a non-propagating label that holds for X is blocked by the first Y (pre-order) that fails one of its absence
+    // clauses (in the malware instantiation: HasMaliciousness > 0.30 on any derived subject blocks Benign)
+    auto failsAbsenceClause = [&](const SubjectDecision& y, const LabelCondition& condition) {
+        const auto* label = y.FindLabel(condition.outcome);
+        if (!label)
+            return false;
+        for (const auto& eval : label->clauses)
+            if (eval.clause < condition.clauses.size() && condition.clauses[eval.clause].kind == ClauseKind::Absent && !eval.holds)
+                return true;
+        return false;
+    };
     const SubjectDecision* blockedBy = nullptr;
     for (const auto& condition : interpretation.labels) {
         if (condition.propagate || condition.outcome >= holder.size() || x.outcome.index != condition.outcome || anyPropagating)
             continue;
-        if (conflicted) {
-            blockedBy = conflicted;
-            continue;
-        }
-        holder[condition.outcome] = x.subject;
+        if (strict)
+            for (size_t i = 1; i < subjects.size() && !blockedBy; i++)
+                if (failsAbsenceClause(subjects[i], condition)) {
+                    blockedBy        = &subjects[i];
+                    out.blockedLabel = condition.outcome;
+                }
+        if (!blockedBy)
+            holder[condition.outcome] = x.subject;
     }
 
     // exactly-one rule at the input level
@@ -185,7 +195,7 @@ void DefaultSubjectAggregation::Run(
     }
     const auto& source = blockedBy ? *blockedBy : x;
     out.deciding       = source.subject;
-    out.reason         = blockedBy ? InconclusiveReason::Conflict : x.reason;
+    out.reason         = blockedBy ? InconclusiveReason::NoLabelSatisfied : x.reason;
     if (out.reason == InconclusiveReason::None || out.reason == InconclusiveReason::NotEvaluated)
         out.reason = InconclusiveReason::NoLabelSatisfied;
     if (out.reason == InconclusiveReason::Conflict)
@@ -225,17 +235,17 @@ void Interpretation::SetDefault()
     aggregation = SubjectAggregationKind::Default;
 }
 
-bool Interpretation::Compare(ComparisonOperator op, double support, double value)
+bool Interpretation::Compare(ComparisonOperator op, double certainty, double value)
 {
     switch (op) {
     case ComparisonOperator::GreaterEqual:
-        return support >= value;
+        return certainty >= value;
     case ComparisonOperator::Greater:
-        return support > value;
+        return certainty > value;
     case ComparisonOperator::LessEqual:
-        return support <= value;
+        return certainty <= value;
     case ComparisonOperator::Less:
-        return support < value;
+        return certainty < value;
     }
     return false;
 }
@@ -272,11 +282,11 @@ SubjectDecision Interpretation::InterpretSubject(
             const auto a = gamma.Find(p, std::span<const ConstantId>(&yConstant, 1));
             if (a == INVALID_ASSERTION_ID)
                 continue;
-            d.supports.push_back({ p, gamma.Support(a), a });
+            d.certainties.push_back({ p, gamma.Certainty(a), a });
         }
     }
 
-    // 2. evaluate every label condition on the supports (declaration order, no priority)
+    // 2. evaluate every label condition on the certainties (declaration order, no priority)
     uint32 holding = 0;
     uint8 winner   = outcomes.inconclusiveIndex;
     d.labels.reserve(labels.size());
@@ -286,16 +296,16 @@ SubjectDecision Interpretation::InterpretSubject(
         le.holds   = true;
         le.clauses.reserve(condition.clauses.size());
         for (uint32 i = 0; i < condition.clauses.size(); i++) {
-            const auto& clause  = condition.clauses[i];
-            const auto* support = d.FindSupport(clause.predicate);
+            const auto& clause    = condition.clauses[i];
+            const auto* certainty = d.FindCertainty(clause.predicate);
             ClauseEvaluation ce;
             ce.clause  = i;
-            ce.present = support != nullptr;
-            if (support) {
-                ce.support = support->support;
-                ce.witness = support->assertion;
+            ce.present = certainty != nullptr;
+            if (certainty) {
+                ce.certainty = certainty->certainty;
+                ce.witness   = certainty->assertion;
             }
-            const bool satisfied = support && Compare(clause.op, support->support, clause.threshold);
+            const bool satisfied = certainty && Compare(clause.op, certainty->certainty, clause.threshold);
             ce.holds             = clause.kind == ClauseKind::Present ? satisfied : !satisfied;
             if (!ce.holds && le.firstFailedClause < 0)
                 le.firstFailedClause = static_cast<int32>(i);
@@ -335,12 +345,11 @@ InterpretationDecision Interpretation::Interpret(
       const ConstantPool& pool,
       const SubjectRegistry& registry,
       SubjectId x,
-      uint32 selectableCount,
-      const SubjectAggregationInterface* hook,
-      bool finished) const
+      uint32 pendingCount,
+      const SubjectAggregationInterface* hook) const
 {
-    auto out            = NotEvaluated(x);
-    out.selectableCount = selectableCount;
+    auto out         = NotEvaluated(x);
+    out.pendingCount = pendingCount;
     if (!registry.IsValid(x))
         return out;
 
@@ -354,26 +363,29 @@ InterpretationDecision Interpretation::Interpret(
     (hook ? *hook : DefaultHook()).Aggregate(*this, registry, x, subjects, out);
 
     // a replaceable hook can not break the invariants: Inconclusive <=> a reason, deciding in subjects(X)
+    // (Provisional and settled are set only by the settlement check below)
     out.input = x;
     if (out.outcome.index > outcomes.inconclusiveIndex)
         out.outcome = outcomes.Inconclusive();
     out.conclusive = outcomes.IsConclusive(out.outcome);
-    if (out.conclusive)
-        out.reason = InconclusiveReason::None;
-    else if (out.reason == InconclusiveReason::None || out.reason == InconclusiveReason::NotEvaluated)
+    out.settled    = false;
+    if (out.conclusive) {
+        out.reason       = InconclusiveReason::None;
+        out.blockedLabel = InterpretationDecision::NO_LABEL;
+    } else if (out.reason == InconclusiveReason::None || out.reason == InconclusiveReason::NotEvaluated || out.reason == InconclusiveReason::Provisional) {
         out.reason = InconclusiveReason::NoLabelSatisfied;
-    // settled: the decided label settles immediately, or at exhaustion and nothing is selectable (a label without a
-    // condition, possible only through a custom hook, settles immediately)
+    }
+    // the settlement check: I(K) = cand(K) when it is conclusive and settle(cand) = immediate or Exhausted(Gamma), else
+    // Inconclusive (a label without a condition, possible only through a custom hook, settles immediately)
+    out.candidate = out.outcome;
     if (out.conclusive) {
         const auto* condition = ConditionOf(out.outcome.index);
         out.settle            = condition ? condition->settle : SettleMode::Immediate;
-        out.settled           = out.settle == SettleMode::Immediate || selectableCount == 0;
-        // the outcome of a finished analysis is its label only when that label is settled
-        if (finished && !out.settled) {
-            out.provisionalLabel = out.outcome.index;
-            out.outcome          = outcomes.Inconclusive();
-            out.conclusive       = false;
-            out.reason           = InconclusiveReason::Provisional;
+        out.settled           = out.settle == SettleMode::Immediate || pendingCount == 0;
+        if (!out.settled) {
+            out.outcome    = outcomes.Inconclusive();
+            out.conclusive = false;
+            out.reason     = InconclusiveReason::Provisional;
         }
     }
     out.provenancePath = registry.ProvenancePath(out.deciding, x);

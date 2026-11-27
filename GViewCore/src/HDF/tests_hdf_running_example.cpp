@@ -1,6 +1,7 @@
 // End-to-end replay of the running example of the HDF chapter: the test reproduces Table tab:hdf-running-example-execution
-// row by row. Row 0 is the initial extraction of s0 (Gamma_0); rows 1..10 are the selected actions beta_0..beta_9; the
-// final state is Gamma_10. The tool T is a fake over an in-memory artifact tree; the rules are the chapter's rules.
+// row by row. Row 0 is the initial extraction of s0 (K_0); row i >= 1 executes beta_i-1 and produces K_i; the final state
+// is K_10. The tool T is a fake over an in-memory artifact tree; the rules are the chapter's rules
+// (sec:hdf-running-example-core).
 //   s0 = networkTraffic.pcap, c1 = Connection1, c2 = Connection2, s1 = Connection1Data, s2 = Connection2Data,
 //   s3 = SuspiciousXMLFragment, s4 = Base64Candidate, s5 = DecodedBase64Data
 
@@ -29,6 +30,7 @@ constexpr std::string_view RUNNING_EXAMPLE_SPEC = R"JSON({
   ],
   "predicates": [
     { "name": "IsPCAP", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is a network capture" },
+    { "name": "IsConnection", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is a connection" },
     { "name": "IsPicture", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is a picture" },
     { "name": "IsBMP", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is a BMP image" },
     { "name": "IsArchive", "arity": [ { "name": "x", "sort": "Subject" } ], "denotation": "{x} is an archive" },
@@ -48,10 +50,9 @@ constexpr std::string_view RUNNING_EXAMPLE_SPEC = R"JSON({
     { "name": "CryptoStealer", "body": [ "ContainsDomain(x, \"http://SomeMaliciousExample.net\")", "UsesCryptoWallets(x)", "UsesNetworkAPIs(x)" ],
       "head": "HasMaliciousness(x)", "strength": 0.75, "explanation": "contacts a known malicious domain, accesses crypto wallets and uses network APIs" }
   ],
-  "support": { "profile": "max-min" },
   "action_rules": [
     { "name": "ConnectionsOfCapture", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" },
-    { "name": "DataOfConnection", "body": [ "ExtractedFrom(c, x)", "IsPCAP(x)" ], "head": "ExtractConnectionData(c)" },
+    { "name": "DataOfConnection", "body": [ "IsConnection(x)" ], "head": "ExtractConnectionData(x)" },
     { "name": "MacrosOfWord", "body": [ "IsWord(x)" ], "head": "CheckMacros(x)" },
     { "name": "ScriptsOfWord", "body": [ "IsWord(x)" ], "head": "CheckScripts(x)" },
     { "name": "Base64OfContent", "body": [ "HasContent(x)" ], "head": "CheckBase64(x)" },
@@ -120,7 +121,7 @@ class FakeTool : public SessionHost, public ActionExecutorInterface
     explicit FakeTool(LoadedSpecification& s) : spec(s)
     {
         auto add = [&](std::string action, std::string_view subject, Effect e) { behaviour[{ std::move(action), NameOf(subject) }] = std::move(e); };
-        add("CheckConnections", "s0", { {}, { { NameOf("c1"), {} }, { NameOf("c2"), {} } } });
+        add("CheckConnections", "s0", { {}, { { NameOf("c1"), { { "IsConnection", {} } } }, { NameOf("c2"), { { "IsConnection", {} } } } } });
         add("ExtractConnectionData", "c1", { {}, { { NameOf("s1"), { { "IsPicture", {} }, { "IsBMP", {} } } } } });
         add("ExtractConnectionData", "c2", { {}, { { NameOf("s2"), { { "IsArchive", {} }, { "IsWord", {} } } } } });
         add("CheckMacros", "s2", { { { "HasMacros", {} } }, {} });
@@ -177,13 +178,13 @@ struct PlannedStep {
     const char* action;
     const char* subject;                // short id
     std::vector<std::string> disclosed; // Gamma_beta as printed in the chapter (built-in HasName/HasContent omitted)
-    std::vector<std::string> derived;   // Cl_R
+    std::vector<std::string> derived;   // Fix(b)
 };
 
 const std::vector<std::string> ROW0 = { "IsPCAP(s0)" };
 
 const std::vector<PlannedStep> PLAN = {
-    { "CheckConnections", "s0", { "ExtractedFrom(c1, s0)", "ExtractedFrom(c2, s0)" }, {} },
+    { "CheckConnections", "s0", { "ExtractedFrom(c1, s0)", "IsConnection(c1)", "ExtractedFrom(c2, s0)", "IsConnection(c2)" }, {} },
     { "ExtractConnectionData", "c1", { "ExtractedFrom(s1, c1)", "IsPicture(s1)", "IsBMP(s1)" }, {} },
     { "ExtractConnectionData", "c2", { "ExtractedFrom(s2, c2)", "IsArchive(s2)", "IsWord(s2)" }, {} },
     { "CheckMacros", "s2", { "HasMacros(s2)" }, {} },
@@ -243,23 +244,23 @@ bool IsBuiltinProvenance(const DisclosureSession& s, AssertionId a)
     return p == s.GetSignature().hasName || p == s.GetSignature().hasContent;
 }
 
-// Gamma_beta as printed in the chapter: [disclosedBegin, disclosedEnd) without HasName / HasContent
+// Gamma_beta = dom b_beta as printed in the chapter: the step record of the transition without HasName / HasContent
 std::vector<std::string> ChapterDisclosed(const DisclosureSession& s, const DisclosureTransition& tr)
 {
     std::vector<std::string> atoms;
-    for (AssertionId a = tr.disclosedBegin; a < tr.disclosedEnd; a++)
-        if (!IsBuiltinProvenance(s, a))
-            atoms.push_back(ShortAtom(s, a));
+    for (const auto& report : s.Trace().Reports(tr))
+        if (!IsBuiltinProvenance(s, report.assertion))
+            atoms.push_back(ShortAtom(s, report.assertion) + (report.certainty < 1.0 ? " @ " + std::to_string(report.certainty) : std::string()));
     return atoms;
 }
 
-// what Fix(b) added: [disclosedEnd (+1 when D_beta is present), toCount), each with its support when below 1
+// what Fix(b) added: [disclosedEnd (+1 when D_beta is present), toCount), each with its certainty when below 1
 std::vector<std::string> Derived(const DisclosureSession& s, const DisclosureTransition& tr)
 {
     std::vector<std::string> atoms;
     const AssertionId from = tr.completionAssertion != INVALID_ASSERTION_ID ? tr.completionAssertion + 1 : tr.disclosedEnd;
     for (AssertionId a = from; a < tr.toCount; a++)
-        atoms.push_back(ShortAtom(s, a) + Denotation::SupportSuffix(s, a));
+        atoms.push_back(ShortAtom(s, a) + Denotation::CertaintySuffix(s, a));
     return atoms;
 }
 
@@ -274,12 +275,12 @@ std::string Join(const std::vector<std::string>& items)
 // the chapter's table: row 0 = Init_T(s0), rows 1..10 = beta_0..beta_9
 std::string ChapterTable(const DisclosureSession& s)
 {
-    std::string text  = "| row | selected action | Gamma_beta | D_beta | derived by Cl_R | |Gamma_i+1| |\n|---|---|---|---|---|---|\n";
+    std::string text  = "| row | selected action | Gamma_beta | D_beta | derived by Fix(b) | |Gamma_i+1| |\n|---|---|---|---|---|---|\n";
     const auto& trace = s.Trace();
     for (uint32 t = 0; t < trace.Size(); t++) {
         const auto& tr = trace.transitions[t];
         if (tr.kind == TransitionKind::InitialExtraction) {
-            text += "| 0 | initial extraction of s0 (Gamma_0) | " + Join(ChapterDisclosed(s, tr)) + " | - | " + Join(Derived(s, tr)) + " | " +
+            text += "| 0 | initial extraction of s0 (K_0) | " + Join(ChapterDisclosed(s, tr)) + " | - | " + Join(Derived(s, tr)) + " | " +
                     std::to_string(tr.toCount) + " |\n";
             continue;
         }
@@ -350,11 +351,11 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     const ConstantId verdict[] = { s.SubjectConstant(s5) };
     const auto verdictId       = s.Gamma().Find(spec->signature.predicates.Find("HasMaliciousness"), verdict);
     REQUIRE(verdictId != INVALID_ASSERTION_ID);
-    REQUIRE(s.Gamma().Support(verdictId) == 0.75);
-    REQUIRE(s.Gamma().Size() == 44);          // |Gamma_10|
-    REQUIRE(s.Gamma().SupportLogSize() == 0); // every assertion was disclosed at support 1 and derived once
+    REQUIRE(s.Gamma().Certainty(verdictId) == 0.75);
+    REQUIRE(s.Gamma().Size() == 46);            // |Gamma_10|
+    REQUIRE(s.Gamma().CertaintyLogSize() == 0); // every assertion was disclosed at certainty 1 and derived once
     for (AssertionId a = 0; a < s.Gamma().Size(); a++)
-        REQUIRE((a == verdictId ? s.Gamma().Support(a) == 0.75 : s.Gamma().Support(a) == 1.0));
+        REQUIRE((a == verdictId ? s.Gamma().Certainty(a) == 0.75 : s.Gamma().Certainty(a) == 1.0));
 
     // I(Gamma_10, tau_s0) is conclusive: the process stops by itself after beta_9 with (Gamma_10, tau_s0);
     // I = Malicious via s0 -> c2 -> s2 -> s3 -> s4 -> s5
@@ -372,24 +373,32 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
         path.push_back(ShortIdOf(s.Registry().Get(*it).name));
     REQUIRE(path == std::vector<std::string>{ "s0", "c2", "s2", "s3", "s4", "s5" });
     const auto md = ExplanationFormatter::ToMarkdown(e, spec->interpretation);
-    REQUIRE(md.find("I_subj(networkTraffic.pcap) = Inconclusive (no label satisfied)") != std::string::npos);
+    REQUIRE(md.find("label(networkTraffic.pcap) = Inconclusive (no label satisfied)") != std::string::npos);
     REQUIRE(
-          md.find("I_subj(DecodedBase64Data) = Malicious, propagated to networkTraffic.pcap along networkTraffic.pcap -> Connection2 -> "
+          md.find("label(DecodedBase64Data) = Malicious, propagated to networkTraffic.pcap along networkTraffic.pcap -> Connection2 -> "
                   "Connection2Data -> SuspiciousXMLFragment -> Base64Candidate -> DecodedBase64Data") != std::string::npos);
     REQUIRE(md.find("HasMaliciousness(DecodedBase64Data) @ 0.75 >= 0.70 [holds]") != std::string::npos);
-    REQUIRE(md.find("no HasBenignity(DecodedBase64Data) with support >= 0.70 [holds: absent]") != std::string::npos);
-    REQUIRE(md.find("support: 0.75 (x) 1.00 (x) 1.00 (x) 1.00 = 0.75 (max-min)") != std::string::npos);
+    REQUIRE(md.find("no HasBenignity(DecodedBase64Data) with certainty >= 0.70 [holds: absent]") != std::string::npos);
+    REQUIRE(md.find("certainty: 0.75 (x) 1.00 (x) 1.00 (x) 1.00 = min(0.75, 1.00, 1.00, 1.00) = 0.75") != std::string::npos);
     REQUIRE(
           md.find("networkTraffic.pcap -> Connection2 -> Connection2Data -> SuspiciousXMLFragment -> Base64Candidate -> DecodedBase64Data") !=
           std::string::npos);
     REQUIRE(md.find("## Stop reason\nconclusive") != std::string::npos);
-    // one witness: the DT of HasMaliciousness(s5, 0.75) reaches back to the initial extraction of s0 through the enabling premises
+    // one witness: DT(HasMaliciousness(s5)) is the rule node of CryptoStealer over three leaves disclosed by
+    // CheckSuspicDetails(s5); the action provenance of each leaf (enabled by IsPE(s5)) is kept next to the tree
     REQUIRE(e.witnesses.size() == 1);
     REQUIRE(ShortAtom(s, e.witnesses[0].first) == "HasMaliciousness(s5)");
-    bool reachesRoot = false;
-    for (const auto& node : e.witnesses[0].second.nodes)
-        reachesRoot |= s.Derivations().Get(node.assertion).kind == DerivationKind::InitialExtraction;
-    REQUIRE(reachesRoot);
+    const auto& tree = e.witnesses[0].second;
+    REQUIRE(tree.nodes.size() == 4);
+    for (size_t n = 1; n < tree.nodes.size(); n++) {
+        const auto& record = s.Derivations().Get(tree.nodes[n].assertion);
+        REQUIRE(record.kind == DerivationKind::Action);
+        REQUIRE(tree.nodes[n].depth == 1);
+        const auto provenance = s.Derivations().Premises(record);
+        REQUIRE(provenance.size() == 1);
+        REQUIRE(ShortAtom(s, provenance[0]) == "IsPE(s5)");
+    }
+    REQUIRE(md.find("disclosed by <CheckSuspicDetails>(DecodedBase64Data) (step 9); enabled by IsPE(DecodedBase64Data)]") != std::string::npos);
     REQUIRE(md.find("Rule CryptoStealer: ") != std::string::npos);
     // the frozen session refuses further steps
     REQUIRE(s.Step(0).status == StepStatus::Finished);

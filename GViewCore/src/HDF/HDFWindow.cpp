@@ -149,7 +149,7 @@ void HDFWindow::RebuildSubjectTree()
         const auto& assertions = bySubject[s];
         for (size_t i = 0; i < assertions.size() && i < MAX_TREE_ASSERTIONS; i++) {
             const auto a = assertions[i];
-            auto child   = node.AddChild(Denotation::Assertion(*session, a) + Denotation::SupportSuffix(*session, a));
+            auto child   = node.AddChild(Denotation::Assertion(*session, a) + Denotation::CertaintySuffix(*session, a));
             child.SetData(Key(ItemKind::Assertion, a));
             child.SetText(1, sig.predicates.Get(gamma.Predicate(a)).name);
             const auto expl = session->Pool().Strings().Get(gamma.Explanation(a));
@@ -214,16 +214,25 @@ void HDFWindow::RebuildActions()
         else if (tr.status == ActionStatus::Cancelled)
             status = "cancelled";
         const uint32 completion = tr.completionAssertion != INVALID_ASSERTION_ID ? 1 : 0;
-        const uint32 disclosed  = tr.disclosedEnd - tr.disclosedBegin + completion;
+        const auto reports      = trace.Reports(tr);
+        const uint32 disclosed  = static_cast<uint32>(reports.size()) + completion;
         const uint32 derived    = tr.toCount - tr.disclosedEnd - completion;
         std::string assertions;
-        for (AssertionId a = tr.disclosedBegin; a < tr.toCount && a < gamma.Size() && assertions.size() < MAX_DISCLOSED_TEXT; a++) {
-            if (gamma.Predicate(a) == session->GetSignature().hasName)
-                continue;
+        const auto append = [&](AssertionId a, const std::string& suffix) {
+            if (a >= gamma.Size() || gamma.Predicate(a) == session->GetSignature().hasName || assertions.size() >= MAX_DISCLOSED_TEXT)
+                return;
             if (!assertions.empty())
                 assertions += "; ";
-            assertions += Denotation::Assertion(*session, a) + Denotation::SupportSuffix(*session, a);
-        }
+            assertions += Denotation::Assertion(*session, a) + suffix;
+        };
+        // Gamma_beta as the step record has it (also the re-reported assertions, at the certainty they were reported at),
+        // then the completion and what Fix(b) derived
+        for (const auto& report : reports)
+            append(report.assertion, Denotation::CertaintySuffix(report.certainty));
+        if (completion)
+            append(tr.completionAssertion, {});
+        for (AssertionId a = std::max(tr.disclosedEnd, completion ? tr.completionAssertion + 1 : 0u); a < tr.toCount; a++)
+            append(a, Denotation::CertaintySuffix(*session, a));
         if (tr.closureIncomplete)
             status += " (closure capped)";
         actionsList->AddItem({ step, what, status, std::to_string(disclosed), std::to_string(derived), std::to_string(tr.toCount), assertions });

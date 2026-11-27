@@ -203,7 +203,7 @@ bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> 
     return Disclose(s, p, args, 1.0, explanation);
 }
 
-bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation)
+bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, double certainty, std::string_view explanation)
 {
     auto* session = SessionOf(s);
     if (!session) {
@@ -211,7 +211,7 @@ bool Engine::Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> 
         return false;
     }
     std::string error;
-    if (!session->Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, &error, support)) {
+    if (!session->Disclose(p, std::span<const ArgValue>(args.begin(), args.size()), explanation, &error, certainty)) {
         LOG_ERROR("HDF: disclosure rejected: %s", error.c_str());
         return false;
     }

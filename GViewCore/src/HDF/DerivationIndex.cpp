@@ -50,8 +50,10 @@ bool DerivationIndex::Replace(AssertionId id, DerivationKind kind, uint32 ruleOr
 {
     if (id >= records.size())
         return false;
+    // a rule instance never cites the assertion it raises (DT stays acyclic); the premises of a direct disclosure are its
+    // action provenance, not children in DT, so an action may re-report an assertion that enabled it
     for (uint32 i = 0; i < premiseCount; i++)
-        if (premiseOffset + i >= premises.size() || premises[premiseOffset + i] == id)
+        if (premiseOffset + i >= premises.size() || (kind == DerivationKind::Rule && premises[premiseOffset + i] == id))
             return false;
     auto& record         = records[id];
     record.kind          = kind;
@@ -83,8 +85,10 @@ DerivationTree DerivationTree::Build(const DerivationIndex& index, AssertionId r
         }
         const auto nodeIndex = static_cast<uint32>(tree.nodes.size());
         const auto& record   = index.Get(current.assertion);
-        const auto premises  = index.Premises(record);
-        const bool repeated  = shareSubtrees && !premises.empty() && !expanded.insert(current.assertion).second;
+        // only a rule node has children: a directly disclosed assertion is a leaf (the premises recorded for an action
+        // are its action provenance, shown next to the tree, and the completion of an action is a leaf as well)
+        const auto premises = record.kind == DerivationKind::Rule ? index.Premises(record) : std::span<const AssertionId>();
+        const bool repeated = shareSubtrees && !premises.empty() && !expanded.insert(current.assertion).second;
         tree.nodes.push_back({ current.assertion, current.depth, current.parent, repeated });
         if (premises.empty() || repeated)
             continue;

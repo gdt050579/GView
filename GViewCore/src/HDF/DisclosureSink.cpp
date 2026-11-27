@@ -19,17 +19,17 @@ bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, std::
     return Assert(p, args, 1.0, explanation);
 }
 
-bool DisclosureSink::Assert(PredicateId p, std::initializer_list<ArgValue> args, double support, std::string_view explanation)
+bool DisclosureSink::Assert(PredicateId p, std::initializer_list<ArgValue> args, double certainty, std::string_view explanation)
 {
-    return Assert(p, std::span<const ArgValue>(args.begin(), args.size()), support, explanation);
+    return Assert(p, std::span<const ArgValue>(args.begin(), args.size()), certainty, explanation);
 }
 
-bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, double support, std::string_view explanation)
+bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, double certainty, std::string_view explanation)
 {
     if (!session)
         return false;
     std::string error;
-    if (!session->Disclose(p, args, explanation, &error, support)) {
+    if (!session->Disclose(p, args, explanation, &error, certainty)) {
         LOG_ERROR("HDF: DisclosureSink::Assert rejected: %s", error.c_str());
         return false;
     }

@@ -1,5 +1,6 @@
 #include "DisclosureSession.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace GView::HDF
@@ -136,14 +137,15 @@ bool DisclosureSession::OpenScope(TransitionKind kind, SubjectId subject, String
         scope.nesting++;
         return false;
     }
-    scope                           = Scope{};
-    scope.open                      = true;
-    scope.transition.kind           = kind;
-    scope.transition.subject        = subject;
-    scope.transition.label          = label;
-    scope.transition.fromCount      = gamma.Size();
-    scope.transition.disclosedBegin = gamma.Size();
-    scope.transition.supportLogFrom = gamma.SupportLogSize();
+    scope                             = Scope{};
+    scope.open                        = true;
+    scope.transition.kind             = kind;
+    scope.transition.subject          = subject;
+    scope.transition.label            = label;
+    scope.transition.fromCount        = gamma.Size();
+    scope.transition.disclosedBegin   = gamma.Size();
+    scope.transition.certaintyLogFrom = gamma.CertaintyLogSize();
+    scope.transition.reportBegin      = static_cast<uint32>(trace.reports.size());
     return true;
 }
 
@@ -164,13 +166,14 @@ void DisclosureSession::CloseScope()
         tr.closureIncomplete = 1;
         LOG_ERROR("HDF: MAX_DERIVED_PER_STEP (%u) reached, the closure of transition %u is incomplete", maxDerived, transitionIndex);
     }
-    tr.toCount      = gamma.Size();
-    tr.supportLogTo = gamma.SupportLogSize();
-    tr.timestamp    = NowMilliseconds();
+    tr.toCount        = gamma.Size();
+    tr.certaintyLogTo = gamma.CertaintyLogSize();
+    tr.reportEnd      = static_cast<uint32>(trace.reports.size());
+    tr.timestamp      = NowMilliseconds();
     trace.transitions.push_back(tr);
     scope = Scope{};
     if (!hasInitialState && tr.kind == TransitionKind::InitialExtraction && tr.subject == root) {
-        initialState    = { tr.toCount };
+        initialState    = { tr.toCount, tr.certaintyLogTo };
         hasInitialState = true;
     }
     AfterTransition(transitionIndex);
@@ -183,23 +186,31 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
     enabledUpTo = gamma.Size();
     completed.resize(enabled.Size());
     selectable.clear();
+    pendingCount = 0;
     for (GroundActionId b = 0; b < enabled.Size(); b++) {
         completed[b] = ActionEntailment::IsCompleted(gamma, signature, enabled, b) ? 1 : 0;
-        if (!completed[b])
-            selectable.push_back(b);
+        if (completed[b])
+            continue;
+        selectable.push_back(b);
+        if (!signature.actions.Get(enabled.Get(b).action).repeatable)
+            pendingCount++; // a selectable non-repeatable action: the exploration is not exhausted
     }
-    // pi is evaluated on I(Gamma_i+1, tau_X): a derived verdict assertion is evidence, not a stopping condition
+    // pi is evaluated on I(K_i+1): a derived verdict assertion is evidence, not a stopping condition
     RefreshDecision();
     if (!finished) {
+        // the criterion of the policy first, so that a step that is both conclusive and the last allowed one stops as
+        // Conclusive; max_steps applies whatever the policy
         std::optional<StopReason> stop;
-        if (policy.maxSteps > 0 && trace.ActionCount() >= policy.maxSteps)
-            stop = StopReason::PolicyLimit;
-        else if (policy.custom)
+        if (policy.custom)
             stop = policy.custom->ShouldStop(*this, lastDecision);
-        else if (policy.kind == StoppingPolicyKind::Conclusive && lastDecision.settled)
-            stop = StopReason::Conclusive;
+        else if (policy.kind == StoppingPolicyKind::Conclusive && lastDecision.conclusive)
+            stop = StopReason::Conclusive; // I(K_i+1) in Omega_c: the candidate outcome is conclusive and settled
         else if (policy.kind == StoppingPolicyKind::Exhaustive && selectable.empty())
             stop = StopReason::NoSelectableActions;
+        else if (policy.kind == StoppingPolicyKind::Exhaustive && pendingCount == 0)
+            stop = StopReason::PolicyLimit; // Exhausted(Gamma_i+1): "the exploration is exhausted" made a criterion of pi
+        if ((!stop.has_value() || *stop == StopReason::None) && policy.maxSteps > 0 && trace.ActionCount() >= policy.maxSteps)
+            stop = StopReason::PolicyLimit;
         if (stop.has_value() && *stop != StopReason::None)
             Finish(*stop);
     }
@@ -207,13 +218,24 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
         host->OnTransition(*this, transitionIndex);
 }
 
-bool DisclosureSession::InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double support)
+bool DisclosureSession::InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double certainty)
 {
-    const auto r = gamma.Insert(p, args, expl, support);
+    const auto r = gamma.Insert(p, args, expl, certainty);
     if (r.id == INVALID_ASSERTION_ID)
         return false;
+    // the step record keeps every report, also of an assertion that was already known (b_beta of the trace); b_beta is a
+    // map, so a second report of the same assertion in one execution keeps the larger certainty (a new assertion has no
+    // earlier report)
+    const auto sameAssertion = [&r](const BaseReport& e) { return e.assertion == r.id; };
+    auto report              = trace.reports.end();
+    if (!r.inserted)
+        report = std::find_if(trace.reports.begin() + scope.transition.reportBegin, trace.reports.end(), sameAssertion);
+    if (report == trace.reports.end())
+        trace.reports.push_back({ r.id, certainty });
+    else if (certainty > report->certainty)
+        report->certainty = certainty;
     if (!r.inserted && !r.raised)
-        return true; // set semantics: already known, not more strongly
+        return true; // set semantics: already known, not more certain
     // the direct disclosure is the derivation of a new assertion, and the best one of an assertion it raised
     const auto transitionIndex = trace.Size();
     DerivationKind kind        = DerivationKind::InitialExtraction;
@@ -271,7 +293,7 @@ SubjectId DisclosureSession::CreateSubject(std::string_view name, SubjectId pare
         return y;
     auto& entry    = registry.GetMutable(y);
     entry.constant = pool.InternSubject(signature.subjectSort, y);
-    // provenance and the other built-in assertions record what the tool did: always at support 1
+    // provenance and the other built-in assertions record what the tool did: always at certainty 1
     const ConstantId c = entry.constant;
     const ConstantId provenance[2]{ c, SubjectConstant(parent) };
     InsertDisclosed(signature.extractedFrom, provenance, EMPTY_STRING_ID, 1.0);
@@ -364,7 +386,7 @@ bool DisclosureSession::ConvertArgs(PredicateId p, std::span<const ArgValue> val
     return true;
 }
 
-bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values, std::string_view explanation, std::string* error, double support)
+bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values, std::string_view explanation, std::string* error, double certainty)
 {
     std::string localError;
     std::string& err = error ? *error : localError;
@@ -376,8 +398,8 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
         err = "unknown predicate";
         return false;
     }
-    if (!(support >= 0.0 && support <= 1.0)) { // also rejects NaN
-        err = "the support of an assertion must be a number in [0, 1]";
+    if (!(certainty >= 0.0 && certainty <= 1.0)) { // also rejects NaN
+        err = "the certainty of an assertion must be a number in [0, 1]";
         return false;
     }
     const auto& symbol = signature.predicates.Get(p);
@@ -395,7 +417,7 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
     const auto expl = explanation.empty() ? EMPTY_STRING_ID : pool.Strings().Intern(explanation.substr(0, MAX_STRING_CONSTANT));
     const std::span<const ConstantId> ground(args, values.size());
     if (scope.open)
-        return InsertDisclosed(p, ground, expl, support);
+        return InsertDisclosed(p, ground, expl, certainty);
     // outside any scope: a one-call observation
     SubjectId subject = root;
     for (size_t i = 0; i < values.size(); i++)
@@ -404,7 +426,7 @@ bool DisclosureSession::Disclose(PredicateId p, std::span<const ArgValue> values
             break;
         }
     OpenScope(TransitionKind::Observation, subject, pool.Strings().Intern("Disclose"));
-    const bool ok = InsertDisclosed(p, ground, expl, support);
+    const bool ok = InsertDisclosed(p, ground, expl, certainty);
     CloseScope();
     return ok;
 }
@@ -490,7 +512,7 @@ StepResult DisclosureSession::Step(GroundActionId beta, const ActionInput* input
     DisclosureSink sink(this, Subject{ subject });
     const auto status = executor->Execute(view, input, sink);
 
-    // b_i+1 = b_i u b_beta u D_beta, K_i+1 = Fix(b_i+1); D_beta = { Done_a(c1..ck) } at support 1, only for a successful execution
+    // b_i+1 = b_i u b_beta u D_beta, K_i+1 = Fix(b_i+1); D_beta = { Done_a(c1..ck) } at certainty 1, only for a successful execution
     scope.transition.status       = status;
     scope.transition.disclosedEnd = gamma.Size();
     if (status == ActionStatus::Success && !action.repeatable && action.donePredicate != INVALID_PREDICATE_ID) {
@@ -513,8 +535,8 @@ void DisclosureSession::RefreshDecision()
 {
     if (!registry.IsValid(root))
         return;
-    // a finished analysis keeps a provisional label only when it is settled (Interpret maps the rest to Inconclusive)
-    lastDecision  = interpretation.Interpret(gamma, signature, pool, registry, root, static_cast<uint32>(selectable.size()), nullptr, finished);
+    // I(K_i): the candidate outcome when it is settled, Inconclusive otherwise (Exhausted(Gamma_i) <=> pendingCount == 0)
+    lastDecision  = interpretation.Interpret(gamma, signature, pool, registry, root, pendingCount);
     decisionValid = true;
 }
 
@@ -547,7 +569,7 @@ KnowledgeState DisclosureSession::StateAfter(uint32 transition) const
 {
     if (transition >= trace.Size())
         return State();
-    return { trace.transitions[transition].toCount, trace.transitions[transition].supportLogTo };
+    return { trace.transitions[transition].toCount, trace.transitions[transition].certaintyLogTo };
 }
 
 } // namespace GView::HDF
