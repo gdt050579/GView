@@ -48,7 +48,18 @@ constexpr GViewMenuCommand menuFileList[] = {
 };
 constexpr ItemHandle menuFileDisabledCommandsList[] = { 3, 4 };
 
-constexpr GViewMenuCommand menuOptionsList[] = { 
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+// Learning and Evaluation Mode in a menu of its own. No shortcut keys here: a menu shortcut is checked before the command bar,
+// so it would take F12 / F10 from the task windows (FileWindow handles the course keys) and from the empty desktop.
+constexpr GViewMenuCommand menuCourseList[] = {
+    { "&Problem list (server window)", MenuCommands::OPEN_RESTRICTED_MODE, Key::None },
+    { "", 0, Key::None },
+    { "&Course commands of this task", InstanceCommands::CMD_LEARNING_COURSE_MENU, Key::None },
+    { "&Submit flag", InstanceCommands::CMD_LEARNING_SUBMIT_FLAG, Key::None },
+};
+#endif
+
+constexpr GViewMenuCommand menuOptionsList[] = {
     { "&Change theme", MenuCommands::CHANGE_THEME, Key::None },
     { "Op&en Theme Editor", MenuCommands::OPEN_THEME_EDITOR, Key::None },
 #ifdef GVIEW_HAS_LEARNING_NETWORK
@@ -93,6 +104,34 @@ bool AddMenuCommands(Menu* mnu, const GViewMenuCommand* list, size_t count)
         list++;
     }
     return true;
+}
+
+// The "Command.*" values of a plugin section are the defaults the plugin declared when GView.ini was created (the user's keys
+// are in [Keys.*]): a default moved by a newer plugin is moved in an older GView.ini too.
+struct MovedPluginKey {
+    std::string_view section;
+    std::string_view value;
+    Key oldKey;
+    Key newKey;
+};
+constexpr MovedPluginKey MOVED_PLUGIN_KEYS[] = {
+    // bare F10 / F12 are left to the course keys of Learning and Evaluation Mode
+    { "Generic.Dropper", "Command.Dropper", Key::F10, Key::Ctrl | Key::F10 },
+    { "Generic.EntropyVisualizer", "Command.EntropyVisualizer", Key::F12, Key::Alt | Key::F12 },
+};
+static bool MoveRetiredPluginKeys(IniObject& ini)
+{
+    bool changed = false;
+    for (const auto& m : MOVED_PLUGIN_KEYS) {
+        auto section = ini.GetSection(m.section);
+        if (!section.Exists() || !section.HasValue(m.value))
+            continue;
+        if (section.GetValue(m.value).AsKey() == std::optional<Key>(m.oldKey)) {
+            section[m.value] = m.newKey;
+            changed          = true;
+        }
+    }
+    return changed;
 }
 
 // set by the remote server before Init (GView::App::SetHeadlessFrontend)
@@ -204,6 +243,11 @@ bool Instance::BuildMainMenus()
     for (auto itemHandle : menuFileDisabledCommandsList) {
         CHECK(mnuFile->SetEnable(itemHandle, false), false, "Fail to disable menu item");
     }
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    Menu* mnuCourse = nullptr;
+    CHECK(mnuCourse = AppCUI::Application::AddMenu("Co&urse"), false, "Unable to create 'Course' menu");
+    CHECK(AddMenuCommands(mnuCourse, menuCourseList, ARRAY_LEN(menuCourseList)), false, "");
+#endif
     CHECK(mnuOptions = AppCUI::Application::AddMenu("&Options"), false, "Unable to create 'Options' menu");
     CHECK(AddMenuCommands(mnuOptions, menuOptionsList, ARRAY_LEN(menuOptionsList)), false, "");
 
@@ -243,8 +287,12 @@ bool Instance::Init(bool isTestingEnabled)
     GView::App::Browser::RestoreSettings();
 #endif
     // the GView desktop runs the background update check (see Update/UpdateService.hpp)
-    if (!isTestingEnabled && !isRemoteServer)
+    if (!isTestingEnabled && !isRemoteServer) {
         initData.CustomDesktopConstructor = GView::App::CreateDesktop;
+        // closing the last window leaves the empty desktop (as in the browser build): a course session survives it, the Course
+        // key opens the Learning window from there, and Escape / File -> Exit close GView (GViewDesktop.cpp)
+        initData.Flags |= InitializationFlags::DisableAutoCloseDesktop;
+    }
 
     const auto settingsPath = AppCUI::Application::GetAppSettingsFile();
     AppCUI::OS::File settingsFile;
@@ -267,10 +315,14 @@ bool Instance::Init(bool isTestingEnabled)
     }
     // reserve some space fo type
     this->typePlugins.reserve(128);
+    // before the plugins read their keys; saved when possible (otherwise it is done again at the next start)
+    if (auto settings = AppCUI::Application::GetAppSettings(); settings && MoveRetiredPluginKeys(*settings) && !isTestingEnabled)
+        AppCUI::Application::SaveAppSettings();
     if (!LoadSettings()) {
         auto preservedSettingsNewPath = settingsPath;
         preservedSettingsNewPath.replace_extension(".ini.bak");
-        std::filesystem::rename(settingsPath, preservedSettingsNewPath);
+        std::error_code renameError; // a failed backup must not abort the startup
+        std::filesystem::rename(settingsPath, preservedSettingsNewPath, renameError);
         AppCUI::Log::Report(
               AppCUI::Log::Severity::Warning, __FILE__, __FUNCTION__, "!LoadSettings()", __LINE__, "found an invalid ini file, will generate a new one");
         CHECK(GView::App::ResetConfiguration(), false, "");
@@ -428,6 +480,8 @@ Reference<GView::Type::Plugin> Instance::IdentifyTypePlugin_BestMatch(
     for (auto& pType : this->typePlugins) {
         if (!Security::RestrictedMode::Internal::IsPluginAllowed(pType.GetName()))
             continue;
+        if (&pType == plg)
+            continue; // already matched by its extension: the same plugin is not a second option
         if (pType.MatchContent(buf, textParser)) {
             if (pType.IsOfType(buf, textParser)) {
                 count++;
@@ -455,6 +509,14 @@ Reference<GView::Type::Plugin> Instance::IdentifyTypePlugin(
     auto enc    = GView::Utils::CharacterEncoding::AnalyzeBufferForEncoding(buf, true, bomLen);
     auto text =
           enc != GView::Utils::CharacterEncoding::Encoding::Binary ? GView::Utils::CharacterEncoding::ConvertToUnicode16(buf) : GView::Utils::UnicodeString();
+    // tp only borrows text.text: freed on every return, after the IdentifyTypePlugin_* call is done with it
+    struct TextGuard {
+        GView::Utils::UnicodeString& text;
+        ~TextGuard()
+        {
+            text.Destroy();
+        }
+    } textGuard{ text };
     auto tp = GView::Type::Matcher::TextParser(text.text, text.size);
     auto sz = cache.GetSize();
 
@@ -766,6 +828,13 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         case MenuCommands::OPEN_RESTRICTED_MODE:
             ShowRestrictedModeWindow();
             return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+        // Course menu commands that need a task window: here when no window has the focus (a task window handles them itself)
+        case InstanceCommands::CMD_LEARNING_COURSE_MENU:
+        case InstanceCommands::CMD_LEARNING_SUBMIT_FLAG:
+            GView::App::ShowNoCourseTaskWindowNotice();
+            return true;
+#endif
 #ifdef GVIEW_ENABLE_REMOTE
         case MenuCommands::REMOTE_CONNECT:
             GView::Remote::ShowConnectDialog();

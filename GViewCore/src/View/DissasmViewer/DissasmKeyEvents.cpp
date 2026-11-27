@@ -1,4 +1,7 @@
 #include "DissasmViewer.hpp"
+#include "DissasmReplayRecorder.hpp"
+#include "DissasmReplayController.hpp"
+#include <chrono>
 #include <cmath>
 
 using namespace GView::View::DissasmViewer;
@@ -113,6 +116,8 @@ void Instance::MoveScrollTo(int32 offset, int32 lines)
             Cursor.hasMovedView = true;
         }
     }
+    // the replay journal: a click is a visit, a keyboard move once the cursor rests on the line
+    replay->NoteCursorMoved(mouseClickInProgress);
     /*if (this->Cursor.startViewLine > old)
         MoveTo(offset, 0, false);
     else
@@ -127,6 +132,8 @@ void Instance::MoveScrollTo(int32 offset, int32 lines)
 
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))
+        return;
     MousePositionInfo mpInfo;
     AnalyzeMousePosition(x, y, mpInfo);
     // make sure that consecutive click on the same location will not scroll the view to that location
@@ -134,22 +141,42 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
         if (button == MouseButton::Left && (mpInfo.lines != Cursor.lineInView || mpInfo.offset != Cursor.offset)) {
             const int32 linesDiff  = static_cast<int32>(mpInfo.lines) - Cursor.lineInView;
             const int32 offsetDiff = static_cast<int32>(mpInfo.offset) - Cursor.offset;
+            mouseClickInProgress   = true;
             MoveTo(offsetDiff, linesDiff, keyCode, false);
+            mouseClickInProgress = false;
         } else if (button == MouseButton::Right) {
-            // rightClickOffset = mpInfo.bufferOffset;
-            rightClickMenu.Show(this, x, y);
-        }
-    } else if (mpInfo.location == MouseLocation::Outside && !MyLine.buttons.empty()) {
-        for (const auto& btn : MyLine.buttons)
-            if (btn.x == x && btn.y == y) {
-                ChangeZoneCollapseState(btn.zone, btn.y - 1); // 1 for the initial empty line
-                break;
+            // the menu acts on the clicked line (it acted on the line of the cursor); a click inside the selection keeps it (the selection
+            // based actions: collapsible zones, assistant)
+            const uint32 clickedLine = Cursor.startViewLine + mpInfo.lines;
+            const bool insideSelection =
+                  selection.HasSelection(0) && selection.GetSelectionStart(0).line <= clickedLine && clickedLine <= selection.GetSelectionEnd(0).line;
+            if (!insideSelection && (mpInfo.lines != Cursor.lineInView || mpInfo.offset != Cursor.offset)) {
+                const int32 linesDiff  = static_cast<int32>(mpInfo.lines) - Cursor.lineInView;
+                const int32 offsetDiff = static_cast<int32>(mpInfo.offset) - Cursor.offset;
+                mouseClickInProgress = true; // a visit of the replay journal at once, as a left click
+                MoveTo(offsetDiff, linesDiff, Key::None, false);
+                mouseClickInProgress = false;
             }
+            // a window of a teacher's solution: the menu without the edits
+            (IsReadOnlyRole() ? readOnlyRightClickMenu : rightClickMenu).Show(this, x, y);
+        }
+    } else if (mpInfo.location == MouseLocation::Outside) {
+        // the buttons of the zones and the bullets of the collapsible zones inside the code zones; they are placed on screen rows (1 for the
+        // initial empty line), the zones use absolute lines
+        for (const auto* buttons : { &MyLine.buttons, &MyLine.bullets }) {
+            for (const auto& btn : *buttons)
+                if (btn.x == x && btn.y == y) {
+                    ChangeZoneCollapseState(btn.zone, Cursor.startViewLine + static_cast<uint32>(btn.y - 1));
+                    return;
+                }
+        }
     }
 }
 
 bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    if (button == MouseButton::Left && ShowNavigationBandRow(x, y, false))
+        return true;
     MousePositionInfo mpInfo;
     AnalyzeMousePosition(x, y, mpInfo);
     // make sure that consecutive click on the same location will not scroll the view to that location
@@ -178,8 +205,67 @@ bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
     return false;
 }
 
+bool Instance::IsAnnotationEditCommand(uint32 commandId)
+{
+    // what a window of a teacher's solution allows: the moves, following the code, the lists and the searches, the view settings,
+    // the jumps history and the replay; everything else changes (or exports / imports) the annotations
+    if (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_SCROLL_RIGHT)
+        return false;
+    switch (commandId) {
+    case COMMAND_NAV_SPACE:
+    case COMMAND_NAV_OPEN:
+    case COMMAND_CHANGE_ADDRESS_MODE:
+    case COMMAND_SHOW_XREFS:
+    case COMMAND_SHOW_FUNCTIONS:
+    case COMMAND_SHOW_IMPORTS:
+    case COMMAND_SHOW_STRINGS:
+    case COMMAND_FIND_NEXT:
+    case COMMAND_COMMAND_PALETTE:
+    case COMMAND_SHOW_CALL_TREE:
+    case COMMAND_SHOW_GRAPH:
+    case COMMAND_GOTO_ADDRESS:
+    case COMMAND_FIND:
+    case COMMAND_TOGGLE_KEY_PROFILE:
+    case COMMAND_SHOW_ONLY_DISSASM:
+    case COMMAND_ADD_SHOW_FILE_CONTENT:
+    case COMMAND_JUMP_BACK:
+    case COMMAND_JUMP_FORWARD:
+    case COMMAND_DISSAM_GOTO_ENTRYPOINT:
+    case COMMAND_SHOW_BOOKMARKS:
+    case COMMAND_REPLAY_BACK:
+    case COMMAND_REPLAY_FORWARD:
+    case COMMAND_REPLAY_TO_START:
+    case COMMAND_REPLAY_TO_END:
+    case RIGHT_CLICK_CLEAR_SELECTION:
+    case RIGHT_CLICK_DISSASM_COLLAPSE_ZONE:
+    case RIGHT_CLICK_DISSASM_EXPAND_ZONE:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool Instance::RefuseInReadOnly(uint32 commandId)
+{
+    if (!IsReadOnlyRole() || !IsAnnotationEditCommand(commandId))
+        return false;
+    // one notification for a burst of refused keys (a key held down)
+    constexpr uint64 READ_ONLY_NOTICE_MS = 3000;
+    const uint64 now = static_cast<uint64>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (readOnlyNoticeMs == 0 || now - readOnlyNoticeMs >= READ_ONLY_NOTICE_MS) {
+        Dialogs::MessageBox::ShowNotification(
+              "Teacher solution", "This window shows the teacher's solution: it is read only. Make your changes in your own task window.");
+        readOnlyNoticeMs = static_cast<uint64>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    return true;
+}
+
 bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
 {
+    if (RefuseInReadOnly(commandId)) // a teacher's solution: only the moves and following the code
+        return true;
     switch (commandId) {
     case COMMAND_NAV_DOWN:
         if (Cursor.startViewLine + Cursor.lineInView + 1 <= Layout.totalLinesSize)
@@ -196,7 +282,8 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
             MoveTo(-1, 0, Key::Left, select);
         return true;
     case COMMAND_NAV_RIGHT:
-        if (this->Cursor.offset < this->Layout.textSize)
+        // the last column is textSize - 1: a cursor placed after it was converted to the first column of the next line
+        if (this->Cursor.offset + 1 < this->Layout.textSize)
             MoveTo(1, 0, Key::Right, select);
         return true;
     case COMMAND_NAV_PAGE_DOWN:
@@ -231,7 +318,7 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
             MoveScrollTo(-1, 0);
         return true;
     case COMMAND_NAV_SCROLL_RIGHT:
-        if (this->Cursor.offset < Layout.textSize)
+        if (this->Cursor.offset + 1 < Layout.textSize)
             MoveScrollTo(1, 0);
         return true;
     case COMMAND_NAV_SPACE:
@@ -249,6 +336,12 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
     case COMMAND_REMOVE_COMMENT:
         RemoveComment();
         return true;
+    case COMMAND_ACCEPT_AI_SUGGESTION:
+        AcceptOrDismissAISuggestion(true);
+        return true;
+    case COMMAND_DISMISS_AI_SUGGESTION:
+        AcceptOrDismissAISuggestion(false);
+        return true;
     case COMMAND_RENAME_LABEL:
         RenameLabel();
         return true;
@@ -261,34 +354,199 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
     case COMMAND_TOGGLE_NUMBER_BASE:
         ToggleNumberBase();
         return true;
+    case COMMAND_DEFINE_DATA:
+        DefineUserData(UserDataEdit::Data);
+        return true;
+    case COMMAND_DEFINE_STRING:
+        DefineUserData(UserDataEdit::String);
+        return true;
+    case COMMAND_UNDEFINE:
+        DefineUserData(UserDataEdit::Undefine);
+        return true;
+    case COMMAND_CREATE_FUNCTION:
+        EditUserFunction(UserFunctionEdit::Create);
+        return true;
+    case COMMAND_DELETE_FUNCTION:
+        EditUserFunction(UserFunctionEdit::Delete);
+        return true;
+    case COMMAND_TOGGLE_NORETURN:
+        EditUserFunction(UserFunctionEdit::ToggleNoReturn);
+        return true;
+    case COMMAND_SET_STRUCTURE:
+        SetVariableStructure();
+        return true;
+    case COMMAND_SET_OPERAND_STRUCTURE:
+        SetOperandStructure();
+        return true;
+    case COMMAND_SET_OPERAND_CONSTANT:
+        SetOperandConstant();
+        return true;
+    case COMMAND_MARK_POSITION:
+        MarkPosition();
+        return true;
+    case COMMAND_SHOW_BOOKMARKS:
+        ShowBookmarks();
+        return true;
+    case COMMAND_ADD_REPEATABLE_COMMENT:
+        AddRepeatableComment();
+        return true;
+    case COMMAND_SET_PROTOTYPE:
+        SetFunctionPrototype();
+        return true;
     }
     return false;
 }
 
 bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
 {
+    ApplyPendingWorkDocument(); // the frontends without frame updates: the first key applies the document the window was opened with
+    if (replayController) {
+        // a window that plays a replay back: its keys (Alt+arrows by default, configurable) are handled here, by the view that has
+        // the focus. As command bar commands they never ran: the window takes the Alt+arrows first, to move the focus to the
+        // panel on that side (AppCUI Window::OnKeyEvent), before the command bar is asked.
+        for (const auto& cmd : config.ReplayCommands) {
+            if (cmd.get().Key != Key::None && cmd.get().Key == keyCode) {
+                RunReplayCommand(cmd.get().CommandId);
+                return true;
+            }
+        }
+    }
+    // [ ] one step back / forward, { } to the start / end. Characters (AppCUI has no key for them), so they work on every terminal
+    // and keyboard layout that types them - also on macOS, where Option+arrows are not Alt+arrows by default. Ctrl+Alt together is
+    // accepted: the Windows console reports AltGr (German, French, ... layouts type the brackets with it) as Ctrl+Alt.
+    const auto charModifiers = keyCode & (Key::Ctrl | Key::Alt);
+    if (replayController && (charModifiers == Key::None || charModifiers == (Key::Ctrl | Key::Alt))) {
+        switch (charCode) {
+        case '[':
+            RunReplayCommand(COMMAND_REPLAY_BACK);
+            return true;
+        case ']':
+            RunReplayCommand(COMMAND_REPLAY_FORWARD);
+            return true;
+        case '{':
+            RunReplayCommand(COMMAND_REPLAY_TO_START);
+            return true;
+        case '}':
+            RunReplayCommand(COMMAND_REPLAY_TO_END);
+            return true;
+        default:
+            break;
+        }
+    }
     const auto action = Config::Map.Resolve(keyCode);
+    if (keyCode == Key::Escape && aiNaming.zone) {
+        StopAINaming(); // the names received so far stay
+        RefreshDrawnLines();
+        return true;
+    }
+    if (HasPendingDeepScans()) {
+        if (keyCode == Key::Escape) {
+            CancelDeepScans(); // the zones keep their instructions without labels
+            return true;
+        }
+        // the moves do not need the labels; the other actions do (rename, comments, zones); a frontend without frame updates (no FPS
+        // mode) ends the scans at the first key
+        const bool isMove = action.commandId >= COMMAND_NAV_DOWN && action.commandId <= COMMAND_NAV_SCROLL_RIGHT;
+        if (!frameUpdatesSeen || (action.commandId != Input::KeyMap::NO_COMMAND && !isMove))
+            FinishDeepScans();
+    }
     if ((action.commandId != Input::KeyMap::NO_COMMAND) && (ExecuteNavigationCommand(action.commandId, action.extendSelection)))
         return true;
 
-    if (keyCode == Key::Escape)
+    // the IDA profile: : adds a comment, ; a repeatable one (they are characters, not keys of AppCUI)
+    if (Config::ActiveKeyProfile == Config::KeyProfile::IDA && (charCode == ';' || charCode == ':') &&
+        (keyCode & (Key::Ctrl | Key::Alt)) == Key::None) {
+        if (RefuseInReadOnly(COMMAND_ADD_OR_EDIT_COMMENT))
+            return true;
+        FinishDeepScans();
+        if (charCode == ';')
+            AddRepeatableComment();
+        else
+            AddComment();
+        return true;
+    }
+    if (keyCode == Key::Escape) {
         SaveCacheData();
+        // Esc is the jump back (the IDA profile): handled here, before the command bar; with no history the key goes on
+        if (config.JumpBackCommand.Key == Key::Escape && JumpInHistory(true)) {
+            GView::Security::Learning::Hooks::OnSimpleEvent(obj, GView::Security::Learning::Hooks::SimpleEvent::JumpBack);
+            return true;
+        }
+    }
 
     return ViewControl::OnKeyEvent(keyCode, charCode);
 }
 
 bool Instance::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
 {
+    // a window of a teacher's solution: no edit, no undo / redo, no assistant
+    const bool readOnly = IsReadOnlyRole();
     for (const auto& cmd : config.CommandBarCommands)
-        commandBar.SetCommand(cmd.get().Key, cmd.get().Caption, cmd.get().CommandId);
+        if (!readOnly || !IsAnnotationEditCommand(cmd.get().CommandId))
+            commandBar.SetCommand(cmd.get().Key, cmd.get().Caption, cmd.get().CommandId);
     commandBar.SetCommand(config.OpenSelectionCommand.Key, config.OpenSelectionCommand.Caption, COMMAND_NAV_OPEN);
+    // the replay buttons only while the view plays a journal back
+    if (replayController) {
+        constexpr std::string_view captions[] = { "Back", "Forward", "To start", "To end" };
+        for (size_t index = 0; index < config.ReplayCommands.size(); index++) {
+            const auto& cmd = config.ReplayCommands[index].get();
+            if (cmd.Key != Key::None)
+                commandBar.SetCommand(cmd.Key, captions[index], cmd.CommandId);
+        }
+    }
 
     return false;
+}
+
+void Instance::RunReplayCommand(uint32 commandId)
+{
+    auto* controller = replayController.get();
+    if (!controller) {
+        Dialogs::MessageBox::ShowNotification("Replay", "This window does not play a replay journal back.");
+        return;
+    }
+    // the edits of the journal need the labels of the analysis, and its places may be in zones never drawn: every code zone is prepared
+    // and every pending scan ends first (as the other commands do)
+    FinishDeepScans();
+    replayWaitingForAnalysis = false;
+    switch (commandId) {
+    case COMMAND_REPLAY_BACK:
+        controller->StepBack();
+        break;
+    case COMMAND_REPLAY_FORWARD:
+        controller->StepForward();
+        break;
+    case COMMAND_REPLAY_TO_START:
+        controller->GoToStart();
+        break;
+    case COMMAND_REPLAY_TO_END:
+        controller->GoToEnd();
+        break;
+    default:
+        return;
+    }
+    RefreshDrawnLines(); // the edits / the zones changed (ZoneLinesChanged did the zones), the cursor moved
 }
 
 bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
 {
     if (eventType == Event::Command) {
+        if (RefuseInReadOnly(static_cast<uint32>(ID))) // a teacher's solution: no edit, no import / export
+            return true;
+        switch (ID) { // the replay: no analysis to finish (the steps wait for it), the editor of the journal
+        case COMMAND_REPLAY_BACK:
+        case COMMAND_REPLAY_FORWARD:
+        case COMMAND_REPLAY_TO_START:
+        case COMMAND_REPLAY_TO_END:
+            RunReplayCommand(static_cast<uint32>(ID));
+            return true;
+        case COMMAND_EDIT_REPLAY_JOURNAL:
+            ShowReplayJournalEditor();
+            return true;
+        default:
+            break;
+        }
+        FinishDeepScans(); // every command uses the analysis (labels, cross references, the cache, the export)
         switch (ID) {
         case COMMAND_ADD_NEW_TYPE:
             Dialogs::MessageBox::ShowNotification("Info", "OK!");
@@ -297,8 +555,70 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
             config.ShowFileContent = !config.ShowFileContent;
             this->RecomputeDissasmZones();
             return true;
+        case COMMAND_CHANGE_ADDRESS_MODE:
+            ChangeAddressMode();
+            return true;
+        case COMMAND_SHOW_XREFS:
+            ShowXrefs();
+            return true;
+        case COMMAND_SHOW_FUNCTIONS:
+            ShowFunctions();
+            return true;
+        case COMMAND_SHOW_IMPORTS:
+            ShowImports();
+            return true;
+        case COMMAND_SHOW_STRINGS:
+            ShowStrings();
+            return true;
+        case COMMAND_FIND_NEXT:
+            FindNext();
+            return true;
+        case COMMAND_UNDO:
+            UndoOrRedo(false);
+            return true;
+        case COMMAND_REDO:
+            UndoOrRedo(true);
+            return true;
+        case COMMAND_COMMAND_PALETTE:
+            ShowCommandPalette();
+            return true;
+        case COMMAND_SHOW_CALL_TREE:
+            ShowCallTree();
+            return true;
+        case COMMAND_SHOW_GRAPH:
+            ShowFunctionGraph();
+            return true;
+        case COMMAND_GOTO_ADDRESS:
+            ShowGoToDialog();
+            return true;
+        case COMMAND_FIND:
+            ShowFindDialog();
+            return true;
+        case COMMAND_TOGGLE_KEY_PROFILE:
+            ToggleKeyProfile();
+            return true;
+        case COMMAND_EXPORT_ANNOTATIONS:
+            ExportAnnotations();
+            return true;
+        case COMMAND_IMPORT_ANNOTATIONS:
+            ImportAnnotations();
+            return true;
+        case COMMAND_CREATE_SIGNATURES:
+            CreateSignatures();
+            return true;
+        case COMMAND_APPLY_SIGNATURES:
+            ApplySignatures();
+            return true;
+        case COMMAND_TOGGLE_AI_SUGGESTIONS:
+            showAISuggestions = !showAISuggestions;
+            RefreshDrawnLines();
+            return true;
+        case COMMAND_SUGGEST_NAMES:
+            StartAINaming();
+            return true;
         case COMMAND_SHOW_ONLY_DISSASM:
             config.ShowOnlyDissasm = !config.ShowOnlyDissasm;
+            RefreshDrawnLines();
             return true;
         // case RIGHT_CLICK_MENU_CMD_NEW_COLLAPSE_ZONE:
         //     AddNewCollapsibleTextZone();
@@ -374,4 +694,24 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
     }
 
     return false;
+}
+
+// Ctrl+Shift+P: the keys of GView <-> the keys of IDA; saved in GView.ini, applied to every viewer (the user's keys win)
+void Instance::ToggleKeyProfile()
+{
+    const bool toIDA = Config::ActiveKeyProfile != Config::KeyProfile::IDA;
+    if (auto ini = AppCUI::Application::GetAppSettings()) {
+        ini->GetSection("View.Dissasm").UpdateValue("Config.KeyProfile", toIDA ? "ida" : "default", false);
+        AppCUI::Application::SaveAppSettings();
+    }
+    GView::App::ReapplyKeyBindings(); // RegisterKeys reads the profile again
+    const auto profile = toIDA ? Config::KeyProfile::IDA : Config::KeyProfile::Default;
+    if (Config::ActiveKeyProfile != profile) { // no settings file / no app: only the default keys of this profile
+        ApplyKeyProfile(profile);
+        OnKeysChanged();
+    }
+    Dialogs::MessageBox::ShowNotification(
+          "Keys",
+          toIDA ? "The IDA keys: G go to, X xrefs, ; comment, Esc back, Ctrl+Enter forward, Enter follow, Space graph, Alt+T find, Ctrl+T next"
+                : "The GView keys: F5 go to, Ctrl+X xrefs, C comment, Ctrl+Q back, Ctrl+E forward, Space follow, Ctrl+B graph, Ctrl+F find");
 }

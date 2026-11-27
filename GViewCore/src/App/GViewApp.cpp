@@ -52,12 +52,26 @@ bool UpdateSettingsForGenericPlugin(AppCUI::Utils::IniObject& ini, const std::fi
     fnUpdateSettings(sect);
     return true;
 }
+void GView::App::ReapplyKeyBindings()
+{
+    if (gviewAppInstance)
+        gviewAppInstance->ApplyKeyBindings();
+}
+bool GView::App::AnalyzeFile(const std::filesystem::path& path, const AnalyzeOptions& options, std::string& json, std::string& error)
+{
+    if (!gviewAppInstance) {
+        error = "GView is not initialized!";
+        return false;
+    }
+    return gviewAppInstance->AnalyzeFile(path, options, json, error);
+}
 bool GView::App::Init(bool isTestingEnabled)
 {
     gviewAppInstance = new GView::App::Instance();
     if (!gviewAppInstance->Init(isTestingEnabled))
     {
         delete gviewAppInstance;
+        gviewAppInstance = nullptr; // every GView::App entry point checks it
         RETURNERROR(false, "Fail to initialize GView app");
     }
     return true;
@@ -119,8 +133,11 @@ bool GView::App::ResetConfiguration()
     auto typesPath = AppCUI::OS::GetCurrentApplicationPath();
     typesPath.remove_filename();
     typesPath += "Types";
-    for (const auto& fileEntry : std::filesystem::directory_iterator(typesPath))
+    // a missing folder only means "no plugins of that kind" (the throwing overloads would abort the configuration)
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(typesPath, ec), end; !ec && it != end; it.increment(ec))
     {
+        const auto& fileEntry = *it;
         if ((fileEntry.path().extension() == ".tpl") && (fileEntry.path().filename().string().starts_with("lib")))
             UpdateSettingsForTypePlugin(ini, fileEntry.path());
     }
@@ -129,8 +146,10 @@ bool GView::App::ResetConfiguration()
     auto genericPluginsPath = AppCUI::OS::GetCurrentApplicationPath();
     genericPluginsPath.remove_filename();
     genericPluginsPath += "GenericPlugins";
-    for (const auto& fileEntry : std::filesystem::directory_iterator(genericPluginsPath))
+    ec.clear();
+    for (std::filesystem::directory_iterator it(genericPluginsPath, ec), end; !ec && it != end; it.increment(ec))
     {
+        const auto& fileEntry = *it;
         if ((fileEntry.path().extension() == ".gpl") && (fileEntry.path().filename().string().starts_with("lib")))
             UpdateSettingsForGenericPlugin(ini, fileEntry.path());
     }
@@ -143,7 +162,7 @@ bool GView::App::ResetConfiguration()
     //   ServerConnectionString          - saved after the first verified connect
     //   PolicyPublicKey                 - 64 hex chars, used when the connection string has no public key (v1)
     //   LearningAllowPlainHttpLocalhost - allow http:// for localhost/127.0.0.1 only (teacher-laptop labs)
-    //   LearningDownloadFolder          - default folder for file-mode deliveries (empty = <Documents>/GView/<week>)
+    //   LearningDownloadFolder          - default folder for file-mode deliveries, an absolute path (empty or relative = <Documents>/GView)
     ini["GView"]["PolicyPublicKey"]                 = "";
     ini["GView"]["LearningAllowPlainHttpLocalhost"] = false;
     ini["GView"]["LearningDownloadFolder"]          = "";

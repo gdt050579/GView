@@ -189,7 +189,7 @@ Command line
 The HDF window
 --------------
 
-``Alt+F12`` opens the window of the disclosure session of the current file:
+``Alt+F11`` opens the window of the disclosure session of the current file:
 
 * **Subject**: the subject tree (children are the subjects extracted from it); under each subject its assertions (``den``,
   ``@ support`` when below 1, and the source or the plugin's explanation) and its selectable actions. ``Enter`` on an

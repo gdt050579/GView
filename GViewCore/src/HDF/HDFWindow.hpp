@@ -1,6 +1,6 @@
 #pragma once
 
-// The HDF window (Alt+F12): four analyst views driven only by the read-only views of the current disclosure session.
+// The HDF window (Alt+F11): four analyst views driven only by the read-only views of the current disclosure session.
 //   Subject - the subject tree (ExtractedFrom), each subject with its assertions (den, expl) and its selectable actions
 //   Actions - the disclosure trace, one row per transition
 //   Summary - the LLM selection assistant over Selectable(Gamma_i) (never executes by itself)

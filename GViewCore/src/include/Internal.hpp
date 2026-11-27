@@ -28,7 +28,7 @@ namespace Utils
         struct
         {
             uint64 start, end, originalPoint;
-            FixSizeString<32> stringRepresentation;
+            FixSizeString<64> stringRepresentation;
         } zones[MAX_SELECTION_ZONES];
         bool singleSelectionZone;
 
@@ -143,22 +143,93 @@ namespace Utils
             Unicode16LE = 3,
             Unicode16BE = 4
         };
+        // shown (or written) instead of a character that can not be represented
+        constexpr char16 UNICODE_REPLACEMENT_CHARACTER = 0xFFFD;
+        constexpr uint32 UNICODE_MAX_CODE_POINT        = 0x10FFFF;
+        inline constexpr bool IsHighSurrogate(uint32 value)
+        {
+            return (value >= 0xD800) && (value <= 0xDBFF);
+        }
+        inline constexpr bool IsLowSurrogate(uint32 value)
+        {
+            return (value >= 0xDC00) && (value <= 0xDFFF);
+        }
+
+        // One decoded character: a Unicode code point (U+0000..U+10FFFF) and the number of source bytes it was decoded from.
+        // Code points above U+FFFF (e.g. emoji) do not fit in one char16:
+        //   - GetChar() / operator char16 return U+FFFD for them; this is for consumers that keep one char16 per character
+        //     (an AppCUI Character cell holds a single char16, so the TextViewer shows U+FFFD for such a character)
+        //   - ToUTF16() writes the surrogate pair; this is for consumers that produce UTF-16 text (e.g. ConvertToUnicode16)
         class ExpandedCharacter
         {
-            char16 unicodeValue;
+            uint32 codePoint;
             uint16 length;
 
+            static inline uint32 ReadUTF16Unit(const uint8* p, bool bigEndian)
+            {
+                return bigEndian ? ((static_cast<uint32>(p[0]) << 8) | p[1]) : (p[0] | (static_cast<uint32>(p[1]) << 8));
+            }
+            inline bool FromUTF16Buffer(const uint8* start, const uint8* end, bool bigEndian)
+            {
+                if (start + 1 >= end)
+                {
+                    codePoint = 0;
+                    length    = 0;
+                    return false;
+                }
+                const auto first = ReadUTF16Unit(start, bigEndian);
+                if (IsHighSurrogate(first) && (start + 3 < end))
+                {
+                    const auto second = ReadUTF16Unit(start + 2, bigEndian);
+                    if (IsLowSurrogate(second))
+                    {
+                        codePoint = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+                        length    = 4;
+                        return true;
+                    }
+                }
+                // BMP character (an unpaired surrogate is kept as it is)
+                codePoint = first;
+                length    = 2;
+                return true;
+            }
+
           public:
-            ExpandedCharacter() : unicodeValue(0), length(0)
+            ExpandedCharacter() : codePoint(0), length(0)
             {
             }
+            // the character as a single char16 (U+FFFD for code points above U+FFFF)
             inline operator char16() const
             {
-                return unicodeValue;
+                return GetChar();
             }
+            // the character as a single char16 (U+FFFD for code points above U+FFFF)
             inline char16 GetChar() const
             {
-                return unicodeValue;
+                return codePoint <= 0xFFFF ? static_cast<char16>(codePoint) : UNICODE_REPLACEMENT_CHARACTER;
+            }
+            inline uint32 GetCodePoint() const
+            {
+                return codePoint;
+            }
+            // true if the character needs two UTF-16 units (a surrogate pair)
+            inline bool IsSurrogatePair() const
+            {
+                return codePoint > 0xFFFF;
+            }
+            // writes the UTF-16 form of the character (1 unit, or 2 for a surrogate pair) to 'output' (room for 2 units is required)
+            // and returns the number of units written
+            inline uint32 ToUTF16(char16* output) const
+            {
+                if (codePoint <= 0xFFFF)
+                {
+                    output[0] = static_cast<char16>(codePoint);
+                    return 1;
+                }
+                const auto value = codePoint - 0x10000;
+                output[0]        = static_cast<char16>(0xD800 + (value >> 10));
+                output[1]        = static_cast<char16>(0xDC00 + (value & 0x3FF));
+                return 2;
             }
             inline uint32 Length() const
             {
@@ -173,66 +244,64 @@ namespace Utils
             {
                 if (start >= end)
                 {
-                    unicodeValue = 0;
-                    length       = 0;
+                    codePoint = 0;
+                    length    = 0;
                     return false;
                 }
                 switch (e)
                 {
                 case Encoding::Ascii:
                 case Encoding::Binary:
-                    unicodeValue = *start;
-                    length       = 1;
+                    codePoint = *start;
+                    length    = 1;
                     return true;
                 case Encoding::Unicode16LE:
-                    if (start + 1 < end)
-                    {
-                        length       = 2;
-                        unicodeValue = *(const char16*) start;
-                        return true;
-                    }
-                    length       = 0;
-                    unicodeValue = 0;
-                    return false;
+                    return FromUTF16Buffer(start, end, false);
                 case Encoding::Unicode16BE:
-                    if (start + 1 < end)
-                    {
-                        length       = 2;
-                        unicodeValue = ((uint16) (*start) << 8) | (start[1]);
-                        return true;
-                    }
-                    length       = 0;
-                    unicodeValue = 0;
-                    return false;
+                    return FromUTF16Buffer(start, end, true);
                 case Encoding::UTF8:
                     if ((*start) < 0x80)
                     {
-                        unicodeValue = *start;
-                        length       = 1;
+                        codePoint = *start;
+                        length    = 1;
                         return true;
                     }
                     return FromUTF8Buffer(start, end);
                 default:
-                    unicodeValue = 0;
-                    length       = 0;
+                    codePoint = 0;
+                    length    = 0;
                     return false;
                 }
             }
         };
 
+        // Encodes text one char16 at a time.
+        // For UTF-8 a surrogate pair becomes one 4-byte sequence: a high surrogate is held back (Encode returns an empty view)
+        // until the next call; if that is not a low surrogate the held one is written as U+FFFD. An unpaired low surrogate is
+        // also written as U+FFFD. Call Flush() after the last character so a trailing unpaired high surrogate is not lost.
+        // The other encodings write every char16 as it is (a pair stays a pair in UTF-16).
         class EncodedCharacter
         {
             uint8 internalBuffer[16];
+            char16 pendingHighSurrogate;
 
             BufferView ToUTF8(char16 ch);
 
           public:
+            EncodedCharacter() : pendingHighSurrogate(0)
+            {
+            }
+            inline bool HasPendingData() const
+            {
+                return pendingHighSurrogate != 0;
+            }
+            BufferView Flush();
             inline BufferView Encode(char16 ch, Encoding encoding)
             {
                 switch (encoding)
                 {
                 case Encoding::UTF8:
-                    if (ch < 256)
+                    if ((ch < 0x80) && (pendingHighSurrogate == 0))
                     {
                         internalBuffer[0] = static_cast<uint8>(ch);
                         return BufferView(internalBuffer, 1);
@@ -494,8 +563,16 @@ namespace Type
     };
 } // namespace Type
 
+namespace View::DissasmViewer
+{
+    class Instance;
+}
+
 namespace App
 {
+    // the key bindings are applied again to every viewer (a viewer changed the default keys: its key profile)
+    void ReapplyKeyBindings();
+
     namespace MenuCommands
     {
         constexpr int ARRANGE_VERTICALLY       = 100000;
@@ -537,7 +614,8 @@ namespace App
         constexpr int CMD_SWITCH_TO_VIEW        = 30012351;
         constexpr int CMD_OPEN_ADD_NOTE         = 30012352;
         constexpr int CMD_LEARNING_SUBMIT_FLAG  = 30012353;
-        constexpr int CMD_HDF                   = 30012354;
+        constexpr int CMD_LEARNING_COURSE_MENU  = 30012354;
+        constexpr int CMD_HDF                   = 30012355;
 
         using KF = GView::KeyboardControlFlags;
         // GView (window level) keys. `inline` -> one object shared by every translation unit (the key bindings
@@ -557,9 +635,20 @@ namespace App
         inline GView::KeyboardControl INSTANCE_PREVIOUS_WINDOW   = { Input::Key::Shift | Input::Key::Tab, "PreviousWindow", "Switch to the previous window (when the viewer has the focus)", 0 };
         inline GView::KeyboardControl INSTANCE_FOCUS_VIEWER      = { Input::Key::Escape, "FocusViewer", "Move the focus from a panel back to the viewer", 0 };
         inline GView::KeyboardControl INSTANCE_WINDOWS_MANAGER   = { Input::Key::Alt | Input::Key::N0, "WindowsManager", "Show the windows manager", MenuCommands::SHOW_WINDOW_MANAGER, KF::RequiresRestart };
-        inline GView::KeyboardControl INSTANCE_HDF = { Input::Key::Alt | Input::Key::F12, "HDF", "Show the Hybrid Disclosure Framework window", CMD_HDF };
+        inline GView::KeyboardControl INSTANCE_HDF = { Input::Key::Alt | Input::Key::F11, "HDF", "Show the Hybrid Disclosure Framework window", CMD_HDF };
+        // the course keys: bare F-keys (a terminal shows only the keys without a modifier on the command bar), handled only by a window
+        // of the course, before the command bar keys of its type plugin / panels (KeyBindings.cpp does not report those as conflicts; a
+        // viewer handles its keys first: a conflict). F11 is not used: Windows Terminal, conhost, GNOME Terminal and macOS keep it
         inline GView::KeyboardControl INSTANCE_LEARNING_SUBMIT_FLAG = {
-            Input::Key::Ctrl | Input::Key::Alt | Input::Key::F, "LearningSubmitFlag", "Submit the flag for the current learning task", CMD_LEARNING_SUBMIT_FLAG
+            Input::Key::F10, "LearningSubmitFlag", "Submit the flag for the current learning task", CMD_LEARNING_SUBMIT_FLAG
+        };
+        // the commands of a window of the course (save / resume the work, the teacher's solution, publish, replay journal); with no
+        // window opened, the same key opens the window of the course server (GViewDesktop.cpp)
+        inline GView::KeyboardControl INSTANCE_LEARNING_COURSE = {
+            Input::Key::F12,
+            "LearningCourse",
+            "Course commands of a learning task window (save, resume, solution); with no window opened: the course server window",
+            CMD_LEARNING_COURSE_MENU
         };
         inline GView::KeyboardControl INSTANCE_EXIT              = { Input::Key::Shift | Input::Key::Escape, "Exit", "Close GView", MenuCommands::EXIT_GVIEW, KF::RequiresRestart };
         // remote windows send every key to the remote GView; after this key the next one is handled locally
@@ -567,16 +656,26 @@ namespace App
             Input::Key::Ctrl | Input::Key::F12, "RemoteLocalKey", "Remote window: handle the next key in this GView (not in the remote one)", 0
         };
 
-        inline const std::array<GView::KeyboardControl*, 18> GViewKeys = {
-            &INSTANCE_KEY_CONFIGURATOR,     &INSTANCE_CHANGE_VIEW,
-            &INSTANCE_SWITCH_TO_VIEW,       &INSTANCE_COMMAND_GOTO,
-            &FILE_WINDOW_COMMAND_GOTO,      &FILE_WINDOW_COMMAND_FIND,
-            &INSTANCE_COMMAND_FIND,         &FILE_WINDOW_COMMAND_COPY,
-            &FILE_WINDOW_COMMAND_INSERT,    &INSTANCE_CHOOSE_TYPE,
-            &INSTANCE_OPEN_ADD_NOTE,        &INSTANCE_NEXT_WINDOW,
-            &INSTANCE_PREVIOUS_WINDOW,      &INSTANCE_FOCUS_VIEWER,
-            &INSTANCE_WINDOWS_MANAGER,      &INSTANCE_EXIT,
-            &INSTANCE_LEARNING_SUBMIT_FLAG, &INSTANCE_HDF,
+        inline const std::array<GView::KeyboardControl*, 19> GViewKeys = {
+            &INSTANCE_KEY_CONFIGURATOR,
+            &INSTANCE_CHANGE_VIEW,
+            &INSTANCE_SWITCH_TO_VIEW,
+            &INSTANCE_COMMAND_GOTO,
+            &FILE_WINDOW_COMMAND_GOTO,
+            &FILE_WINDOW_COMMAND_FIND,
+            &INSTANCE_COMMAND_FIND,
+            &FILE_WINDOW_COMMAND_COPY,
+            &FILE_WINDOW_COMMAND_INSERT,
+            &INSTANCE_CHOOSE_TYPE,
+            &INSTANCE_OPEN_ADD_NOTE,
+            &INSTANCE_NEXT_WINDOW,
+            &INSTANCE_PREVIOUS_WINDOW,
+            &INSTANCE_FOCUS_VIEWER,
+            &INSTANCE_WINDOWS_MANAGER,
+            &INSTANCE_EXIT,
+            &INSTANCE_LEARNING_SUBMIT_FLAG,
+            &INSTANCE_LEARNING_COURSE,
+            &INSTANCE_HDF,
         };
         // registers the GView keys (section "GView")
         void RegisterGViewKeys(KeyboardControlsInterface* interface);
@@ -612,6 +711,41 @@ namespace App
         bool IsStorablePath(std::string_view relativePath) noexcept;
     } // namespace Browser::Storage
 
+    namespace Browser::DownloadGate
+    {
+        // Download gate of the web build (App/BrowserDownloadGate.cpp): what a browser download may not hand to the
+        // machine of the user. Pure logic, compiled in every build (unit tests); the glue is under BUILD_FOR_WASM.
+        enum class TaskFileMatch : uint8 {
+            None,  // no regular file under the root holds these bytes (or the root does not exist)
+            Match, // a regular file under the root holds exactly these bytes (same size and SHA-256)
+            Error, // the scan failed or reached its bounds: the caller refuses (fail closed)
+        };
+        constexpr uint32 MAX_SCANNED_ENTRIES = 20000;
+        constexpr int MAX_SCAN_DEPTH         = 16;
+        // whether a regular file under `root` holds exactly `data`; symbolic links under the root are never followed
+        // and only files of the same size are hashed
+        TaskFileMatch FindFileWithContent(const std::filesystem::path& root, BufferView data);
+        // relativePath and roots: relative to the same folder (the home folder), '/' separated; "" or "." = that folder
+        // itself. True when relativePath is one of the roots or lies under one of them.
+        bool IsUnderRoot(std::string_view relativePath, const std::vector<std::string>& roots);
+        // the folders under `home` that hold a regular file named `fileName` (e.g. the manifest of a task folder);
+        // links are never followed. Best effort: what was found before a bound (entries, depth) or an error.
+        std::vector<std::filesystem::path> FindFoldersWithFile(const std::filesystem::path& home, std::string_view fileName);
+
+        // Denylist of the SHA-256 (64 lowercase hex characters) of every Learning item delivered in this browser, oldest
+        // first. The web build keeps it encrypted as a secret of the page (Browser::Secrets::LEARNING_TASK_HASHES); the
+        // oldest entries are dropped beyond MAX_TASK_HASHES, so that the serialized list stays under the 64 KiB a secret
+        // may hold. Serialized form: the hashes separated by '\n'.
+        constexpr size_t MAX_TASK_HASHES = 900;
+        // malformed entries and duplicates are ignored (uppercase hex is accepted and lowered); keeps the newest
+        // MAX_TASK_HASHES
+        std::vector<std::string> ParseTaskHashes(std::string_view text);
+        std::string SerializeTaskHashes(const std::vector<std::string>& hashes);
+        // true when the list changed; false for a malformed hash or one already in the list
+        bool AddTaskHash(std::vector<std::string>& hashes, std::string_view sha256Hex);
+        bool ContainsTaskHash(const std::vector<std::string>& hashes, std::string_view sha256Hex);
+    } // namespace Browser::DownloadGate
+
 #ifdef BUILD_FOR_WASM
     // GView inside a web page (App/BrowserHost.cpp, App/BrowserStorage.cpp): the files given to the page (file picker /
     // drag & drop) are copied into the in-memory file system and opened from the desktop's OnFrameUpdate. Everything
@@ -630,12 +764,31 @@ namespace App
         void StorageMarkStored(const std::string& relativePath, const Storage::Stamp& stamp);
         std::filesystem::path HomeFolder();
         void ShowStoredFilesWindow();
+        // BrowserDownloadGate.cpp: the folders that hold (or held) Learning task files - <home>/Documents/GView (the
+        // default, also the files of earlier sessions), the configured [GView] LearningDownloadFolder and every folder
+        // of the home folder that holds a task manifest (.gview-items.json)
+        std::vector<std::filesystem::path> LearningTaskRoots();
+        // adds the SHA-256 of a delivered Learning item to the denylist of the download gate (kept encrypted by the page)
+        void RecordDeliveredTaskHash(std::string_view sha256Hex);
+        // the same, relative to the home folder ('/' separated); roots outside the home folder are left out
+        std::vector<std::string> LearningTaskRootsRelativeToHome();
+        // whether the page may hand this file (FileDialog Download, the download after a Save, OS::DownloadFile) to the
+        // machine of the user; refusalReason: why not, for the status line of the page
+        bool IsBrowserDownloadAllowed(BufferView data, std::string& refusalReason);
         struct StoredFile {
             std::string path; // relative to the home folder
             uint64 size{ 0 };
             int64 storedAtMs{ 0 };
             bool materialized{ false }; // also in the in-memory file system
         };
+        // BrowserLaunch.cpp: one-click launch of Learning and Evaluation Mode (<page>#launch=<code>&server=<url>), as
+        // redeemed by the page (GView/web/gview-page.js). Polled from OnFrame; handled once, when the desktop has focus.
+        struct LearningLaunch {
+            std::string serverOrigin;     // the server the code was redeemed at (URL.origin)
+            std::string connectionString; // empty on error (wiped after use)
+            std::string error;            // human readable, for the student
+        };
+        bool LaunchOnFrame(bool desktopHasFocus);
         bool StorageAvailable();
         std::vector<StoredFile> StoredFiles();
         bool IsStoredPath(const std::string& relativePath); // in the store, even if not loaded into memory
@@ -650,6 +803,8 @@ namespace App
         {
             // Learning and Evaluation Mode keeps its connection string (it contains the access token) under this name
             constexpr std::string_view LEARNING_CONNECTION = "learning.connectionString";
+            // the SHA-256 of every delivered Learning item: never downloaded by the browser (BrowserDownloadGate.cpp)
+            constexpr std::string_view LEARNING_TASK_HASHES = "learning.taskHashes";
             std::optional<std::string> Get(std::string_view name);
             void Set(std::string_view name, std::string_view value);
             void Remove(std::string_view name);
@@ -745,6 +900,8 @@ namespace App
               string_view typeName,
               Reference<Window> parent           = nullptr,
               const ConstString& creationProcess = "");
+        // GView analyze: the analysis of the disassembly of a file as JSON, without a window (HeadlessAnalysis.cpp)
+        bool AnalyzeFile(const std::filesystem::path& path, const AnalyzeOptions& options, std::string& json, std::string& error);
         bool AddBufferWindow(
               BufferView buf,
               const ConstString& name,
@@ -967,9 +1124,18 @@ namespace App
         void Paint(AppCUI::Graphics::Renderer& renderer) override;
         ~FileWindow() override;
 
-        // title = object name [+ " - " + course watermark]
+        // title = object name [+ " - Teacher solution[ (replay)]"] [+ " - " + course watermark]
         void RefreshTitle();
         std::string_view GetCurrentViewerKind();
+        // the disassembly view of the window (any tab), nullptr when it has none
+        View::DissasmViewer::Instance* FindDissasmView();
+        // makes the disassembly view the shown one; false when the window has none
+        bool ShowDissasmView();
+        // the object of the window (never null while the window exists)
+        GView::Object* GetObjectPtr() const
+        {
+            return obj.get();
+        }
 
         // key bindings
         inline Reference<Type::Plugin> GetTypePlugin() const
@@ -983,8 +1149,31 @@ namespace App
     };
 
     // Learning and Evaluation Mode UI (LearningModeWindow.cpp / LearningSubmitDialog.cpp)
-    void ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect);
+    // Course -> Course commands / Submit flag with no task window of the course focused: says how to open one
+    void ShowNoCourseTaskWindowNotice();
+    // selectItem: the catalogue item to select once the catalogue is shown (the task window it was opened from); resetItem: then
+    // reset its task file to the original (asks, closes its windows, downloads it again, replaces the local copy, reopens it)
+    void ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect, std::string_view selectItem = {}, bool resetItem = false);
+#ifdef BUILD_FOR_WASM
+    // launch link of the web build: validates the connection string, asks once per server origin, ends the current
+    // connection if it is another one, then connects as if the string had been pasted (stored after a verified connect)
+    void RunLearningLaunch(const Browser::LearningLaunch& launch);
+#endif
     void ShowLearningSubmitDialog(std::string_view problemName);
+    // Course work and teacher solutions of a task window (LearningCourseDialogs.cpp, spec §10.12)
+    // the "Course" menu (F12) of a window bound to a problem of the course
+    void ShowLearningCourseMenu(FileWindow* window);
+    // the close prompt of a student's task window with unsaved course changes: true when the window may close (saved, or the
+    // user chose to close without saving), false to keep it open
+    bool ConfirmCloseCourseWorkWindow(FileWindow* window);
+    // the teacher's solution of the problem of the student's window in a window of its own (role Solution, or Replay: a window
+    // without the annotations that plays back the journal of the solution), tiled side by side with it (student left), the
+    // focus back on the student's window. The standalone variant (Learning window): App/LearningCourse.hpp
+    bool OpenSolutionCompare(FileWindow* studentWindow, std::string_view problem, bool replay);
+    // Course notes (LearningNotesWindow.cpp). focusItem: the open catalogue item (its notes first, preselected scope),
+    // "" for none; taskObject: the task window it was opened from (note_add telemetry) or nullptr; openNoteForItem:
+    // open the newest note of focusItem, or start a new one.
+    void ShowLearningNotesWindow(std::string_view focusItem, bool focusIsProblem, const void* taskObject, bool openNoteForItem);
     void RefreshAllFileWindowTitles();
     bool TakeStartupLearningConnection(std::string& out);
     // Next Init uses this frontend instead of a terminal (remote server); the desktop stays open without windows.
@@ -1071,6 +1260,14 @@ namespace Security
         bool ParseFeature(std::string_view name, RestrictedMode::Feature& out) noexcept;
     } // namespace RestrictedMode::Internal
 
+    namespace Learning
+    {
+        // What a window shows in a course: Normal (not a window of the course), Student (the task of the student: its work is saved to the
+        // course server), Solution (a solution of the teacher, read only, never written to a cache), Replay (the replay journal of a solution
+        // played back in a window of its own, read only)
+        enum class WorkspaceRole : uint8 { Normal, Student, Solution, Replay };
+    } // namespace Learning
+
     namespace Learning::Hooks
     {
         // Thin, UI-thread facade used by viewers/windows to report learning-relevant actions.
@@ -1099,6 +1296,24 @@ namespace Security
         bool IsLearningProblem(const GView::Object* obj) noexcept;
         void ReportClientError(std::string_view constantMessage, bool fatal) noexcept;
         void ShowSubmitDialogForObject(const GView::Object* obj);
+        // every frame of the desktop (GViewDesktop::OnFrameUpdate, called before AppCUI walks the windows): runs the
+        // session's completions and timers; returns true when something was applied (repaint)
+        bool OnDesktopFrame() noexcept;
+        // AddNote (Ctrl+F11) in a window opened from the course catalogue: opens the server-backed course note of that
+        // item and returns true; false when the window is not a course window (or the server has no notes): the caller
+        // then shows the local note as outside Learning mode
+        bool OpenNoteForObject(const GView::Object* obj);
+        // the role of the window of the object (its binding); Normal when it is not a window of the course
+        WorkspaceRole GetWorkspaceRole(const GView::Object* obj) noexcept;
+        // the work document (JSON) handed to the window of the object when it was opened (LearningSession::SetPendingWorkDocument), taken
+        // once; `role` is the role of the window
+        std::optional<std::string> TakePendingWorkDocument(const GView::Object* obj, WorkspaceRole& role) noexcept;
+        // a teacher solution (or its replay) is shown: annotations are read only and never written to a cache
+        bool IsReadOnlyAnnotations(const GView::Object* obj) noexcept;
+        // the student's own task window of a problem: its work may be saved to / resumed from the course server
+        bool IsCourseWorkWindow(const GView::Object* obj) noexcept;
+        // the session's token is course staff (publishes solutions or edits teacher notes)
+        bool IsCourseStaff() noexcept;
         void Shutdown() noexcept;
 #ifdef BUILD_FOR_WASM
         // every frame of the desktop (BrowserHost.cpp); pageHidden: the page has just been hidden
@@ -1117,6 +1332,22 @@ namespace Security
         inline bool IsMemoryOnlyObject(Reference<GView::Object> obj) noexcept
         {
             return IsMemoryOnlyObject(static_cast<const GView::Object*>(obj.operator->()));
+        }
+        inline WorkspaceRole GetWorkspaceRole(Reference<GView::Object> obj) noexcept
+        {
+            return GetWorkspaceRole(static_cast<const GView::Object*>(obj.operator->()));
+        }
+        inline std::optional<std::string> TakePendingWorkDocument(Reference<GView::Object> obj, WorkspaceRole& role) noexcept
+        {
+            return TakePendingWorkDocument(static_cast<const GView::Object*>(obj.operator->()), role);
+        }
+        inline bool IsReadOnlyAnnotations(Reference<GView::Object> obj) noexcept
+        {
+            return IsReadOnlyAnnotations(static_cast<const GView::Object*>(obj.operator->()));
+        }
+        inline bool IsCourseWorkWindow(Reference<GView::Object> obj) noexcept
+        {
+            return IsCourseWorkWindow(static_cast<const GView::Object*>(obj.operator->()));
         }
     } // namespace Learning::Hooks
 

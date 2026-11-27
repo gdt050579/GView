@@ -81,6 +81,9 @@ FileWindow::FileWindow(std::unique_ptr<GView::Object> _obj, Reference<GView::App
         ApplyKeyBindings(this->gviewApp->GetKeyBindings());
     // binds the window to the learning item being opened (if any)
     GView::Security::Learning::Hooks::OnFileWindowCreated(this->obj.get());
+    // the binding gives the window its role (a teacher's solution): the title says so
+    if (GView::Security::Learning::Hooks::GetWorkspaceRole(this->obj.get()) != GView::Security::Learning::WorkspaceRole::Normal)
+        RefreshTitle();
 }
 std::string FileWindow::GetTypePluginKeysSection() const
 {
@@ -106,10 +109,31 @@ FileWindow::~FileWindow()
 }
 void FileWindow::RefreshTitle()
 {
+    // the windows of a teacher's solution say so (ASCII: appended to the UTF-16 name as it is)
+    std::u16string_view roleSuffix;
+    switch (GView::Security::Learning::Hooks::GetWorkspaceRole(this->obj.get()))
+    {
+    case GView::Security::Learning::WorkspaceRole::Solution:
+        roleSuffix = u" - Teacher solution";
+        break;
+    case GView::Security::Learning::WorkspaceRole::Replay:
+        roleSuffix = u" - Teacher solution (replay)";
+        break;
+    default:
+        break;
+    }
     const auto watermark = GView::Security::RestrictedMode::Internal::GetWatermark();
     if (watermark.empty())
     {
-        this->SetText(obj->GetName());
+        if (roleSuffix.empty())
+        {
+            this->SetText(obj->GetName());
+            return;
+        }
+        LocalUnicodeStringBuilder<512> title;
+        title.Set(obj->GetName());
+        title.Add(roleSuffix);
+        this->SetText(title);
         return;
     }
     // The watermark (UTF-8) is converted on its own: AppCUI's UnicodeStringBuilder::Add miscounts the length when it
@@ -118,6 +142,7 @@ void FileWindow::RefreshTitle()
     mark.Set(std::u8string_view(reinterpret_cast<const char8_t*>(watermark.data()), watermark.size()));
     LocalUnicodeStringBuilder<512> title;
     title.Set(obj->GetName());
+    title.Add(roleSuffix);
     title.Add(u" - ");
     title.Add(mark.ToStringView());
     this->SetText(title);
@@ -145,6 +170,28 @@ std::string_view FileWindow::GetCurrentViewerKind()
         return "Container";
     return "Other";
 }
+GView::View::DissasmViewer::Instance* FileWindow::FindDissasmView()
+{
+    for (uint32 index = 0; index < view->GetChildrenCount(); index++)
+    {
+        auto v = GetViewByIndex(index);
+        if (!v.IsValid())
+            continue;
+        if (auto* dissasm = dynamic_cast<GView::View::DissasmViewer::Instance*>(v.operator->()); dissasm != nullptr)
+            return dissasm;
+    }
+    return nullptr;
+}
+bool FileWindow::ShowDissasmView()
+{
+    for (uint32 index = 0; index < view->GetChildrenCount(); index++)
+    {
+        auto v = GetViewByIndex(index);
+        if (v.IsValid() && dynamic_cast<GView::View::DissasmViewer::Instance*>(v.operator->()) != nullptr)
+            return view->SetCurrentTabPageByIndex(index, true);
+    }
+    return false;
+}
 bool FileWindow::OnFrameUpdate()
 {
     GView::Security::Learning::Hooks::OnFileWindowFrame(this->obj.get(), GetCurrentViewerKind(), this->HasFocus());
@@ -164,14 +211,16 @@ Reference<GView::Object> FileWindow::GetObject()
 void FileWindow::ShowGoToDialog()
 {
     GView::Security::Learning::Hooks::OnSimpleEvent(this->obj.get(), GView::Security::Learning::Hooks::SimpleEvent::GotoDialog);
-    if (this->view->GetCurrentTab().ToObjectRef<ViewControl>()->ShowGoToDialog() == false)
+    auto v = GetCurrentView(); // no current view while the window has none
+    if (!v.IsValid() || v->ShowGoToDialog() == false)
     {
         AppCUI::Dialogs::MessageBox::ShowError("Error", "This view has no implementation for GoTo command !");
     }
 }
 void FileWindow::ShowFindDialog()
 {
-    if (this->view->GetCurrentTab().ToObjectRef<ViewControl>()->ShowFindDialog() == false)
+    auto v = GetCurrentView();
+    if (!v.IsValid() || v->ShowFindDialog() == false)
     {
         AppCUI::Dialogs::MessageBox::ShowError("Error", "This view has no implementation for Find command !");
     }
@@ -180,7 +229,8 @@ void FileWindow::ShowCopyDialog()
 {
     if (GView::App::IsBlockedByPolicy(GView::Security::RestrictedMode::Feature::Copy, "copying from the viewer"))
         return;
-    if (this->view->GetCurrentTab().ToObjectRef<ViewControl>()->ShowCopyDialog() == false)
+    auto v = GetCurrentView();
+    if (!v.IsValid() || v->ShowCopyDialog() == false)
     {
         AppCUI::Dialogs::MessageBox::ShowError("Error", "This view has no implementation for Copy command !");
     }
@@ -298,14 +348,22 @@ bool FileWindow::OnKeyEvent(AppCUI::Input::Key keyCode, char16_t unicode)
         ShowCopyDialog();
         return true;
     }
-    if (INSTANCE_LEARNING_SUBMIT_FLAG.Matches(keyCode) && GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) {
+    if (INSTANCE_LEARNING_SUBMIT_FLAG.Matches(keyCode) && GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get())) {
         GView::Security::Learning::Hooks::ShowSubmitDialogForObject(this->obj.get());
+        return true;
+    }
+    if (INSTANCE_LEARNING_COURSE.Matches(keyCode) && GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) {
+        GView::App::ShowLearningCourseMenu(this);
         return true;
     }
     return false;
 }
 bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
 {
+    // a student's task window with course work that is not on the course server: asked before Window::OnEvent closes it
+    if (eventType == Event::WindowClose && GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get()) &&
+        !GView::App::ConfirmCloseCourseWorkWindow(this))
+        return true;
     if (Window::OnEvent(ctrl, eventType, ID))
         return true;
     switch (eventType) {
@@ -334,14 +392,29 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
             ShowKeyboardShortcutsWindow(this->gviewApp, this);
             return true;
         case CMD_OPEN_ADD_NOTE:
-            GView::App::ShowAddNoteDialog();
+            // Learning mode: the course note of this task (kept by the course server); otherwise the local note
+            if (!GView::Security::Learning::Hooks::OpenNoteForObject(this->obj.get()))
+                GView::App::ShowAddNoteDialog();
             return true;
         case CMD_HDF:
             if (gviewApp->GetHDF().IsValid())
                 gviewApp->GetHDF()->ShowWindow();
             return true;
+        // the keys reach these only in a window of the course (OnKeyEvent); the Course menu sends them to any window
         case CMD_LEARNING_SUBMIT_FLAG:
-            GView::Security::Learning::Hooks::ShowSubmitDialogForObject(this->obj.get());
+            if (GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get()))
+                GView::Security::Learning::Hooks::ShowSubmitDialogForObject(this->obj.get());
+            else if (GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) // a window of the teacher's solution
+                AppCUI::Dialogs::MessageBox::ShowNotification(
+                      "Course", "Submit the flag from your own window of the problem,\nnot from the teacher's solution.");
+            else
+                GView::App::ShowNoCourseTaskWindowNotice();
+            return true;
+        case CMD_LEARNING_COURSE_MENU:
+            if (GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get()))
+                GView::App::ShowLearningCourseMenu(this);
+            else
+                GView::App::ShowNoCourseTaskWindowNotice();
             return true;
         }
         if ((ID >= CMD_SHOW_HORIZONTAL_PANEL) && (ID <= CMD_SHOW_HORIZONTAL_PANEL + 100))
@@ -370,8 +443,8 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
 
 bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
 {
-    if (INSTANCE_CHANGE_VIEW.Key != Key::None)
-        commandBar.SetCommand(INSTANCE_CHANGE_VIEW.Key, this->view->GetCurrentTab().ToObjectRef<ViewControl>()->GetName(), CMD_NEXT_VIEW);
+    if (auto v = GetCurrentView(); INSTANCE_CHANGE_VIEW.Key != Key::None && v.IsValid())
+        commandBar.SetCommand(INSTANCE_CHANGE_VIEW.Key, v->GetName(), CMD_NEXT_VIEW);
     if (INSTANCE_COMMAND_GOTO.Key != Key::None)
         commandBar.SetCommand(INSTANCE_COMMAND_GOTO.Key, "GoTo", CMD_GOTO);
     if (INSTANCE_COMMAND_FIND.Key != Key::None)
@@ -381,8 +454,6 @@ bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
         commandBar.SetCommand(INSTANCE_KEY_CONFIGURATOR.Key, "Keys", CMD_SHOW_KEY_CONFIGURATOR);
     commandBar.SetCommand(INSTANCE_OPEN_ADD_NOTE, CMD_OPEN_ADD_NOTE);
     commandBar.SetCommand(INSTANCE_HDF, CMD_HDF);
-    if (GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get()) && INSTANCE_LEARNING_SUBMIT_FLAG.Key != Key::None)
-        commandBar.SetCommand(INSTANCE_LEARNING_SUBMIT_FLAG.Key, "SubmitFlag", CMD_LEARNING_SUBMIT_FLAG);
     // add commands from type plugin
     if (this->typePlugin.IsValid())
     {
@@ -396,6 +467,12 @@ bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
     }
     // add all generic plugins
     this->gviewApp->UpdateCommandBar(commandBar);
+    // the course keys last: they win over a type plugin command on the same key, as in OnKeyEvent
+    if (GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get()) && INSTANCE_LEARNING_SUBMIT_FLAG.Key != Key::None)
+        commandBar.SetCommand(INSTANCE_LEARNING_SUBMIT_FLAG.Key, "SubmitFlag", CMD_LEARNING_SUBMIT_FLAG);
+    // every window of a problem of the course (a solution window too: "Close solution window")
+    if (GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get()) && INSTANCE_LEARNING_COURSE.Key != Key::None)
+        commandBar.SetCommand(INSTANCE_LEARNING_COURSE.Key, "Course", CMD_LEARNING_COURSE_MENU);
     return true;
 }
 

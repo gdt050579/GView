@@ -112,6 +112,18 @@ namespace
         bool running{ false };
 
       public:
+        // g_keyboardHook is a global: if the process exits without Deactivate()/Stop(), a joinable std::thread member
+        // would call std::terminate from its destructor. Joining is not an option here either (this may run under the
+        // loader lock), so ask the hook thread to quit and let it go.
+        ~KeyboardHookThread()
+        {
+            if (worker.joinable())
+            {
+                PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+                worker.detach();
+            }
+        }
+
         bool Start() noexcept
         {
             if (running)
@@ -133,12 +145,14 @@ namespace
                           &self);
                     HHOOK hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, self, 0);
                     {
+                        // notify while holding the lock: m and cv live on Start()'s stack, and Start() can only return
+                        // (destroying them) after this thread released m, so cv is never touched after it is gone
                         std::lock_guard<std::mutex> lk(m);
                         threadId  = GetCurrentThreadId();
                         installed = hook != nullptr;
                         ready     = true;
+                        cv.notify_one();
                     }
-                    cv.notify_one();
                     if (hook == nullptr)
                         return;
                     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
@@ -508,7 +522,10 @@ namespace
             }
         }
 
-        std::string storageMode = "file";
+        // absent (or null) storageMode: "file", except for a schema 2 policy that declares contentEncryption (see below)
+        const auto storageModeIt      = j.find("storageMode");
+        const bool storageModePresent = storageModeIt != j.end() && !storageModeIt->is_null();
+        std::string storageMode       = "file";
         POLICY_TRY(ReadString(j, "storageMode", storageMode, false, 16));
         if (storageMode == "file")
             p.storageMode = StorageMode::File;
@@ -550,6 +567,32 @@ namespace
             p.submission.explanationMaxChars = ClampToRange(v, 0, 100000);
         }
 
+        // course notes (optional object; absent = server without notes => no Notes UI)
+        p.notes = NotesSettings{};
+        if (auto it = j.find("notes"); it != j.end() && !it->is_null())
+        {
+            if (!it->is_object())
+                return Fail("POLICY_MALFORMED", "notes must be an object");
+            p.notes.present = true;
+            POLICY_TRY(ReadBool(*it, "enabled", p.notes.enabled));
+            uint64_t v = p.notes.maxChars;
+            POLICY_TRY(ReadUInt(*it, "maxChars", v, false));
+            p.notes.maxChars = ClampToRange(v, 100, 100000);
+        }
+
+        // course work documents and solutions (optional object; absent = server without them => no Save/Resume UI)
+        p.work = WorkSettings{};
+        if (auto it = j.find("work"); it != j.end() && !it->is_null())
+        {
+            if (!it->is_object())
+                return Fail("POLICY_MALFORMED", "work must be an object");
+            p.work.present = true;
+            POLICY_TRY(ReadBool(*it, "enabled", p.work.enabled));
+            uint64_t v = p.work.maxBytes;
+            POLICY_TRY(ReadUInt(*it, "maxBytes", v, false));
+            p.work.maxBytes = ClampToRange(v, 64 * 1024, 16 * 1024 * 1024);
+        }
+
         std::string keyIdHex;
         POLICY_TRY(ReadString(j, "contentKeyId", keyIdHex, false, 16));
         POLICY_TRY(ReadString(j, "contentEncryption", p.contentEncryption, false, 32));
@@ -566,6 +609,10 @@ namespace
         }
         if (!p.contentEncryption.empty() && p.contentEncryption != CONTENT_ENCRYPTION_V1)
             return Fail("POLICY_MALFORMED", "unsupported contentEncryption");
+        // a current server always declares contentEncryption; when it leaves storageMode out, the safer mode applies
+        // (memory: task content is never written to disk). An explicit storageMode is always kept as sent.
+        if (v2 && !storageModePresent && !p.contentEncryption.empty())
+            p.storageMode = StorageMode::Memory;
         if (v2 && p.storageMode == StorageMode::Memory && (p.contentEncryption.empty() || p.contentKeyId.empty()))
             return Fail("POLICY_MALFORMED", "memory storage mode requires contentEncryption and contentKeyId");
         if (!p.contentEncryption.empty() && p.contentKeyId.empty())
@@ -958,6 +1005,13 @@ std::string GetWatermark()
     return g_policy.watermark;
 }
 
+#if !defined(BUILD_FOR_WINDOWS) && defined(BUILD_FOR_UNIX) && !defined(BUILD_FOR_WASM)
+// PR_GET_DUMPABLE value from before core dumps were disabled, -1 while they were not disabled by us (guarded by
+// g_policyMutex). Lifting the protection restores it instead of forcing dumps on: a process that was not dumpable to
+// begin with (setuid, fs.suid_dumpable, a launcher's choice) must stay that way.
+static int g_dumpableBeforeProtection = -1;
+#endif
+
 Utils::GStatus EnableWindowScreenProtection(void* nativeWindowHandle) noexcept
 {
 #ifdef BUILD_FOR_WINDOWS
@@ -984,8 +1038,11 @@ Utils::GStatus EnableWindowScreenProtection(void* nativeWindowHandle) noexcept
     // Prevent core dumps (reduces leakage in crash scenarios)
     (void) nativeWindowHandle;
 #    ifndef BUILD_FOR_WASM // a web page has no core dumps
+    const int previous = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
     if (prctl(PR_SET_DUMPABLE, 0) != 0)
         return Utils::GStatus::Error("ScreenProtect: prctl(PR_SET_DUMPABLE,0) failed");
+    if (g_dumpableBeforeProtection < 0)
+        g_dumpableBeforeProtection = previous; // keep the original state when protection is applied again
 #    endif
     return Utils::GStatus::Ok();
 #else
@@ -1003,7 +1060,10 @@ void DisableWindowScreenProtection(void* nativeWindowHandle) noexcept
 #elif defined(BUILD_FOR_UNIX)
     (void) nativeWindowHandle;
 #    ifndef BUILD_FOR_WASM
-    prctl(PR_SET_DUMPABLE, 1);
+    // only undo what EnableWindowScreenProtection did (PR_SET_DUMPABLE accepts 0 or 1 only)
+    if (g_dumpableBeforeProtection == 1)
+        prctl(PR_SET_DUMPABLE, 1);
+    g_dumpableBeforeProtection = -1;
 #    endif
 #else
     (void) nativeWindowHandle;
