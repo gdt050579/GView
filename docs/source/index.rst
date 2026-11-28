@@ -17,6 +17,7 @@ The files you open stay in your browser tab. See :doc:`wasm`.
    description
    usage
    keyboard_shortcuts
+   student_quickstart
    education
    learning_mode_protocol
    remote_protocol

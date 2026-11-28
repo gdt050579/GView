@@ -55,6 +55,8 @@ constexpr GViewMenuCommand menuCourseList[] = {
     { "", 0, Key::None },
     { "&Course commands of this task", InstanceCommands::CMD_LEARNING_COURSE_MENU, Key::None },
     { "&Submit flag", InstanceCommands::CMD_LEARNING_SUBMIT_FLAG, Key::None },
+    { "", 0, Key::None },
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
 };
 #endif
 
@@ -84,6 +86,11 @@ constexpr GViewMenuCommand menuHelpList[] = {
     { "Check for &updates", MenuCommands::CHECK_FOR_UPDATES, Key::None },
 #endif
     { "&Keyboard shortcuts", MenuCommands::AVAILABLE_KEYS, Key::None, &INSTANCE_KEY_CONFIGURATOR },
+    { "&Tutorial", MenuCommands::SHOW_TUTORIAL, Key::None },
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
+#endif
+    { "", 0, Key::None },
     { "&About", MenuCommands::ABOUT, Key::None },
 };
 
@@ -800,6 +807,14 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         case MenuCommands::AVAILABLE_KEYS:
             ShowKeyboardShortcuts();
             return true;
+        case MenuCommands::SHOW_TUTORIAL:
+            ShowTutorial(); // the same steps as on the first start
+            return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+        case MenuCommands::COURSE_GUIDE:
+            GView::App::ShowCourseQuickGuide();
+            return true;
+#endif
         case MenuCommands::CHANGE_THEME:
             ShowChangeThemeWindow();
             return true;

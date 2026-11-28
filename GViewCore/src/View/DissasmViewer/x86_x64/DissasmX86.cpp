@@ -1656,7 +1656,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
     if (arrowsColumn != UINT32_MAX) {
         const std::string token = GetCursorToken();
         if (!token.empty())
-            HighlightTokenOccurrences(chars, arrowsColumn + DissasmAsmPreCacheLine::ARROW_COLUMNS, token, ColorMan.Colors.Highlight);
+            HighlightTokenOccurrences(chars, arrowsColumn + DissasmAsmPreCacheLine::ARROW_COLUMNS, token, ColorMan.Colors.AsmTokenHighlight);
     }
 
     const auto bufferToDraw = CharacterView{ chars.GetBuffer(), chars.Len() };

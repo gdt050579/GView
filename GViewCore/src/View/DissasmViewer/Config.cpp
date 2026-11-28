@@ -46,6 +46,7 @@ void ColorManager::SetAllColorsInactive()
     this->Colors.AsmComment                    = this->Colors.Inactive;
     this->Colors.AsmLocalVariableColor         = this->Colors.Inactive;
     this->Colors.AsmDefaultColor               = this->Colors.Inactive;
+    this->Colors.AsmTokenHighlight             = this->Colors.Inactive;
     this->Colors.AsmTitleColumnColor           = this->Colors.Inactive;
 
     this->Colors.CursorNormal      = this->Colors.Inactive;
@@ -112,6 +113,8 @@ void Config::UpdateColors(const AppCUI::Application::Config& config)
     this->ConfigColors.AsmComment                    = ColorPair{ Color::Silver, Color::Transparent };
     this->ConfigColors.AsmLocalVariableColor         = ColorPair{ Color::Yellow, Color::Transparent };
     this->ConfigColors.AsmDefaultColor               = ColorPair{ Color::Green, Color::Transparent };
+    // a background, not only a text color: a yellow foreground is hard to tell from white text on many terminals
+    this->ConfigColors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Olive };
     this->ConfigColors.AsmTitleColor                 = config.Header.Text.Focused;
     this->ConfigColors.AsmTitleColumnColor           = config.Border.Focused;
 
@@ -135,6 +138,7 @@ void Config::UpdateColors(const AppCUI::Application::Config& config)
         LOAD_COLOR_IF_EXISTS(AsmLocalVariableColor);
         LOAD_COLOR_IF_EXISTS(AsmSystemInstructionColor);
         LOAD_COLOR_IF_EXISTS(AsmDefaultColor);
+        LOAD_COLOR_IF_EXISTS(AsmTokenHighlight);
     }
 }
 
@@ -176,6 +180,7 @@ void Config::Initialize(const AppCUI::Application::Config& config)
         { "AsmLocalVariableColor", CustomColor(ConfigColors.AsmLocalVariableColor) },
         { "AsmSystemInstructionColor", CustomColor(ConfigColors.AsmSystemInstructionColor) },
         { "AsmDefaultColor", CustomColor(ConfigColors.AsmDefaultColor) },
+        { "AsmTokenHighlight", CustomColor(ConfigColors.AsmTokenHighlight) },
     };
     if (!Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", dissamColors, this)) {
         Dialogs::MessageBox::ShowError("Error", "Failed to register dissasm colors");
@@ -274,6 +279,14 @@ void Config::OnPreviewWindowDraw(
     if (AsmSystemInstructionColorTheme) {
         r.WriteSingleLineText(startingX + 1, startingY, "cpuid", *AsmSystemInstructionColorTheme);
         r.WriteSingleLineText(startingX + 20, startingY, "; AsmSystemInstructionColor", *AsmCommentTheme);
+        ++startingY;
+    }
+    // find, not at: a theme saved before this color existed does not have it
+    const auto tokenHighlight         = colors.find("AsmTokenHighlight");
+    const auto AsmTokenHighlightTheme = tokenHighlight != colors.end() ? tokenHighlight->second.TryGetColorPair() : nullptr;
+    if (AsmTokenHighlightTheme) {
+        r.WriteSingleLineText(startingX + 1, startingY, "sub_401000", *AsmTokenHighlightTheme);
+        r.WriteSingleLineText(startingX + 20, startingY, "; AsmTokenHighlight (the name under the cursor)", *AsmCommentTheme);
     }
 
     // ret + call -> AsmFunctionColor
