@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "../Update/UpdateService.hpp"
 
 #undef MessageBox // Windows header conflict with AppCUI
@@ -18,6 +19,10 @@ namespace
             bool repaint = GView::Update::Service::OnFrame(HasFocus());
             // the learning session's timers and completions (note autosave, retries) also while no learning window is open
             repaint |= GView::Security::Learning::Hooks::OnDesktopFrame();
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+            // resume where the student left off: the checkpoint / the draft of the task window in use
+            repaint |= GView::App::Resume::OnFrame();
+#endif
 #ifdef BUILD_FOR_WASM
             repaint |= GView::App::Browser::OnFrame(HasFocus());
 #endif
@@ -74,8 +79,12 @@ namespace
                             question += "use Course -> Problem list.";
                     } else
                         question = "Close GView? In the browser, it starts again only when the page is reloaded.";
-                    if (AppCUI::Dialogs::MessageBox::ShowOkCancel("Close GView", question) == AppCUI::Dialogs::Result::Ok)
+                    if (AppCUI::Dialogs::MessageBox::ShowOkCancel("Close GView", question) == AppCUI::Dialogs::Result::Ok) {
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+                        GView::App::Resume::OnLeftOnPurpose(); // closed on purpose: nothing to resume
+#endif
                         AppCUI::Application::Close();
+                    }
                     return true;
                 }
             }

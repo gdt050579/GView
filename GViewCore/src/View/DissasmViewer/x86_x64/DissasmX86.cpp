@@ -1982,6 +1982,8 @@ bool Instance::OnFrameUpdate()
     replay->Poll(); // a keyboard move that rested: a visit of the replay journal
     if (ApplyPendingWorkDocument()) // the work document the window was opened with, once its zones are analysed
         repaintAsked = true;
+    if (ApplyPendingResumePlace()) // resume where the student left off: after the work document
+        repaintAsked = true;
     if (aiNaming.zone && !HasPendingDeepScans()) { // the requests of the assistant (the labels must be known)
         const uint32 answered = aiNaming.answered;
         if (!RunAINamingStep(false) || aiNaming.answered != answered) {
@@ -2329,8 +2331,57 @@ bool Instance::HasAnalysedCodeZones() const
 
 void Instance::QueueWorkDocument(std::string json)
 {
-    pendingWorkDocument = std::move(json);
+    pendingWorkDocument        = std::move(json);
+    pendingWorkDocumentIsDraft = false;
     workDocumentError.clear();
+}
+
+void Instance::QueueLocalDraft(std::string json)
+{
+    pendingWorkDocument        = std::move(json);
+    pendingWorkDocumentIsDraft = true;
+    workDocumentError.clear();
+}
+
+Instance::ResumePlace Instance::GetResumePlace() const
+{
+    // a place still waiting for the analysis is where the student is (the checkpoint must not take the start of the zone)
+    const auto state = pendingResumePlace.has_value() ? *pendingResumePlace : SaveCursorState();
+    return ResumePlace{ state.zoneIndex, state.lineInZone, state.lineInView };
+}
+
+void Instance::QueueResumePlace(const ResumePlace& place)
+{
+    CursorState state;
+    state.zoneIndex       = place.zone;
+    state.lineInZone      = place.lineInZone;
+    state.lineInView      = place.rowInView;
+    pendingResumePlace    = state;
+    resumePlaceZoneFrames = 0;
+}
+
+bool Instance::ApplyPendingResumePlace()
+{
+    if (!pendingResumePlace.has_value() || resumePlaceHeld || pendingWorkDocument.has_value())
+        return false;
+    // the zones are analysed when they are drawn: the place waits for the first paint (as the work document)
+    if (GetAnalysedCodeZones(settings.get()).empty())
+        return false;
+    const CursorState state = *pendingResumePlace;
+    // a code zone not analysed yet has only its first lines: the cursor goes to it (drawing it analyses it), then to the line
+    constexpr uint32 MAX_ZONE_WAIT_FRAMES = 100;
+    if (state.zoneIndex != CursorState::NO_ZONE && state.zoneIndex < settings->parseZones.size()) {
+        const auto& parseZone = settings->parseZones[state.zoneIndex];
+        if (parseZone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && !parseZone->isCollapsed &&
+            !static_cast<DissasmCodeZone*>(parseZone.get())->CanReachAsmLines() && resumePlaceZoneFrames < MAX_ZONE_WAIT_FRAMES) {
+            if (resumePlaceZoneFrames++ == 0)
+                RestoreCursorState(state); // its start: the zone is drawn
+            return resumePlaceZoneFrames == 1;
+        }
+    }
+    pendingResumePlace.reset();
+    RestoreCursorState(state); // clamped to the zone and the lines there are now
+    return true;
 }
 
 bool Instance::ApplyPendingWorkDocument()
@@ -2344,10 +2395,15 @@ bool Instance::ApplyPendingWorkDocument()
     pendingWorkDocument.reset();
     const bool solution = role == GView::Security::Learning::WorkspaceRole::Solution || role == GView::Security::Learning::WorkspaceRole::Replay;
     workDocumentError.clear();
+    const bool draft           = pendingWorkDocumentIsDraft;
+    pendingWorkDocumentIsDraft = false;
     if (!ApplyWorkDocument(text, solution ? DissasmReplayImportSource::ServerSolution : DissasmReplayImportSource::ServerWork, &workDocumentError))
         return false;
     workDocumentError.clear();
-    replay->ClearDirty(); // the window shows what the server has: nothing to save yet
+    if (draft)
+        replay->MarkDirty(); // a local draft is not on the course server: still to be saved
+    else
+        replay->ClearDirty(); // the window shows what the server has: nothing to save yet
     return true;
 }
 

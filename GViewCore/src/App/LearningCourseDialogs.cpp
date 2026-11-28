@@ -8,6 +8,7 @@
 
 #include "Internal.hpp"
 #include "LearningCourse.hpp"
+#include "LearningResume.hpp"
 #include "Learning/LearningSession.hpp"
 #include "Learning/LearningFormat.hpp"
 #include "DissasmViewer.hpp"
@@ -516,6 +517,7 @@ SaveResult SaveDocument(const TaskWindow& task, const std::string& document, boo
         if (o.status.ok)
         {
             task.view->MarkCourseWorkSaved(static_cast<uint64>(o.result.revision));
+            GView::App::Resume::OnWorkSaved(task.item); // the course server has it now: the local draft goes
             savedText = "Saved: revision " + std::to_string(o.result.revision) + " (" + Learning::FormatSize(document.size()) + ") at " +
                         Learning::FormatLocalTime(o.result.updatedAt != 0 ? o.result.updatedAt : Learning::NowUnix());
             return SaveResult::Saved;
@@ -1097,6 +1099,14 @@ void GView::App::Course::SaveTaskWindowCache(FileWindow* window)
     TaskWindow task;
     if (GetTaskWindow(window, task) && task.role == WorkspaceRole::Student && task.view != nullptr)
         task.view->SaveCacheNow(); // Solution / Replay windows never write the cache; nor a policy that blocks Export
+}
+
+std::string GView::App::Course::BuildDraftDocument(FileWindow* window, bool includeReplay)
+{
+    TaskWindow task;
+    if (!GetTaskWindow(window, task) || task.role != WorkspaceRole::Student || task.view == nullptr || !task.view->HasAnalysedCodeZones())
+        return {};
+    return BuildDocument(task, "work", includeReplay); // the same document as Save work to course
 }
 
 void GView::App::Course::OfferResumeCourseWork(std::string_view itemName, bool ask)

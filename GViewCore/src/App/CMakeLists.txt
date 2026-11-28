@@ -16,6 +16,7 @@ target_sources(GViewCore PRIVATE
     LearningSubmitDialog.cpp
     LearningNotesWindow.cpp
     LearningCourseDialogs.cpp
+    LearningResume.cpp
     UpdateDialog.cpp
     GViewDesktop.cpp
     TemporaryFolder.cpp

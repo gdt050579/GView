@@ -52,7 +52,11 @@ What is different from the native GView
   change, so settings, key bindings and the theme survive a reload. Clearing the site data of the page resets them,
   and the first-run tutorial is shown again. When the browser blocks ``localStorage`` (some private modes, blocked
   site data), the settings last only as long as the tab. With several tabs open, the last change wins. Secrets are
-  never written to it: the Learning connection string is kept encrypted by the persistent storage instead.
+  never written to it: the Learning connection string is kept encrypted by the persistent storage instead. So are the
+  records of *resume where I left off* (the task in use and the place in it, and for task files on disk the draft of the
+  annotations; see :doc:`learning_mode_protocol`): after a reload, reconnecting offers to reopen the task. A draft larger
+  than about 60 KiB is kept without its replay journal, or not at all when even that is too large (the task still
+  reopens at its place).
 * **Plugins** are linked into the executable (``GVIEW_STATIC_PLUGINS``) instead of being loaded from ``Types/`` and
   ``GenericPlugins/``. Not available in the browser build:
 
