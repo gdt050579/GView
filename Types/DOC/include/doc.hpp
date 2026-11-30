@@ -201,6 +201,8 @@ class DOCFile : public TypeInterface, public View::ContainerViewer::EnumerateInt
 
   public:
     bool ProcessData();
+    // the root storage of the compound file has a stream or storage with this name (e.g. WordDocument)
+    bool HasRootEntry(std::u16string_view name) const;
     Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
 
     uint32 GetSelectionZonesCount() override

@@ -15,7 +15,8 @@ inline KeyboardControl PANEL_OPEN_PACKET = {
 // HDF vocabulary of the PCAP plugin (declared in RegisterPlugin, PCAP.cpp)
 struct PCAPPredicates {
     GView::HDF::PredicateId IsPCAP{ GView::HDF::INVALID_PREDICATE_ID }, HasNetworkConnections{ GView::HDF::INVALID_PREDICATE_ID },
-          HasConnectionWithExecutable{ GView::HDF::INVALID_PREDICATE_ID }, HasConnectionWithScript{ GView::HDF::INVALID_PREDICATE_ID };
+          HasConnectionWithExecutable{ GView::HDF::INVALID_PREDICATE_ID }, HasConnectionWithScript{ GView::HDF::INVALID_PREDICATE_ID },
+          IsConnection{ GView::HDF::INVALID_PREDICATE_ID };
 };
 
 struct PCAPActions {
@@ -102,6 +103,8 @@ class PCAPFile : public TypeInterface,
           const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput* input, GView::HDF::DisclosureSink& out) override;
     // opens the payload of layer `layer` of stream `stream` (the new window becomes a child subject); false when there is none
     bool OpenStreamPayload(uint32 stream, uint32 layer);
+    // the first application layer of the stream that carries a payload (the data <ExtractConnectionData>(c) extracts)
+    std::optional<uint32> FirstPayloadLayer(uint32 stream) const;
 };
 
 namespace Panels

@@ -1116,6 +1116,55 @@ TEST_CASE("hdf: an action that re-reports its enabling assertion more certainly 
     REQUIRE(table.find("HasImport(x, CreateFileW) (certainty") == std::string::npos);
 }
 
+TEST_CASE("hdf: DiscloseUnary discloses p(s) for every declared unary predicate and skips the undeclared names", "[hdf]")
+{
+    // the type observations of an initial extraction (BMP: IsPicture, IsBMP); a name HDF.json does not declare is skipped
+    struct RecordingEngine : EngineInterface {
+        std::vector<std::pair<PredicateId, SubjectId>> disclosed;
+        std::string explanation;
+        PredicateId Predicate(std::string_view name) const override
+        {
+            return name == "IsPicture" ? 3 : name == "IsBMP" ? 4 : INVALID_PREDICATE_ID;
+        }
+        ActionId Action(std::string_view) const override
+        {
+            return INVALID_ACTION_ID;
+        }
+        bool RegisterActionExecutor(ActionId, Subject, Reference<ActionExecutorInterface>) override
+        {
+            return false;
+        }
+        void UnregisterActionExecutor(Reference<ActionExecutorInterface>) override
+        {
+        }
+        bool Disclose(Subject s, PredicateId p, std::initializer_list<ArgValue> args, std::string_view why) override
+        {
+            REQUIRE(args.size() == 1);
+            REQUIRE(args.begin()->kind == ArgValue::Kind::Subject);
+            REQUIRE(args.begin()->subject == s.id);
+            disclosed.emplace_back(p, s.id);
+            explanation = std::string(why);
+            return true;
+        }
+        bool Disclose(Subject, PredicateId, std::initializer_list<ArgValue>, double, std::string_view) override
+        {
+            FAIL("DiscloseUnary discloses at certainty 1");
+            return false;
+        }
+        ObservationScope BeginObservation(Subject, std::string_view) override
+        {
+            return {};
+        }
+        void ShowWindow() override
+        {
+        }
+    } engine;
+    const std::string_view names[] = { "IsPicture", "IsJPEG", "IsBMP" };
+    REQUIRE(engine.DiscloseUnary(Subject{ 7 }, names, "parsed the bitmap header") == 2);
+    REQUIRE(engine.disclosed == std::vector<std::pair<PredicateId, SubjectId>>{ { 3, 7 }, { 4, 7 } });
+    REQUIRE(engine.explanation == "parsed the bitmap header");
+}
+
 TEST_CASE("hdf: nested scopes join the open transition", "[hdf]")
 {
     Fixture f;

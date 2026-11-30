@@ -38,11 +38,18 @@ GVIEW_PLUGIN_ENTRY_POINTS
         // add panels
         //win->AddPanel(Pointer<TabPage>(new CPP::Panels::Information(cpp)), true);
 
+        // HDF: the type observation of Init_T(x) (the chapter's implicit CheckType)
+        if (auto hdf = win->GetHDF(); hdf.IsValid()) {
+            const std::string_view types[] = { "IsXML" };
+            hdf->DiscloseUnary(win->GetSubject(), types, "opened as an XML document");
+        }
+
         return true;
     }
-    PLUGIN_EXPORT void RegisterPlugin([[maybe_unused]] Reference<GView::PluginRegistry> registry)
+    // static metadata: the HDF vocabulary the XML plugin discloses (checked against HDF.json by "GView hdf validate")
+    PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
     {
-        // static metadata of the plugin: no HDF vocabulary yet (see docs/source/hdf.rst)
+        registry->HDFVocabulary().Predicate("IsXML", { { "x", "Subject" } }, "{x} is an XML document");
     }
 
     PLUGIN_EXPORT void UpdateSettings(IniSection sect)

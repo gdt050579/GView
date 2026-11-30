@@ -91,6 +91,21 @@ bool EngineInterface::LookupActions(std::span<const std::string_view> names, std
     return ok;
 }
 
+uint32 EngineInterface::DiscloseUnary(Subject s, std::span<const std::string_view> names, std::string_view explanation)
+{
+    uint32 count = 0;
+    for (const auto name : names) {
+        const auto p = Predicate(name);
+        if (p == INVALID_PREDICATE_ID) {
+            LOG_ERROR("HDF: the predicate %.*s is not declared in HDF.json", static_cast<int>(name.size()), name.data());
+            continue;
+        }
+        if (Disclose(s, p, { s }, explanation))
+            count++;
+    }
+    return count;
+}
+
 // ---- Engine -----------------------------------------------------------------------------------------------------------
 
 Engine::Engine() : spec(MakeBuiltinSpecification())

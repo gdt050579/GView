@@ -627,6 +627,17 @@ bool DOCFile::ParseVBAProject()
     return true;
 }
 
+bool DOCFile::HasRootEntry(std::u16string_view name) const
+{
+    for (const auto& child : root.children) {
+        const size_t length = child.data.nameLength / 2; // bytes, including the terminating 0
+        if (length > 1 && length <= sizeof(child.data.nameUnicode) / 2 &&
+            std::u16string_view(reinterpret_cast<const char16_t*>(child.data.nameUnicode), length - 1) == name)
+            return true;
+    }
+    return false;
+}
+
 bool DOCFile::ProcessData()
 {
     vbaProjectBuffer = obj->GetData().GetEntireFile();

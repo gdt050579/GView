@@ -1411,6 +1411,10 @@ namespace HDF
         };
         bool LookupPredicates(std::span<const std::string_view> names, std::span<PredicateId> out, Lookup* report = nullptr) const;
         bool LookupActions(std::span<const std::string_view> names, std::span<ActionId> out, Lookup* report = nullptr) const;
+        // convenience for the type observations of an initial extraction: discloses p(s) for every unary predicate p
+        // named in `names` (e.g. IsPicture, IsBMP); a name HDF.json does not declare is logged and skipped. Returns the
+        // number of assertions disclosed.
+        uint32 DiscloseUnary(Subject s, std::span<const std::string_view> names, std::string_view explanation = {});
     };
 
     // static vocabulary declared by a module (see RegisterPlugin); checked against HDF.json by "GView hdf validate"

@@ -102,12 +102,27 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<GView::View::WindowInterface> win)
     win->AddPanel(Pointer<TabPage>(new GView::Type::ZIP::Panels::Information(win->GetObject(), zip)), true);
     win->AddPanel(Pointer<TabPage>(new GView::Type::ZIP::Panels::Objects(zip, win)), false);
 
+    // HDF: the type observations of Init_T(x) (the chapter's implicit CheckType); an Office Open XML word processing
+    // document (.docx, .docm) is a ZIP archive with a word/document.xml part, so it is both an archive and a Word document
+    if (auto hdf = win->GetHDF(); hdf.IsValid()) {
+        const auto subject               = win->GetSubject();
+        const std::string_view archive[] = { "IsArchive" };
+        hdf->DiscloseUnary(subject, archive, "parsed the ZIP central directory");
+        if (zip->HasEntry(u8"word/document.xml")) {
+            const std::string_view word[] = { "IsWord" };
+            hdf->DiscloseUnary(subject, word, "the archive has the main part of a Word document (word/document.xml)");
+        }
+    }
+
     return true;
 }
 
-PLUGIN_EXPORT void RegisterPlugin([[maybe_unused]] Reference<GView::PluginRegistry> registry)
+// static metadata: the HDF vocabulary the ZIP plugin discloses (checked against HDF.json by "GView hdf validate")
+PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
 {
-    // static metadata of the plugin: no HDF vocabulary yet (see docs/source/hdf.rst)
+    auto& v = registry->HDFVocabulary();
+    v.Predicate("IsArchive", { { "x", "Subject" } }, "{x} is an archive");
+    v.Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
 }
 
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)

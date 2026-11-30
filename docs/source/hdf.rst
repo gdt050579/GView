@@ -122,8 +122,7 @@ JSON does not allow comments; use ``"description"`` keys (they are ignored).
                             "head": "IndicatesInjection(x)", "explanation": "..." },
                           { "name": "SuspiciousInjection", "body": [ "IndicatesInjection(x)" ],
                             "head": "HasMaliciousness(x)", "strength": 0.60 } ],
-     "action_rules":    [ { "name": "ConnectionsOfCapture", "body": [ "IsPCAP(x)", "HasNetworkConnections(x, count)" ],
-                            "head": "CheckConnections(x)" } ],
+     "action_rules":    [ { "name": "ConnectionsOfCapture", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" } ],
      "interpretation": {
        "outcomes": [ "Malicious", "Benign" ],
        "inconclusive_alias": "Unknown",
@@ -276,6 +275,16 @@ the actions it owns through ``GView::HDF::ActionExecutorInterface``. A PCAP-size
 * ``Disclose`` / ``Assert`` return ``false`` (and log) on an unknown predicate, a wrong arity, a value that is not
   representable in the declared sort, a subject of another session, or a certainty outside ``[0, 1]``. They never throw.
   An assertion disclosed again keeps the largest certainty reported for it.
+* The type of a subject is observed in ``Init_T(x)``: ``hdf->DiscloseUnary(subject, names, explanation)`` discloses
+  ``p(subject)`` for every unary predicate named (a name ``HDF.json`` does not declare is logged and skipped). The shipped
+  plugins disclose ``IsPE`` (PE), ``IsPCAP`` (PCAP), ``IsPicture`` and ``IsBMP`` (BMP), ``IsArchive`` (ZIP; also ``IsWord``
+  for an Office Open XML document with a ``word/document.xml`` part), ``IsWord`` (DOC: a compound file with a VBA project
+  and a ``WordDocument`` stream) and ``IsXML`` (XML).
+* ``CheckConnections(x)`` (PCAP) creates one subject, with ``IsConnection(c)``, per connection whose data the plugin
+  recognizes (today an HTTP message body with a ``Content-Length``) and per connection that transfers an executable or a
+  script (also ``HasConnectionWithExecutable`` / ``HasConnectionWithScript``); at most 4 096, the executable and script
+  connections first. Other traffic (TLS, DNS, chunked HTTP) gets no subject. ``ExtractConnectionData(c)`` opens the
+  transferred data (the first HTTP response body) as a child of ``c``.
 * A window that an executor opens after ``CreateSubject`` (``GView::App::OpenBuffer`` ...) is attached to that subject and
   its ``PopulateWindow`` disclosures belong to the same step.
 * Disclosures made outside ``PopulateWindow`` and outside a step (a plugin command) should be grouped with

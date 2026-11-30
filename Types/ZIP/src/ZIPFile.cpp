@@ -40,6 +40,17 @@ bool ZIPFile::Update()
     return true;
 }
 
+bool ZIPFile::HasEntry(std::u8string_view path) const
+{
+    const auto count = info.GetCount();
+    for (uint32 i = 0; i < count; i++) {
+        GView::Decoding::ZIP::Entry entry;
+        if (info.GetEntry(i, entry) && entry.GetFilename() == path)
+            return true;
+    }
+    return false;
+}
+
 bool ZIPFile::BeginIteration(std::u16string_view path, AppCUI::Controls::TreeViewItem parent)
 {
     const auto count = this->info.GetCount();

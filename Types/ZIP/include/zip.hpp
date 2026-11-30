@@ -24,6 +24,8 @@ class ZIPFile : public TypeInterface, public View::ContainerViewer::EnumerateInt
     }
 
     bool Update();
+    // an entry with exactly this path exists (paths use '/', as stored in the archive)
+    bool HasEntry(std::u8string_view path) const;
 
     std::string_view GetTypeName() override
     {

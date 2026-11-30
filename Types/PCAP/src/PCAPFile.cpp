@@ -163,6 +163,27 @@ void PCAPFile::OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewIt
     OpenStreamPayload(streamIdVar.value(), appLayerVar.value());
 }
 
+std::optional<uint32> PCAPFile::FirstPayloadLayer(uint32 streamId) const
+{
+    const auto* stream = streamManager[streamId];
+    if (!stream)
+        return std::nullopt;
+    // the downloaded data: the first response ("HTTP/1.x ...") with a body; otherwise the first layer with a payload (e.g.
+    // the body of a request)
+    std::optional<uint32> anyPayload;
+    for (uint32 i = 0; i < stream->applicationLayers.size(); i++) {
+        const auto& layer = stream->applicationLayers[i];
+        if (layer.payload.size == 0 || !layer.payload.location)
+            continue;
+        const auto* name = reinterpret_cast<const char*>(layer.name.get());
+        if (name && std::string_view(name).starts_with("HTTP/"))
+            return i;
+        if (!anyPayload.has_value())
+            anyPayload = i;
+    }
+    return anyPayload;
+}
+
 bool PCAPFile::OpenStreamPayload(uint32 streamId, uint32 layerIndex)
 {
     const auto& stream = streamManager[streamId];
@@ -225,27 +246,41 @@ GView::HDF::ActionStatus PCAPFile::Execute(const GView::HDF::GroundActionView& a
 {
     using GView::HDF::ActionStatus;
     if (action.action == actions.CheckConnections) {
-        // every connection that transfers an executable or a script becomes a subject extracted from the capture
-        const auto self         = out.Self();
-        const auto executables  = streamManager.GetConnectionsWithExecutables();
-        const auto scripts      = streamManager.GetConnectionsWithJSScripts();
-        std::vector<uint16> all = executables;
-        all.insert(all.end(), scripts.begin(), scripts.end());
-        std::sort(all.begin(), all.end());
-        all.erase(std::unique(all.begin(), all.end()), all.end());
-        if (all.size() > MAX_CONNECTION_SUBJECTS)
-            all.resize(MAX_CONNECTION_SUBJECTS);
-        for (const auto id : all) {
+        // the connections whose transferred data the plugin recognized (an HTTP message body) and those that transfer an
+        // executable or a script become subjects extracted from the capture, with IsConnection(c) (the chapter's
+        // CheckConnections); the executable / script connections come first, so the cap never drops them
+        const auto self        = out.Self();
+        const auto executables = streamManager.GetConnectionsWithExecutables();
+        const auto scripts     = streamManager.GetConnectionsWithJSScripts();
+        std::vector<uint16> ids;
+        ids.insert(ids.end(), executables.begin(), executables.end());
+        ids.insert(ids.end(), scripts.begin(), scripts.end());
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        const auto notableCount = ids.size();
+        for (uint32 id = 0; id < streamManager.size() && id <= 0xFFFF; id++)
+            if (FirstPayloadLayer(id).has_value() && !std::binary_search(ids.begin(), ids.begin() + notableCount, static_cast<uint16>(id)))
+                ids.push_back(static_cast<uint16>(id));
+        if (streamManager.size() > 0x10000) {
+            LOG_WARNING("HDF: the capture has %zu streams, only the first 65536 are considered", static_cast<size_t>(streamManager.size()));
+        }
+        if (ids.size() > MAX_CONNECTION_SUBJECTS) {
+            LOG_WARNING("HDF: %zu connections, only %u become subjects", ids.size(), MAX_CONNECTION_SUBJECTS);
+            ids.resize(MAX_CONNECTION_SUBJECTS);
+        }
+        for (const uint32 id : ids) {
             LocalString<64> name;
-            name.SetFormat("Connection %u", static_cast<uint32>(id));
+            name.SetFormat("Connection %u", id);
             const auto connection = out.CreateSubject(name.ToStringView(), self);
             if (!connection.IsValid())
                 continue;
-            connectionOfSubject[connection.id] = id;
-            if (std::binary_search(executables.begin(), executables.end(), id))
-                out.Assert(predicates.HasConnectionWithExecutable, { connection, streamManager.GetExecutableNameFromConnection(id) });
-            if (std::binary_search(scripts.begin(), scripts.end(), id))
-                out.Assert(predicates.HasConnectionWithScript, { connection, streamManager.GetScriptNameFromConnection(id) });
+            const auto stream                  = static_cast<uint16>(id);
+            connectionOfSubject[connection.id] = stream;
+            out.Assert(predicates.IsConnection, { connection });
+            if (std::binary_search(executables.begin(), executables.end(), stream))
+                out.Assert(predicates.HasConnectionWithExecutable, { connection, streamManager.GetExecutableNameFromConnection(stream) });
+            if (std::binary_search(scripts.begin(), scripts.end(), stream))
+                out.Assert(predicates.HasConnectionWithScript, { connection, streamManager.GetScriptNameFromConnection(stream) });
         }
         return ActionStatus::Success;
     }
@@ -254,16 +289,17 @@ GView::HDF::ActionStatus PCAPFile::Execute(const GView::HDF::GroundActionView& a
         const auto it         = connectionOfSubject.find(connection.id);
         if (it == connectionOfSubject.end())
             return ActionStatus::Failed;
-        const auto* stream = streamManager[it->second];
-        if (!stream || stream->applicationLayers.size() < 2 || stream->applicationLayers[1].payload.size == 0)
+        const auto* stream    = streamManager[it->second];
+        const auto layerIndex = FirstPayloadLayer(it->second);
+        if (!stream || !layerIndex.has_value())
             return ActionStatus::Failed; // nothing transferred over this connection
-        const auto& layer = stream->applicationLayers[1];
+        const auto& layer = stream->applicationLayers[*layerIndex];
         std::string name  = !layer.extractionName.empty() ? std::string(layer.extractionName.data(), layer.extractionName.size())
                                                           : std::string((const char*) layer.name.get());
         // the payload is a new subject; the window opened for it attaches to it (its PopulateWindow discloses into Gamma_beta)
         if (!out.CreateSubject(name, connection).IsValid())
             return ActionStatus::Failed;
-        return OpenStreamPayload(it->second, 1) ? ActionStatus::Success : ActionStatus::Failed;
+        return OpenStreamPayload(it->second, *layerIndex) ? ActionStatus::Success : ActionStatus::Failed;
     }
     return ActionStatus::Failed;
 }

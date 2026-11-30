@@ -77,11 +77,21 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<WindowInterface> win)
     CreateContainerView(win, doc);
     win->AddPanel(Pointer<TabPage>(new DOC::Panels::Information(doc)), true);
 
+    // HDF: the type observation of Init_T(x) (the chapter's implicit CheckType): a compound file with a WordDocument
+    // stream is a Word 97-2003 document (this plugin opens only compound files that contain a VBA project)
+    if (auto hdf = win->GetHDF(); hdf.IsValid()) {
+        if (doc->HasRootEntry(u"WordDocument")) {
+            const std::string_view types[] = { "IsWord" };
+            hdf->DiscloseUnary(win->GetSubject(), types, "the compound file has a WordDocument stream");
+        }
+    }
+
     return true;
 }
-PLUGIN_EXPORT void RegisterPlugin([[maybe_unused]] Reference<GView::PluginRegistry> registry)
+// static metadata: the HDF vocabulary the DOC plugin discloses (checked against HDF.json by "GView hdf validate")
+PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
 {
-    // static metadata of the plugin: no HDF vocabulary yet (see docs/source/hdf.rst)
+    registry->HDFVocabulary().Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
 }
 
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)

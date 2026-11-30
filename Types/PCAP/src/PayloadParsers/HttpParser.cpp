@@ -7,6 +7,12 @@ constexpr uint32 maxWaitUntilEndLine = 300;
 constexpr std::string_view httpPattern        = "HTTP/1.";
 constexpr std::string_view httpContentPattern = "Content-Length: ";
 
+// a request line "METHOD /path HTTP/1.x": the version starts one character before the end of the line
+static bool EndsWithHttpVersion(const uint8* line, uint32 length)
+{
+    return length > httpPattern.size() && memcmp(line + length - httpPattern.size() - 1, httpPattern.data(), httpPattern.size()) == 0;
+}
+
 void GetFileExtracted(StreamTcpLayer& output)
 {
     const auto sv         = std::string_view((char*) output.name.get());
@@ -52,10 +58,26 @@ PayloadDataParserInterface* HTTP::HTTPParser::ParsePayload(const PayloadInformat
             wasEndline = true;
             ++spaces;
         } else if (wasEndline) {
+            // the buffered line is a header of the current message: read Content-Length before deciding whether the
+            // headers ended (Content-Length may be the last header)
+            buffer[bufferSize] = '\0';
+            if (identified && bufferSize >= httpContentPattern.size() && memcmp(buffer, httpContentPattern.data(), httpContentPattern.size()) == 0) {
+                auto payloadLen = Number::ToInt64((char*) buffer + httpContentPattern.size());
+                if (payloadLen.has_value() && payloadLen.value() > 0)
+                    layer.payload.size = static_cast<uint32>(std::min<int64>(payloadLen.value(), 0xFFFFFFFF));
+            }
             if (spaces >= 4) {
                 if (identified) {
                     if (layer.payload.size) {
                         layer.payload.location = (const uint8*) startPtr;
+                        // Content-Length comes from the capture: never let the payload run past the captured bytes
+                        if (layer.payload.size > static_cast<uint64>(endPtr - startPtr)) {
+                            LOG_WARNING(
+                                  "PCAP: HTTP body truncated: Content-Length %u, %u bytes captured",
+                                  layer.payload.size,
+                                  static_cast<uint32>(endPtr - startPtr));
+                            layer.payload.size = static_cast<uint32>(endPtr - startPtr);
+                        }
                         // push
 
                         startPtr += layer.payload.size;
@@ -66,22 +88,14 @@ PayloadDataParserInterface* HTTP::HTTPParser::ParsePayload(const PayloadInformat
                             layer.extractionName = applicationLayers.back().extractionName;
                         applicationLayers.emplace_back(std::move(layer));
                         layer.Clear();
+                        // the next message starts right after the body (keep-alive): a new line, not a blank one
+                        wasEndline = false;
+                        spaces     = 0;
                         continue;
                     }
                     applicationLayers.emplace_back(std::move(layer));
                     layer.Clear();
                     identified = false;
-                }
-            }
-
-            buffer[bufferSize] = '\0';
-
-            if (identified) {
-                if (bufferSize >= httpContentPattern.size() && memcmp(buffer, httpContentPattern.data(), httpContentPattern.size()) == 0) {
-                    identified      = true;
-                    auto payloadLen = Number::ToInt64((char*) buffer + httpContentPattern.size());
-                    if (payloadLen.has_value())
-                        layer.payload.size = (uint32) payloadLen.value();
                 }
             }
 
@@ -96,7 +110,7 @@ PayloadDataParserInterface* HTTP::HTTPParser::ParsePayload(const PayloadInformat
                     const auto nameLen = strlen((char*) buffer);
                     layer.name         = std::make_unique<uint8[]>(nameLen + 1);
                     memcpy(layer.name.get(), buffer, nameLen + 1);
-                } else if (memcmp(buffer + bufferSize - httpPattern.size() - 1, httpPattern.data(), httpPattern.size()) == 0) {
+                } else if (EndsWithHttpVersion(buffer, bufferSize)) {
                     identified         = true;
                     const auto nameLen = strlen((char*) buffer);
                     layer.name         = std::make_unique<uint8[]>(nameLen + 1);

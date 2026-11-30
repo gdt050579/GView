@@ -110,8 +110,10 @@ GVIEW_PLUGIN_ENTRY_POINTS
         auto hdf = win->GetHDF();
         if (!hdf.IsValid())
             return;
-        const std::string_view predicateNames[] = { "IsPCAP", "HasNetworkConnections", "HasConnectionWithExecutable", "HasConnectionWithScript" };
-        const std::string_view actionNames[]    = { "CheckConnections", "ExtractConnectionData" };
+        const std::string_view predicateNames[] = {
+            "IsPCAP", "HasNetworkConnections", "HasConnectionWithExecutable", "HasConnectionWithScript", "IsConnection"
+        };
+        const std::string_view actionNames[] = { "CheckConnections", "ExtractConnectionData" };
         HDF::PredicateId p[std::size(predicateNames)];
         HDF::ActionId a[std::size(actionNames)];
         HDF::EngineInterface::Lookup report;
@@ -123,6 +125,7 @@ GVIEW_PLUGIN_ENTRY_POINTS
         pcap->predicates.HasNetworkConnections       = p[1];
         pcap->predicates.HasConnectionWithExecutable = p[2];
         pcap->predicates.HasConnectionWithScript     = p[3];
+        pcap->predicates.IsConnection                = p[4];
         pcap->actions.CheckConnections               = a[0];
         pcap->actions.ExtractConnectionData          = a[1];
         pcap->hdf                                    = hdf;
@@ -169,6 +172,7 @@ GVIEW_PLUGIN_ENTRY_POINTS
         v.Predicate("HasNetworkConnections", { { "x", "Subject" }, { "count", "Int" } }, "{x} has {count} connections");
         v.Predicate("HasConnectionWithExecutable", { { "c", "Subject" }, { "name", "String" } }, "connection {c} transfers the executable {name}");
         v.Predicate("HasConnectionWithScript", { { "c", "Subject" }, { "name", "String" } }, "connection {c} transfers the script {name}");
+        v.Predicate("IsConnection", { { "c", "Subject" } }, "{c} is a network connection");
         v.Action("CheckConnections", { { "x", "Subject" } }, "Identify the connections in {x}");
         v.Action("ExtractConnectionData", { { "c", "Subject" } }, "Extract the data transferred over {c}");
     }
