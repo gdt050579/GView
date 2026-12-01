@@ -81,7 +81,7 @@ void HDFWindow::RefreshStatus()
         return;
     }
     // the decision the session computed after its last transition (the one the stopping policy saw)
-    std::string text = "Interpretation: " + ExplanationFormatter::DecisionSummary(session->LastDecision(), engine.Spec().interpretation, session->Registry());
+    std::string text = "Verdict: " + ExplanationFormatter::DecisionSummary(session->LastDecision(), engine.Spec().verdict, session->Registry());
     text += " | |Gamma| = " + std::to_string(session->Gamma().Size()) + " | Selectable = " + std::to_string(session->Selectable().size()) +
             " | steps = " + std::to_string(session->Trace().ActionCount());
     if (session->IsFinished())
@@ -245,8 +245,8 @@ void HDFWindow::RebuildReport()
         reportText->SetText(NO_SESSION_MSG);
         return;
     }
-    const auto& interpretation = engine.Spec().interpretation;
-    auto text                  = ExplanationFormatter::ToMarkdown(Explanation::Build(*session, interpretation, session->Root()), interpretation);
+    const auto& verdict = engine.Spec().verdict;
+    auto text           = ExplanationFormatter::ToMarkdown(Explanation::Build(*session, verdict, session->Root()), verdict);
     if (KindOf(selectedKey) == ItemKind::Assertion && IdOf(selectedKey) < session->Gamma().Size()) {
         const auto a = IdOf(selectedKey);
         text += "\n## Derivation tree of the selected assertion\n" + Denotation::Atom(*session, a) + "\n" +

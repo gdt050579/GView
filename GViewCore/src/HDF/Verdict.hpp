@@ -1,11 +1,11 @@
 #pragma once
 
-// I : K_X -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
+// Verdict : K_X -> Omega with Omega = Omega_c u { Inconclusive }. The instantiation declares the conclusive labels
 // Omega_c, each with a condition = conjunction of clauses over the certainty mu_n(V(Y)) of the verdict assertions of one
 // subject (one assertion per verdict predicate and subject: the uncertainty model already aggregated every derivation):
 //   presence  V(Y) present and mu(V(Y)) OP t      absence  no V(Y) present with mu(V(Y)) OP t      OP in { >=, >, <=, < }
 // An absence clause also holds when V(Y) is absent (absent is not "present at certainty 0"); it is evaluated by the
-// interpretation on K_i, it is not negation in the calculus. The chapter's three steps:
+// verdict on K_i, it is not negation in the calculus. The chapter's three steps:
 //   1. label(Y) for every Y in Subj_X(Gamma) = { X } u descendants of X along ExtractedFrom: the certainty of
 //                 every V(Y) is read, then exactly one label holds -> that label; none -> Inconclusive (no label
 //                 satisfied); several -> Inconclusive (conflict). Labels are evaluated in declaration order, no priority.
@@ -13,11 +13,11 @@
 //                 for X when it holds for any Y; a non-propagating label (Benign) holds for X when label(X) is that label
 //                 and no propagating label holds for any Y; exactly-one rule again. Strict: a non-propagating label also
 //                 needs its absence clauses to hold for every Y (e.g. no HasMaliciousness > 0.30 anywhere).
-//   3. settled:   cand(K) is conclusive and settle(cand) = immediate or Exhausted(Gamma) (no non-repeatable action is
-//                 selectable). I(K) = cand(K) when settled, Inconclusive (provisional) otherwise; the explanation then
+//   3. settled:   cand(K) is conclusive and settle(cand) = immediate or Exhausted(Gamma) (no non-repeatable action a tool can execute is
+//                 selectable). Verdict(K) = cand(K) when settled, Inconclusive (provisional) otherwise; the explanation then
 //                 reports the candidate, the condition it satisfied and the non-repeatable actions left unexecuted.
 // Inconclusive is added by the framework: it has no condition and carries a structured reason; an instantiation may only
-// give it a display alias. Nothing here is an assertion rule: the interpretation reads K_n, it never writes it.
+// give it a display alias. Nothing here is an assertion rule: the verdict reads K_n, it never writes it.
 
 #include "AssertionBase.hpp"
 #include "Signature.hpp"
@@ -26,7 +26,7 @@
 namespace GView::HDF
 {
 class ConstantPool;
-class Interpretation;
+class Verdict;
 
 struct Outcome {
     uint8 index{ 0 };
@@ -133,9 +133,9 @@ struct SubjectDecision {
     const LabelEvaluation* FindLabel(uint8 outcome) const;
 };
 
-// I(K_i)
-struct InterpretationDecision {
-    Outcome outcome;                                               // I(K_i)
+// Verdict(K_i)
+struct VerdictDecision {
+    Outcome outcome;                                               // Verdict(K_i)
     InconclusiveReason reason{ InconclusiveReason::NotEvaluated }; // why outcome is Inconclusive (None when conclusive)
     bool conclusive{ false };                                      // outcome in Omega_c (<=> settled)
     bool settled{ false };                                         // settled(K_i): cand conclusive and its settle policy met
@@ -154,15 +154,11 @@ struct InterpretationDecision {
 };
 
 // the replaceable aggregation over subjects(X); subjects[0] is label(X), the rest are the descendants in pre-order. It
-// fills outcome, reason, conclusive, deciding and conflictingLabels of out (Interpret sets the rest).
+// fills outcome, reason, conclusive, deciding and conflictingLabels of out (Decide sets the rest).
 struct SubjectAggregationInterface {
     virtual void Aggregate(
-          const Interpretation& interpretation,
-          const SubjectRegistry& registry,
-          SubjectId input,
-          std::span<const SubjectDecision> subjects,
-          InterpretationDecision& out) const = 0;
-    virtual ~SubjectAggregationInterface()   = default;
+          const Verdict& verdict, const SubjectRegistry& registry, SubjectId input, std::span<const SubjectDecision> subjects, VerdictDecision& out) const = 0;
+    virtual ~SubjectAggregationInterface() = default;
 };
 
 // propagating labels hold for X when they hold for any Y (the first Y in pre-order decides); non-propagating labels hold
@@ -171,37 +167,29 @@ class DefaultSubjectAggregation : public SubjectAggregationInterface
 {
   protected:
     // strict: a non-propagating label is also blocked when any Y != X fails one of its absence clauses
-    void Run(const Interpretation& interpretation, std::span<const SubjectDecision> subjects, InterpretationDecision& out, bool strict) const;
+    void Run(const Verdict& verdict, std::span<const SubjectDecision> subjects, VerdictDecision& out, bool strict) const;
 
   public:
-    void Aggregate(
-          const Interpretation& interpretation,
-          const SubjectRegistry& registry,
-          SubjectId input,
-          std::span<const SubjectDecision> subjects,
-          InterpretationDecision& out) const override;
+    void Aggregate(const Verdict& verdict, const SubjectRegistry& registry, SubjectId input, std::span<const SubjectDecision> subjects, VerdictDecision& out)
+          const override;
 };
 
 class StrictSubjectAggregation : public DefaultSubjectAggregation
 {
   public:
-    void Aggregate(
-          const Interpretation& interpretation,
-          const SubjectRegistry& registry,
-          SubjectId input,
-          std::span<const SubjectDecision> subjects,
-          InterpretationDecision& out) const override;
+    void Aggregate(const Verdict& verdict, const SubjectRegistry& registry, SubjectId input, std::span<const SubjectDecision> subjects, VerdictDecision& out)
+          const override;
 };
 
-class Interpretation
+class Verdict
 {
   public:
     OutcomeSet outcomes;
-    std::vector<PredicateId> verdictPredicates; // V: the only predicates the interpretation reads
+    std::vector<PredicateId> verdictPredicates; // V: the only predicates the verdict reads
     std::vector<LabelCondition> labels;         // at most one condition per conclusive outcome, in declaration order
     SubjectAggregationKind aggregation{ SubjectAggregationKind::Default };
 
-    // Omega = { Inconclusive }, no labels (HDF.json without an interpretation section)
+    // Omega = { Inconclusive }, no labels (HDF.json without a verdict section)
     void SetDefault();
     static bool Compare(ComparisonOperator op, double certainty, double value);
     const LabelCondition* ConditionOf(uint8 outcome) const;
@@ -209,10 +197,10 @@ class Interpretation
     const SubjectAggregationInterface& DefaultHook() const;
 
     // label(Y)
-    SubjectDecision InterpretSubject(const AssertionBase& gamma, const Signature& signature, const ConstantPool& pool, SubjectId y, ConstantId yConstant) const;
-    // I(K) for the input subject x over its provenance tree (x and its descendants); hook == nullptr: the hook of
+    SubjectDecision LabelOf(const AssertionBase& gamma, const Signature& signature, const ConstantPool& pool, SubjectId y, ConstantId yConstant) const;
+    // Verdict(K) for the input subject x over its provenance tree (x and its descendants); hook == nullptr: the hook of
     // `aggregation`. pendingCount = the selectable non-repeatable actions of the session (Exhausted(Gamma) <=> 0)
-    InterpretationDecision Interpret(
+    VerdictDecision Decide(
           const AssertionBase& gamma,
           const Signature& signature,
           const ConstantPool& pool,
@@ -220,8 +208,8 @@ class Interpretation
           SubjectId x,
           uint32 pendingCount,
           const SubjectAggregationInterface* hook = nullptr) const;
-    // Inconclusive / NotEvaluated for x (the decision of a session that has not been interpreted yet)
-    InterpretationDecision NotEvaluated(SubjectId x) const;
+    // Inconclusive / NotEvaluated for x (the decision of a session that has not been decided yet)
+    VerdictDecision NotEvaluated(SubjectId x) const;
 };
 
 } // namespace GView::HDF

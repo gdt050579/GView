@@ -10,7 +10,7 @@
 // Rendered by ExplanationFormatter; denotations den(gamma) / den(beta) are rendered from the templates of the signature.
 
 #include "DisclosureSession.hpp"
-#include "Interpretation.hpp"
+#include "Verdict.hpp"
 
 namespace GView::HDF
 {
@@ -44,35 +44,31 @@ class Denotation
 struct Explanation {
     const DisclosureSession* session{ nullptr };
     SubjectId root{ INVALID_SUBJECT_ID };
-    InterpretationDecision decision;
+    VerdictDecision decision;
     std::string outcome;
     // one DT per present clause of the winning label (the candidate when provisional) of the deciding subject
     std::vector<std::pair<AssertionId, DerivationTree>> witnesses;
     StopReason stopReason{ StopReason::None };
     KnowledgeState finalState;
 
-    static Explanation Build(const DisclosureSession& session, const Interpretation& interpretation, SubjectId root);
+    static Explanation Build(const DisclosureSession& session, const Verdict& verdict, SubjectId root);
 };
 
 class ExplanationFormatter
 {
   public:
-    static std::string ToMarkdown(const Explanation& explanation, const Interpretation& interpretation);
+    static std::string ToMarkdown(const Explanation& explanation, const Verdict& verdict);
     // indented textual DT: one line per node with den(gamma), the atom, its certainty and its source
     static std::string DerivationTreeText(const DisclosureSession& session, const DerivationTree& tree);
-    // the interpretation step: label of X (and of the deciding Y), then one line per clause of the winning condition
+    // the verdict step: label of X (and of the deciding Y), then one line per clause of the winning condition
     // ("HasMaliciousness(Y) @ 0.75 >= 0.70 [holds]"), or the reason of Inconclusive
-    static std::string InterpretationStep(const Explanation& explanation, const Interpretation& interpretation);
+    static std::string VerdictStep(const Explanation& explanation, const Verdict& verdict);
     // one clause of a label evaluated for one subject
     static std::string ClauseText(
-          const DisclosureSession& session,
-          const Interpretation& interpretation,
-          const SubjectDecision& subject,
-          const Clause& clause,
-          const ClauseEvaluation& eval);
+          const DisclosureSession& session, const Verdict& verdict, const SubjectDecision& subject, const Clause& clause, const ClauseEvaluation& eval);
     // "Malicious (conclusive, via payload.exe)", "Inconclusive (no label satisfied)", "Inconclusive (conflict: Malicious, Benign)",
     // "Inconclusive (provisional Benign: settles at exhaustion, 2 non-repeatable action(s) not executed)"
-    static std::string DecisionSummary(const InterpretationDecision& decision, const Interpretation& interpretation, const SubjectRegistry& registry);
+    static std::string DecisionSummary(const VerdictDecision& decision, const Verdict& verdict, const SubjectRegistry& registry);
     // | step | beta_i | Gamma_beta_i | |Gamma_i+1| | table of the trace (markdown)
     static std::string TraceTable(const DisclosureSession& session);
 };

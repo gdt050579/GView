@@ -59,7 +59,7 @@ constexpr std::string_view RUNNING_EXAMPLE_SPEC = R"JSON({
     { "name": "DecodeBlob", "body": [ "IsBase64(x)" ], "head": "DecodeBase64(x)" },
     { "name": "InspectExecutable", "body": [ "IsPE(x)" ], "head": "CheckSuspicDetails(x)" }
   ],
-  "interpretation": {
+  "verdict": {
     "outcomes": [ "Malicious", "Benign" ],
     "labels": [
       { "outcome": "Malicious", "propagate": true, "settle": "immediate",
@@ -340,7 +340,7 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     REQUIRE_FALSE(d.HasErrors());
     FakeTool tool(*spec);
     SubjectRegistry registry;
-    DisclosureSession s(0, spec->signature, spec->specification, spec->interpretation, spec->pool, registry, &tool, spec->stopping, DEFAULT_MAX_DERIVED);
+    DisclosureSession s(0, spec->signature, spec->specification, spec->verdict, spec->pool, registry, &tool, spec->stopping, DEFAULT_MAX_DERIVED);
     const auto root = Replay(tool, s, PLAN.size());
 
     REQUIRE(s.Trace().transitions[0].kind == TransitionKind::InitialExtraction);
@@ -358,13 +358,13 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     for (AssertionId a = 0; a < s.Gamma().Size(); a++)
         REQUIRE((a == verdictId ? s.Gamma().Certainty(a) == 0.75 : s.Gamma().Certainty(a) == 1.0));
 
-    // I(Gamma_10, tau_s0) is conclusive: the process stops by itself after beta_9 with (Gamma_10, tau_s0);
-    // I = Malicious via s0 -> c2 -> s2 -> s3 -> s4 -> s5
+    // Verdict(Gamma_10, tau_s0) is conclusive: the process stops by itself after beta_9 with (Gamma_10, tau_s0);
+    // Verdict = Malicious via s0 -> c2 -> s2 -> s3 -> s4 -> s5
     REQUIRE(s.IsFinished());
     REQUIRE(s.GetStopReason() == StopReason::Conclusive);
     REQUIRE(s.Result().stopReason == StopReason::Conclusive);
     REQUIRE(s.Result().finalState.assertionCount == s.Gamma().Size());
-    const auto e = Explanation::Build(s, spec->interpretation, root);
+    const auto e = Explanation::Build(s, spec->verdict, root);
     REQUIRE(e.outcome == "Malicious");
     REQUIRE(e.decision.conclusive);
     REQUIRE(e.decision.deciding == s5);
@@ -373,7 +373,7 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     for (auto it = e.decision.provenancePath.rbegin(); it != e.decision.provenancePath.rend(); ++it)
         path.push_back(ShortIdOf(s.Registry().Get(*it).name));
     REQUIRE(path == std::vector<std::string>{ "s0", "c2", "s2", "s3", "s4", "s5" });
-    const auto md = ExplanationFormatter::ToMarkdown(e, spec->interpretation);
+    const auto md = ExplanationFormatter::ToMarkdown(e, spec->verdict);
     REQUIRE(md.find("label(networkTraffic.pcap) = Inconclusive (no label satisfied)") != std::string::npos);
     REQUIRE(
           md.find("label(DecodedBase64Data) = Malicious, propagated to networkTraffic.pcap along networkTraffic.pcap -> Connection2 -> "
@@ -416,17 +416,17 @@ TEST_CASE("hdf: running example stopped before step 10 is Inconclusive", "[hdf][
     REQUIRE(spec);
     FakeTool tool(*spec);
     SubjectRegistry registry;
-    DisclosureSession s(0, spec->signature, spec->specification, spec->interpretation, spec->pool, registry, &tool, spec->stopping, DEFAULT_MAX_DERIVED);
+    DisclosureSession s(0, spec->signature, spec->specification, spec->verdict, spec->pool, registry, &tool, spec->stopping, DEFAULT_MAX_DERIVED);
     const auto root = Replay(tool, s, PLAN.size() - 1); // beta_0 .. beta_8 => Gamma_9
-    REQUIRE_FALSE(s.IsFinished());                      // I(Gamma_9) is Inconclusive: the process continues
+    REQUIRE_FALSE(s.IsFinished());                      // Verdict(Gamma_9) is Inconclusive: the process continues
     REQUIRE_FALSE(s.LastDecision().conclusive);
     s.Finish(StopReason::ManualStop);
-    const auto e = Explanation::Build(s, spec->interpretation, root);
+    const auto e = Explanation::Build(s, spec->verdict, root);
     REQUIRE(e.outcome == "Inconclusive");
     REQUIRE(e.decision.reason == InconclusiveReason::NoLabelSatisfied);
     REQUIRE(e.witnesses.empty());
     REQUIRE(e.stopReason == StopReason::ManualStop);
-    const auto md = ExplanationFormatter::ToMarkdown(e, spec->interpretation);
+    const auto md = ExplanationFormatter::ToMarkdown(e, spec->verdict);
     REQUIRE(md.find("reason: no label satisfied") != std::string::npos);
     REQUIRE(md.find("Malicious (propagating) fails for all 8 subjects of the provenance tree:") != std::string::npos);
     REQUIRE(md.find("    HasMaliciousness(DecodedBase64Data) absent [fails]") != std::string::npos);

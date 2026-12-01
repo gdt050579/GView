@@ -454,17 +454,17 @@ namespace
 
     void LoadLabels(const ordered_json& section, LoadedSpecification& spec, Diagnostics& d)
     {
-        auto& interpretation = spec.interpretation;
-        auto it              = section.find("labels");
+        auto& verdict = spec.verdict;
+        auto it       = section.find("labels");
         if (it == section.end())
             return;
         if (!it->is_array()) {
-            d.Error("interpretation.labels", "must be an array");
+            d.Error("verdict.labels", "must be an array");
             return;
         }
         for (size_t i = 0; i < it->size(); i++) {
             const auto& entry = (*it)[i];
-            const auto path   = Path("interpretation.labels", i);
+            const auto path   = Path("verdict.labels", i);
             if (!entry.is_object()) {
                 d.Error(path, "must be an object");
                 continue;
@@ -477,12 +477,12 @@ namespace
                 d.Error(Path(path, "outcome"), "Inconclusive has no condition (it is the outcome when no label or more than one label holds)");
                 continue;
             }
-            const auto o = interpretation.outcomes.Find(*outcome);
-            if (!o || !interpretation.outcomes.IsConclusive({ *o })) {
+            const auto o = verdict.outcomes.Find(*outcome);
+            if (!o || !verdict.outcomes.IsConclusive({ *o })) {
                 d.Error(Path(path, "outcome"), "unknown outcome '" + *outcome + "' (declare it in \"outcomes\")");
                 continue;
             }
-            if (interpretation.ConditionOf(*o)) {
+            if (verdict.ConditionOf(*o)) {
                 d.Error(Path(path, "outcome"), "two conditions for the outcome '" + *outcome + "' (a condition is one conjunction of clauses)");
                 continue;
             }
@@ -524,7 +524,7 @@ namespace
                 hasPresence |= clause.kind == ClauseKind::Present;
             if (!hasPresence)
                 d.Warning(Path(path, "clauses"), "the condition of '" + *outcome + "' has no presence clause: it holds for every subject without evidence");
-            interpretation.labels.push_back(std::move(condition));
+            verdict.labels.push_back(std::move(condition));
         }
     }
 
@@ -534,47 +534,49 @@ namespace
     {
         if (doc.contains("support"))
             d.Error("support", "removed: the uncertainty domain is fixed by the framework (max-min); declare the strengths of the rules");
+        // the chapter renamed the interpretation I to the verdict: an old file must not silently lose its label conditions
+        if (doc.contains("interpretation"))
+            d.Error("interpretation", "renamed: the section is now \"verdict\" (same content); it is not read under the old name");
     }
 
-    void LoadInterpretation(const ordered_json& doc, LoadedSpecification& spec, Diagnostics& d)
+    void LoadVerdict(const ordered_json& doc, LoadedSpecification& spec, Diagnostics& d)
     {
-        auto& interpretation = spec.interpretation;
-        interpretation.SetDefault();
-        interpretation.verdictPredicates = spec.specification.verdictPredicates;
-        auto it                          = doc.find("interpretation");
+        auto& verdict = spec.verdict;
+        verdict.SetDefault();
+        verdict.verdictPredicates = spec.specification.verdictPredicates;
+        auto it                   = doc.find("verdict");
         if (it == doc.end()) {
             if (!spec.specification.verdictPredicates.empty())
-                d.Warning("interpretation", "missing: every subject is interpreted as Inconclusive");
+                d.Warning("verdict", "missing: every subject is labelled Inconclusive");
             return;
         }
         if (!it->is_object()) {
-            d.Error("interpretation", "must be an object");
+            d.Error("verdict", "must be an object");
             return;
         }
-        WarnUnknownKeys(
-              *it, { "outcomes", "inconclusive_alias", "combination", "labels", "aggregation", "fallback", "verdicts", "description" }, "interpretation", d);
+        WarnUnknownKeys(*it, { "outcomes", "inconclusive_alias", "combination", "labels", "aggregation", "fallback", "verdicts", "description" }, "verdict", d);
         if (it->contains("fallback"))
-            d.Error("interpretation.fallback", "removed: Inconclusive is the fallback (added by the framework)");
+            d.Error("verdict.fallback", "removed: Inconclusive is the fallback (added by the framework)");
         if (it->contains("verdicts"))
-            d.Error("interpretation.verdicts", "removed: use \"labels\" (label conditions over the certainty of the verdict assertions)");
+            d.Error("verdict.verdicts", "removed: use \"labels\" (label conditions over the certainty of the verdict assertions)");
         if (it->contains("combination"))
             d.Error(
-                  "interpretation.combination",
+                  "verdict.combination",
                   "removed: the uncertainty model aggregates the derivations of a verdict assertion in the core (maximum); a clause reads its certainty");
 
         // Omega_c: the conclusive labels; Inconclusive is appended by the framework
         auto outcomes = it->find("outcomes");
         if (outcomes == it->end() || !outcomes->is_array() || outcomes->empty()) {
-            d.Error("interpretation.outcomes", "must be a non-empty array of conclusive outcome labels");
+            d.Error("verdict.outcomes", "must be a non-empty array of conclusive outcome labels");
             return;
         }
         if (outcomes->size() > 254) {
-            d.Error("interpretation.outcomes", "too many outcomes (max 254 conclusive labels)");
+            d.Error("verdict.outcomes", "too many outcomes (max 254 conclusive labels)");
             return;
         }
         std::vector<std::string> conclusive;
         for (size_t i = 0; i < outcomes->size(); i++) {
-            const auto path = Path("interpretation.outcomes", i);
+            const auto path = Path("verdict.outcomes", i);
             if (!(*outcomes)[i].is_string() || (*outcomes)[i].get_ref<const std::string&>().empty()) {
                 d.Error(path, "must be a non-empty string");
                 continue;
@@ -590,33 +592,33 @@ namespace
             }
             conclusive.push_back(label);
         }
-        interpretation.outcomes.labels            = conclusive;
-        interpretation.outcomes.inconclusiveIndex = static_cast<uint8>(conclusive.size());
-        interpretation.outcomes.labels.emplace_back(INCONCLUSIVE);
+        verdict.outcomes.labels            = conclusive;
+        verdict.outcomes.inconclusiveIndex = static_cast<uint8>(conclusive.size());
+        verdict.outcomes.labels.emplace_back(INCONCLUSIVE);
 
-        if (auto alias = GetString(*it, "inconclusive_alias", "interpretation", d, false); alias.has_value()) {
+        if (auto alias = GetString(*it, "inconclusive_alias", "verdict", d, false); alias.has_value()) {
             bool clash = false;
             for (const auto& label : conclusive)
                 clash |= EqualsIgnoreCase(label, *alias);
             if (alias->empty())
-                d.Error("interpretation.inconclusive_alias", "must be a non-empty string");
+                d.Error("verdict.inconclusive_alias", "must be a non-empty string");
             else if (clash)
-                d.Error("interpretation.inconclusive_alias", "'" + *alias + "' is a conclusive outcome (the alias only renames Inconclusive)");
+                d.Error("verdict.inconclusive_alias", "'" + *alias + "' is a conclusive outcome (the alias only renames Inconclusive)");
             else
-                interpretation.outcomes.inconclusiveAlias = *alias;
+                verdict.outcomes.inconclusiveAlias = *alias;
         }
 
         LoadLabels(*it, spec, d);
-        for (uint8 o = 0; o < interpretation.outcomes.inconclusiveIndex; o++)
-            if (!interpretation.ConditionOf(o))
-                d.Warning("interpretation.labels", "outcome '" + interpretation.outcomes.labels[o] + "' has no condition: it is never produced");
+        for (uint8 o = 0; o < verdict.outcomes.inconclusiveIndex; o++)
+            if (!verdict.ConditionOf(o))
+                d.Warning("verdict.labels", "outcome '" + verdict.outcomes.labels[o] + "' has no condition: it is never produced");
 
-        if (auto aggregation = GetString(*it, "aggregation", "interpretation", d, false); aggregation.has_value()) {
+        if (auto aggregation = GetString(*it, "aggregation", "verdict", d, false); aggregation.has_value()) {
             const auto kind = SubjectAggregationKindFromName(*aggregation);
             if (kind)
-                interpretation.aggregation = *kind;
+                verdict.aggregation = *kind;
             else
-                d.Error("interpretation.aggregation", "unknown aggregation '" + *aggregation + "' (default, strict)");
+                d.Error("verdict.aggregation", "unknown aggregation '" + *aggregation + "' (default, strict)");
         }
     }
 
@@ -700,7 +702,7 @@ bool IsIdentifier(std::string_view name)
 LoadedSpecification::LoadedSpecification() : pool(signature.sorts)
 {
     signature.AddBuiltins();
-    interpretation.SetDefault();
+    verdict.SetDefault();
 }
 
 std::unique_ptr<LoadedSpecification> MakeBuiltinSpecification()
@@ -732,6 +734,7 @@ std::unique_ptr<LoadedSpecification> LoadSpecification(const ordered_json& doc, 
             "action_rules",
             "support",
             "interpretation",
+            "verdict",
             "stopping" },
           "",
           d);
@@ -743,7 +746,7 @@ std::unique_ptr<LoadedSpecification> LoadSpecification(const ordered_json& doc, 
     LoadRules(doc, *spec, d, true);
     spec->specification.AddBuiltinRules(spec->signature, spec->pool);
     RejectPropagationProfile(doc, d);
-    LoadInterpretation(doc, *spec, d);
+    LoadVerdict(doc, *spec, d);
     LoadStopping(doc, *spec, d);
     spec->specification.Compile(spec->signature);
     return spec;

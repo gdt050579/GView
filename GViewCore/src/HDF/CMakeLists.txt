@@ -22,8 +22,8 @@ set(HDF_SOURCES
     DisclosureSink.cpp
     DisclosureSession.hpp
     DisclosureSession.cpp
-    Interpretation.hpp
-    Interpretation.cpp
+    Verdict.hpp
+    Verdict.cpp
     Explanation.hpp
     Explanation.cpp
     VocabularyRegistry.hpp

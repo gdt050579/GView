@@ -108,15 +108,15 @@ DisclosureSession::DisclosureSession(
       uint32 sessionIndex,
       const Signature& sig,
       const Specification& spec,
-      const Interpretation& interp,
+      const Verdict& verdictOfSpecification,
       ConstantPool& constantPool,
       SubjectRegistry& subjects,
       SessionHost* sessionHost,
       StoppingPolicy stoppingPolicy,
       uint32 maxDerivedPerStep)
-    : index(sessionIndex), signature(sig), specification(spec), interpretation(interp), pool(constantPool), registry(subjects), host(sessionHost),
+    : index(sessionIndex), signature(sig), specification(spec), verdict(verdictOfSpecification), pool(constantPool), registry(subjects), host(sessionHost),
       policy(stoppingPolicy), maxDerived(maxDerivedPerStep == 0 ? DEFAULT_MAX_DERIVED : maxDerivedPerStep),
-      lastDecision(interp.NotEvaluated(INVALID_SUBJECT_ID))
+      lastDecision(verdictOfSpecification.NotEvaluated(INVALID_SUBJECT_ID))
 {
     gamma.Reserve(signature.predicates.Count());
 }
@@ -192,7 +192,7 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
             selectable.push_back(b);
     }
     CountPending();
-    // pi is evaluated on I(K_i+1): a derived verdict assertion is evidence, not a stopping condition
+    // pi is evaluated on Verdict(K_i+1): a derived verdict assertion is evidence, not a stopping condition
     RefreshDecision();
     if (!finished) {
         // the criterion of the policy first, so that a step that is both conclusive and the last allowed one stops as
@@ -201,7 +201,7 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
         if (policy.custom)
             stop = policy.custom->ShouldStop(*this, lastDecision);
         else if (policy.kind == StoppingPolicyKind::Conclusive && lastDecision.conclusive)
-            stop = StopReason::Conclusive; // I(K_i+1) in Omega_c: the candidate outcome is conclusive and settled
+            stop = StopReason::Conclusive; // Verdict(K_i+1) in Omega_c: the candidate outcome is conclusive and settled
         else if (policy.kind == StoppingPolicyKind::Exhaustive && selectable.empty())
             stop = StopReason::NoSelectableActions;
         else if (policy.kind == StoppingPolicyKind::Exhaustive && pendingCount == 0)
@@ -554,8 +554,8 @@ void DisclosureSession::RefreshDecision()
 {
     if (!registry.IsValid(root))
         return;
-    // I(K_i): the candidate outcome when it is settled, Inconclusive otherwise (Exhausted(Gamma_i) <=> pendingCount == 0)
-    lastDecision  = interpretation.Interpret(gamma, signature, pool, registry, root, pendingCount);
+    // Verdict(K_i): the candidate outcome when it is settled, Inconclusive otherwise (Exhausted(Gamma_i) <=> pendingCount == 0)
+    lastDecision  = verdict.Decide(gamma, signature, pool, registry, root, pendingCount);
     decisionValid = true;
 }
 

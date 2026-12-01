@@ -143,7 +143,7 @@ bool Specification::AddVerdictPredicate(PredicateId p, Signature& signature, std
         return false;
     }
     auto& symbol = signature.predicates.GetMutable(p);
-    // V(x) with x : Subject; the number read by the interpretation is the certainty of V(X), not an argument
+    // V(x) with x : Subject; the number read by the verdict is the certainty of V(X), not an argument
     if (symbol.arity.size() != 1 || signature.sorts.Kind(symbol.arity[0].sort) != SortKind::Subject) {
         error = "verdict predicate '" + symbol.name + "' must have the arity Subject (its score is the certainty of the assertion)";
         return false;

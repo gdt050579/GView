@@ -1,7 +1,7 @@
 #pragma once
 
 // "GView hdf validate" and "GView hdf augment": HDF.json is hand-written only where it expresses knowledge (sorts,
-// verdicts, rules, interpretation, stopping, "Manual" entries); its "predicates" and "actions" sections are generated
+// verdicts (the verdict predicates), rules, verdict, stopping, "Manual" entries); its "predicates" and "actions" sections are generated
 // from the modules that can produce them. Every predicate/action entry has "generator": [ ... ]:
 //   "Plugin:<Name>" | "GenericPlugin:<Name>" | "SmartViewer:<Name>" | "Core:HDF" (module declarations)
 //   "Rule:<RuleName>"                                                     (derived: the head of that assertion rule)

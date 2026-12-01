@@ -66,7 +66,7 @@ class Driver:
                 subjects.append((indent, text))
                 owner = text
             rows.append((text, symbol, source, owner))
-        status = next((l for l in screen.splitlines() if "Interpretation:" in l), "")
+        status = next((l for l in screen.splitlines() if "Verdict:" in l), "")
         return rows, status, screen
 
     def execute(self, action: str, subject: str):

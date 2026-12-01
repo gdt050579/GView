@@ -335,7 +335,7 @@ std::vector<ModuleDeclarations> InferDerivedPredicates(const ordered_json& doc, 
 
 void Validate(const ordered_json& doc, const std::vector<ModuleDeclarations>& modules, Diagnostics& d)
 {
-    // 1-3. schema, the specification (sorts, arities, terms, safety, verdicts, outcomes, interpretation) and generator lists
+    // 1-3. schema, the specification (sorts, arities, terms, safety, verdict predicates, outcomes, the verdict) and generator lists
     LoaderOptions options;
     options.requireGenerators = true;
     LoadSpecification(doc, d, options);

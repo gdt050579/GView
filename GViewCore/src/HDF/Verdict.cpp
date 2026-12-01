@@ -1,4 +1,4 @@
-#include "Interpretation.hpp"
+#include "Verdict.hpp"
 #include "ConstantPool.hpp"
 
 #include <algorithm>
@@ -114,7 +114,7 @@ const LabelEvaluation* SubjectDecision::FindLabel(uint8 outcome) const
     return nullptr;
 }
 
-const SubjectDecision* InterpretationDecision::FindSubject(SubjectId s) const
+const SubjectDecision* VerdictDecision::FindSubject(SubjectId s) const
 {
     for (const auto& d : subjects)
         if (d.subject == s)
@@ -124,14 +124,13 @@ const SubjectDecision* InterpretationDecision::FindSubject(SubjectId s) const
 
 // ---- aggregation over subjects ----------------------------------------------------------------------------------------
 
-void DefaultSubjectAggregation::Run(
-      const Interpretation& interpretation, std::span<const SubjectDecision> subjects, InterpretationDecision& out, bool strict) const
+void DefaultSubjectAggregation::Run(const Verdict& verdict, std::span<const SubjectDecision> subjects, VerdictDecision& out, bool strict) const
 {
-    const auto& omega = interpretation.outcomes;
+    const auto& omega = verdict.outcomes;
     out.outcome       = omega.Inconclusive();
     out.conclusive    = false;
     out.reason        = InconclusiveReason::NotEvaluated;
-    out.blockedLabel  = InterpretationDecision::NO_LABEL;
+    out.blockedLabel  = VerdictDecision::NO_LABEL;
     out.conflictingLabels.clear();
     if (subjects.empty())
         return;
@@ -141,7 +140,7 @@ void DefaultSubjectAggregation::Run(
     // holder[o]: the subject for which the conclusive label o holds at the input level (INVALID: o does not hold)
     std::vector<SubjectId> holder(omega.ConclusiveCount(), INVALID_SUBJECT_ID);
     bool anyPropagating = false;
-    for (const auto& condition : interpretation.labels) {
+    for (const auto& condition : verdict.labels) {
         if (!condition.propagate || condition.outcome >= holder.size())
             continue;
         for (const auto& y : subjects)
@@ -163,7 +162,7 @@ void DefaultSubjectAggregation::Run(
         return false;
     };
     const SubjectDecision* blockedBy = nullptr;
-    for (const auto& condition : interpretation.labels) {
+    for (const auto& condition : verdict.labels) {
         if (condition.propagate || condition.outcome >= holder.size() || x.outcome.index != condition.outcome || anyPropagating)
             continue;
         if (strict)
@@ -205,28 +204,28 @@ void DefaultSubjectAggregation::Run(
 }
 
 void DefaultSubjectAggregation::Aggregate(
-      const Interpretation& interpretation,
+      const Verdict& verdict,
       [[maybe_unused]] const SubjectRegistry& registry,
       [[maybe_unused]] SubjectId input,
       std::span<const SubjectDecision> subjects,
-      InterpretationDecision& out) const
+      VerdictDecision& out) const
 {
-    Run(interpretation, subjects, out, false);
+    Run(verdict, subjects, out, false);
 }
 
 void StrictSubjectAggregation::Aggregate(
-      const Interpretation& interpretation,
+      const Verdict& verdict,
       [[maybe_unused]] const SubjectRegistry& registry,
       [[maybe_unused]] SubjectId input,
       std::span<const SubjectDecision> subjects,
-      InterpretationDecision& out) const
+      VerdictDecision& out) const
 {
-    Run(interpretation, subjects, out, true);
+    Run(verdict, subjects, out, true);
 }
 
-// ---- Interpretation ---------------------------------------------------------------------------------------------------
+// ---- Verdict ---------------------------------------------------------------------------------------------------
 
-void Interpretation::SetDefault()
+void Verdict::SetDefault()
 {
     outcomes.labels            = { "Inconclusive" };
     outcomes.inconclusiveIndex = 0;
@@ -235,7 +234,7 @@ void Interpretation::SetDefault()
     aggregation = SubjectAggregationKind::Default;
 }
 
-bool Interpretation::Compare(ComparisonOperator op, double certainty, double value)
+bool Verdict::Compare(ComparisonOperator op, double certainty, double value)
 {
     switch (op) {
     case ComparisonOperator::GreaterEqual:
@@ -250,7 +249,7 @@ bool Interpretation::Compare(ComparisonOperator op, double certainty, double val
     return false;
 }
 
-const LabelCondition* Interpretation::ConditionOf(uint8 outcome) const
+const LabelCondition* Verdict::ConditionOf(uint8 outcome) const
 {
     for (const auto& l : labels)
         if (l.outcome == outcome)
@@ -258,7 +257,7 @@ const LabelCondition* Interpretation::ConditionOf(uint8 outcome) const
     return nullptr;
 }
 
-const SubjectAggregationInterface& Interpretation::DefaultHook() const
+const SubjectAggregationInterface& Verdict::DefaultHook() const
 {
     static const DefaultSubjectAggregation defaultAggregation;
     static const StrictSubjectAggregation strictAggregation;
@@ -267,7 +266,7 @@ const SubjectAggregationInterface& Interpretation::DefaultHook() const
     return defaultAggregation;
 }
 
-SubjectDecision Interpretation::InterpretSubject(
+SubjectDecision Verdict::LabelOf(
       const AssertionBase& gamma, const Signature& signature, [[maybe_unused]] const ConstantPool& pool, SubjectId y, ConstantId yConstant) const
 {
     SubjectDecision d;
@@ -329,9 +328,9 @@ SubjectDecision Interpretation::InterpretSubject(
     return d;
 }
 
-InterpretationDecision Interpretation::NotEvaluated(SubjectId x) const
+VerdictDecision Verdict::NotEvaluated(SubjectId x) const
 {
-    InterpretationDecision d;
+    VerdictDecision d;
     d.outcome  = outcomes.Inconclusive();
     d.reason   = InconclusiveReason::NotEvaluated;
     d.input    = x;
@@ -339,7 +338,7 @@ InterpretationDecision Interpretation::NotEvaluated(SubjectId x) const
     return d;
 }
 
-InterpretationDecision Interpretation::Interpret(
+VerdictDecision Verdict::Decide(
       const AssertionBase& gamma,
       const Signature& signature,
       const ConstantPool& pool,
@@ -358,7 +357,7 @@ InterpretationDecision Interpretation::Interpret(
     std::vector<SubjectDecision> subjects;
     subjects.reserve(ids.size());
     for (const auto id : ids)
-        subjects.push_back(InterpretSubject(gamma, signature, pool, id, registry.Get(id).constant));
+        subjects.push_back(LabelOf(gamma, signature, pool, id, registry.Get(id).constant));
 
     (hook ? *hook : DefaultHook()).Aggregate(*this, registry, x, subjects, out);
 
@@ -371,11 +370,11 @@ InterpretationDecision Interpretation::Interpret(
     out.settled    = false;
     if (out.conclusive) {
         out.reason       = InconclusiveReason::None;
-        out.blockedLabel = InterpretationDecision::NO_LABEL;
+        out.blockedLabel = VerdictDecision::NO_LABEL;
     } else if (out.reason == InconclusiveReason::None || out.reason == InconclusiveReason::NotEvaluated || out.reason == InconclusiveReason::Provisional) {
         out.reason = InconclusiveReason::NoLabelSatisfied;
     }
-    // the settlement check: I(K) = cand(K) when it is conclusive and settle(cand) = immediate or Exhausted(Gamma), else
+    // the settlement check: Verdict(K) = cand(K) when it is conclusive and settle(cand) = immediate or Exhausted(Gamma), else
     // Inconclusive (a label without a condition, possible only through a custom hook, settles immediately)
     out.candidate = out.outcome;
     if (out.conclusive) {

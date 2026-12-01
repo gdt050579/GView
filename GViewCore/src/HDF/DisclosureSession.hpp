@@ -6,7 +6,7 @@
 
 #include "DisclosureTrace.hpp"
 #include "Entailment.hpp"
-#include "Interpretation.hpp"
+#include "Verdict.hpp"
 #include "SubjectRegistry.hpp"
 
 namespace GView::HDF
@@ -16,10 +16,10 @@ std::string_view StopReasonName(StopReason reason);
 
 class DisclosureSession;
 
-// pi: when the process stops by itself. After every transition the session evaluates I on K_i+1 and asks the policy.
-//   Conclusive (default): stop as soon as I(K_i) is in Omega_c, i.e. the candidate outcome is conclusive and settled (a
-//                         label with settle = exhaustion settles only when Exhausted(Gamma_i): no non-repeatable action is
-//                         selectable; a conflict is not a stop: the outcome is Inconclusive)
+// pi: when the process stops by itself. After every transition the session evaluates Verdict on K_i+1 and asks the policy.
+//   Conclusive (default): stop as soon as Verdict(K_i) is in Omega_c, i.e. the candidate outcome is conclusive and settled (a
+//                         label with settle = exhaustion settles only when Exhausted(Gamma_i): no non-repeatable action a
+//                         tool can execute is selectable; a conflict is not a stop: the outcome is Inconclusive)
 //   Manual:               never stop by itself (the analyst stops)
 //   Exhaustive:           stop (freeze the session) when the exploration is exhausted (stop reason PolicyLimit; it is
 //                         NoSelectableActions when nothing at all is selectable)
@@ -32,8 +32,8 @@ std::optional<StoppingPolicyKind> StoppingPolicyKindFromName(std::string_view na
 
 // a custom policy: a stop reason stops the process, nullopt lets it continue
 struct StoppingPolicyInterface {
-    virtual std::optional<StopReason> ShouldStop(const DisclosureSession& session, const InterpretationDecision& decision) const = 0;
-    virtual ~StoppingPolicyInterface()                                                                                           = default;
+    virtual std::optional<StopReason> ShouldStop(const DisclosureSession& session, const VerdictDecision& decision) const = 0;
+    virtual ~StoppingPolicyInterface()                                                                                    = default;
 };
 
 struct StoppingPolicy {
@@ -80,7 +80,7 @@ class DisclosureSession
     const uint32 index;
     const Signature& signature;
     const Specification& specification;
-    const Interpretation& interpretation;
+    const Verdict& verdict;
     ConstantPool& pool;
     SubjectRegistry& registry;
     SessionHost* host;
@@ -110,7 +110,7 @@ class DisclosureSession
     SubjectId pendingSubject{ INVALID_SUBJECT_ID }; // created by the running step, waiting for its window
     KnowledgeState initialState;                    // Gamma_0
     StopReason stopReason{ StopReason::None };
-    InterpretationDecision lastDecision; // I(Gamma_i, tau_X) after the last transition (or the stop)
+    VerdictDecision lastDecision; // Verdict(Gamma_i, tau_X) after the last transition (or the stop)
     bool decisionValid{ false };
     bool stepInProgress{ false };
     bool finished{ false };
@@ -131,7 +131,7 @@ class DisclosureSession
           uint32 index,
           const Signature& signature,
           const Specification& specification,
-          const Interpretation& interpretation,
+          const Verdict& verdict,
           ConstantPool& pool,
           SubjectRegistry& registry,
           SessionHost* host,
@@ -234,7 +234,7 @@ class DisclosureSession
     {
         return pendingCount;
     }
-    // the executors changed outside a transition (a window closed): recount the pending actions and re-interpret K_i
+    // the executors changed outside a transition (a window closed): recount the pending actions and decide Verdict(K_i) again
     void RefreshExecutability();
     inline bool IsCompleted(GroundActionId beta) const
     {
@@ -261,8 +261,8 @@ class DisclosureSession
     {
         return stepInProgress;
     }
-    // I(Gamma_i, tau_X) evaluated after the last transition and on Finish (Inconclusive / NotEvaluated before the first one)
-    inline const InterpretationDecision& LastDecision() const
+    // Verdict(Gamma_i, tau_X) evaluated after the last transition and on Finish (Inconclusive / NotEvaluated before the first one)
+    inline const VerdictDecision& LastDecision() const
     {
         return lastDecision;
     }
@@ -298,9 +298,9 @@ class DisclosureSession
     {
         return specification;
     }
-    inline const Interpretation& GetInterpretation() const
+    inline const Verdict& GetVerdict() const
     {
-        return interpretation;
+        return verdict;
     }
     inline const ConstantPool& Pool() const
     {

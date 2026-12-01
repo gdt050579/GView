@@ -71,7 +71,7 @@ const std::string HAND_WRITTEN = R"J({
     { "name": "Typed", "body": [ "HasSection(x, n, s)" ], "head": "SectionInfo(x, n, s, 3, \"tag\", true, 2.5)" }
   ],
   "action_rules": [ { "name": "Connections", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" } ],
-  "interpretation": { "outcomes": [ "Malicious" ],
+  "verdict": { "outcomes": [ "Malicious" ],
                       "labels": [ { "outcome": "Malicious", "propagate": true, "clauses": [ { "present": "HasMaliciousness", "op": ">=", "value": 0.7 } ] } ] },
   "stopping": { "policy": "conclusive", "max_steps": 0 }
 })J";
@@ -228,8 +228,8 @@ TEST_CASE("hdf: tooling augment merge rules", "[hdf][tooling]")
     for (auto it = out.begin(); it != out.end(); ++it)
         keys.push_back(it.key());
     REQUIRE(
-          keys == std::vector<std::string>{
-                        "description", "sorts", "predicates", "verdicts", "assertion_rules", "action_rules", "interpretation", "stopping", "actions" });
+          keys ==
+          std::vector<std::string>{ "description", "sorts", "predicates", "verdicts", "assertion_rules", "action_rules", "verdict", "stopping", "actions" });
     std::vector<std::string> ruleKeys;
     for (auto it = out["assertion_rules"][0].begin(); it != out["assertion_rules"][0].end(); ++it)
         ruleKeys.push_back(it.key());

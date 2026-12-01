@@ -313,7 +313,7 @@ DisclosureSession& Engine::NewSession()
           static_cast<uint32>(sessions.size()),
           spec->signature,
           spec->specification,
-          spec->interpretation,
+          spec->verdict,
           spec->pool,
           registry,
           this,

@@ -106,7 +106,7 @@ Where <command> is on of:
 Hybrid Disclosure Framework (HDF.json, see docs/source/hdf.rst):
    hdf validate [file] [--json]
                             Checks the specification (sorts, rules, verdicts,
-                            interpretation) and its drift against the vocabulary
+                            verdict) and its drift against the vocabulary
                             declared by the installed plugins (RegisterPlugin).
                             Exit code 0 when there is no error.
                             Ex: 'GView hdf validate HDF.json'

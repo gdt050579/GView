@@ -4,7 +4,7 @@
 //   Subject - the subject tree (ExtractedFrom), each subject with its assertions (den, expl) and its selectable actions
 //   Actions - the disclosure trace, one row per transition
 //   Summary - the LLM selection assistant over Selectable(Gamma_i) (never executes by itself)
-//   Report  - the explanation E of I(Gamma_i, tau) and the derivation tree of the selected assertion
+//   Report  - the explanation E of Verdict(Gamma_i, tau) and the derivation tree of the selected assertion
 
 #include "Engine.hpp"
 #include "SummaryAssistant.hpp"

@@ -130,15 +130,15 @@ std::string Denotation::CertaintySuffix(double certainty)
     return certainty < 1.0 ? " @ " + Number(certainty) : std::string();
 }
 
-Explanation Explanation::Build(const DisclosureSession& session, const Interpretation& interpretation, SubjectId root)
+Explanation Explanation::Build(const DisclosureSession& session, const Verdict& verdict, SubjectId root)
 {
     Explanation e;
-    e.session    = &session;
-    e.root       = root;
-    e.decision   = interpretation.Interpret(session.Gamma(), session.GetSignature(), session.Pool(), session.Registry(), root, session.PendingCount());
-    e.outcome    = std::string(interpretation.outcomes.Label(e.decision.outcome));
-    e.stopReason = session.CurrentStopReason();
-    e.finalState = session.State();
+    e.session              = &session;
+    e.root                 = root;
+    e.decision             = verdict.Decide(session.Gamma(), session.GetSignature(), session.Pool(), session.Registry(), root, session.PendingCount());
+    e.outcome              = std::string(verdict.outcomes.Label(e.decision.outcome));
+    e.stopReason           = session.CurrentStopReason();
+    e.finalState           = session.State();
     const bool provisional = e.decision.reason == InconclusiveReason::Provisional;
     if (!e.decision.conclusive && !provisional)
         return e;
@@ -146,7 +146,7 @@ Explanation Explanation::Build(const DisclosureSession& session, const Interpret
     // is provisional), for the deciding subject
     const uint8 winner    = e.decision.candidate.index;
     const auto* deciding  = e.decision.FindSubject(e.decision.deciding);
-    const auto* condition = interpretation.ConditionOf(winner);
+    const auto* condition = verdict.ConditionOf(winner);
     const auto* label     = deciding ? deciding->FindLabel(winner) : nullptr;
     if (!condition || !label)
         return e;
@@ -221,42 +221,41 @@ namespace
         return "certainty: " + composed + " = min(" + values + ") = " + Number(session.Gamma().Certainty(a));
     }
 
-    std::string LabelList(const Interpretation& interpretation, std::span<const uint8> labels)
+    std::string LabelList(const Verdict& verdict, std::span<const uint8> labels)
     {
         std::string text;
         for (const auto l : labels)
-            text += (text.empty() ? "" : ", ") + std::string(interpretation.outcomes.Label({ l }));
+            text += (text.empty() ? "" : ", ") + std::string(verdict.outcomes.Label({ l }));
         return text;
     }
 
     // "label(Y) = <label>" (+ the reason when Inconclusive)
-    std::string SubjectOutcome(const Interpretation& interpretation, const SubjectRegistry& registry, const SubjectDecision& d)
+    std::string SubjectOutcome(const Verdict& verdict, const SubjectRegistry& registry, const SubjectDecision& d)
     {
-        std::string text = "label(" + SubjectName(registry, d.subject) + ") = " + std::string(interpretation.outcomes.Label(d.outcome));
-        if (!interpretation.outcomes.IsConclusive(d.outcome))
+        std::string text = "label(" + SubjectName(registry, d.subject) + ") = " + std::string(verdict.outcomes.Label(d.outcome));
+        if (!verdict.outcomes.IsConclusive(d.outcome))
             text += " (" + std::string(InconclusiveReasonName(d.reason)) + ")";
         return text;
     }
 
     // "  <Label> holds for Y:" + one line per clause
-    std::string HoldingCondition(
-          const DisclosureSession& session, const Interpretation& interpretation, const SubjectDecision& subject, const LabelCondition& condition)
+    std::string HoldingCondition(const DisclosureSession& session, const Verdict& verdict, const SubjectDecision& subject, const LabelCondition& condition)
     {
         const auto* label = subject.FindLabel(condition.outcome);
         if (!label)
             return {};
         std::string text =
-              std::string(interpretation.outcomes.Label({ condition.outcome })) + " holds for " + SubjectName(session.Registry(), subject.subject) + ":\n";
+              std::string(verdict.outcomes.Label({ condition.outcome })) + " holds for " + SubjectName(session.Registry(), subject.subject) + ":\n";
         for (const auto& eval : label->clauses)
             if (eval.clause < condition.clauses.size())
-                text += "  " + ExplanationFormatter::ClauseText(session, interpretation, subject, condition.clauses[eval.clause], eval) + "\n";
+                text += "  " + ExplanationFormatter::ClauseText(session, verdict, subject, condition.clauses[eval.clause], eval) + "\n";
         return text;
     }
 } // namespace
 
 std::string ExplanationFormatter::ClauseText(
       const DisclosureSession& session,
-      [[maybe_unused]] const Interpretation& interpretation,
+      [[maybe_unused]] const Verdict& verdict,
       const SubjectDecision& subject,
       const Clause& clause,
       const ClauseEvaluation& eval)
@@ -280,9 +279,9 @@ std::string ExplanationFormatter::ClauseText(
     return statement + " [fails: " + atom + " @ " + Number(eval.certainty) + " " + op + " present]";
 }
 
-std::string ExplanationFormatter::DecisionSummary(const InterpretationDecision& d, const Interpretation& interpretation, const SubjectRegistry& registry)
+std::string ExplanationFormatter::DecisionSummary(const VerdictDecision& d, const Verdict& verdict, const SubjectRegistry& registry)
 {
-    std::string text(interpretation.outcomes.Label(d.outcome));
+    std::string text(verdict.outcomes.Label(d.outcome));
     if (d.conclusive) {
         if (d.settle == SettleMode::Exhaustion)
             text += " (conclusive, settled: the exploration is exhausted";
@@ -293,14 +292,14 @@ std::string ExplanationFormatter::DecisionSummary(const InterpretationDecision& 
         return text + ")";
     }
     if (d.reason == InconclusiveReason::Conflict)
-        return text + " (conflict: " + LabelList(interpretation, d.conflictingLabels) + ")";
+        return text + " (conflict: " + LabelList(verdict, d.conflictingLabels) + ")";
     if (d.reason == InconclusiveReason::Provisional)
-        return text + " (provisional " + std::string(interpretation.outcomes.Label(d.candidate)) + ": settles at exhaustion, " +
-               std::to_string(d.pendingCount) + " non-repeatable action(s) not executed)";
+        return text + " (provisional " + std::string(verdict.outcomes.Label(d.candidate)) + ": settles at exhaustion, " + std::to_string(d.pendingCount) +
+               " non-repeatable action(s) not executed)";
     return text + " (" + std::string(InconclusiveReasonName(d.reason)) + ")";
 }
 
-std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const Interpretation& interpretation)
+std::string ExplanationFormatter::VerdictStep(const Explanation& e, const Verdict& verdict)
 {
     const auto& d = e.decision;
     if (!e.session)
@@ -309,10 +308,10 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
     const auto& registry = session.Registry();
     const auto* x        = d.FindSubject(d.input);
     if (!x)
-        return "I(" + SubjectName(registry, d.input) + ") = " + e.outcome + " (" + std::string(InconclusiveReasonName(d.reason)) +
+        return "Verdict(" + SubjectName(registry, d.input) + ") = " + e.outcome + " (" + std::string(InconclusiveReasonName(d.reason)) +
                ")\ncore stop reason: " + std::string(StopReasonName(e.stopReason));
 
-    std::string text = SubjectOutcome(interpretation, registry, *x) + "\n";
+    std::string text = SubjectOutcome(verdict, registry, *x) + "\n";
     const auto* y    = d.FindSubject(d.deciding);
     if (d.conclusive) {
         if (y && y != x) {
@@ -320,11 +319,11 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
             std::string along;
             for (size_t i = d.provenancePath.size(); i-- > 0;)
                 along += SubjectName(registry, d.provenancePath[i]) + (i > 0 ? " -> " : "");
-            text += SubjectOutcome(interpretation, registry, *y) + ", propagated to " + SubjectName(registry, d.input) + " along " + along + "\n";
+            text += SubjectOutcome(verdict, registry, *y) + ", propagated to " + SubjectName(registry, d.input) + " along " + along + "\n";
         }
-        if (const auto* condition = interpretation.ConditionOf(d.outcome.index); condition && y)
-            text += HoldingCondition(session, interpretation, *y, *condition);
-        text += "=> " + e.outcome + " (aggregation over subjects: " + std::string(SubjectAggregationKindName(interpretation.aggregation)) + ")";
+        if (const auto* condition = verdict.ConditionOf(d.outcome.index); condition && y)
+            text += HoldingCondition(session, verdict, *y, *condition);
+        text += "=> " + e.outcome + " (aggregation over subjects: " + std::string(SubjectAggregationKindName(verdict.aggregation)) + ")";
         // a label that settles at exhaustion is given only once no non-repeatable action is selectable (such an action may
         // still disclose the evidence one of its absence clauses excludes)
         if (d.settle == SettleMode::Exhaustion)
@@ -335,13 +334,13 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
     if (d.reason == InconclusiveReason::Provisional) {
         // the candidate outcome is conclusive but not settled: the condition it satisfied and the non-repeatable actions
         // that were not executed (the exploration the label requires)
-        const std::string label(interpretation.outcomes.Label(d.candidate));
+        const std::string label(verdict.outcomes.Label(d.candidate));
         text += "reason: provisional candidate outcome " + label + " (it settles at exhaustion and " + std::to_string(d.pendingCount) +
                 " non-repeatable action(s) are not executed: exploration incomplete)\n";
         if (y && y != x)
-            text += SubjectOutcome(interpretation, registry, *y) + "\n";
-        if (const auto* condition = interpretation.ConditionOf(d.candidate.index); condition && y)
-            text += HoldingCondition(session, interpretation, *y, *condition);
+            text += SubjectOutcome(verdict, registry, *y) + "\n";
+        if (const auto* condition = verdict.ConditionOf(d.candidate.index); condition && y)
+            text += HoldingCondition(session, verdict, *y, *condition);
         text += "non-repeatable actions not executed:\n";
         size_t shown = 0;
         for (const auto beta : session.Selectable()) {
@@ -355,40 +354,39 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
             shown++;
         }
     } else if (d.reason == InconclusiveReason::Conflict) {
-        text += "reason: conflict (" + LabelList(interpretation, d.conflictingLabels) + ")";
+        text += "reason: conflict (" + LabelList(verdict, d.conflictingLabels) + ")";
         if (y && y != x)
-            text += " on " + SubjectName(registry, y->subject) + " (" + std::string(SubjectAggregationKindName(interpretation.aggregation)) +
+            text += " on " + SubjectName(registry, y->subject) + " (" + std::string(SubjectAggregationKindName(verdict.aggregation)) +
                     " aggregation over subjects)";
         text += "\n";
         // every label in conflict with the first subject (pre-order) it holds for
         for (const auto l : d.conflictingLabels) {
-            const auto* condition = interpretation.ConditionOf(l);
+            const auto* condition = verdict.ConditionOf(l);
             if (!condition)
                 continue;
             for (const auto& s : d.subjects)
                 if (const auto* label = s.FindLabel(l); label && label->holds) {
-                    text += HoldingCondition(session, interpretation, s, *condition);
+                    text += HoldingCondition(session, verdict, s, *condition);
                     break;
                 }
         }
     } else {
         text += "reason: " + std::string(InconclusiveReasonName(d.reason)) + "\n";
         // strict aggregation: the label of X is blocked by an absence clause that fails on a derived subject
-        if (d.blockedLabel != InterpretationDecision::NO_LABEL && y && y != x)
-            if (const auto* condition = interpretation.ConditionOf(d.blockedLabel); condition)
+        if (d.blockedLabel != VerdictDecision::NO_LABEL && y && y != x)
+            if (const auto* condition = verdict.ConditionOf(d.blockedLabel); condition)
                 if (const auto* label = y->FindLabel(d.blockedLabel); label)
                     for (const auto& eval : label->clauses)
                         if (eval.clause < condition->clauses.size() && condition->clauses[eval.clause].kind == ClauseKind::Absent && !eval.holds) {
-                            text += "  " + std::string(interpretation.outcomes.Label({ d.blockedLabel })) + " holds for " + SubjectName(registry, d.input) +
+                            text += "  " + std::string(verdict.outcomes.Label({ d.blockedLabel })) + " holds for " + SubjectName(registry, d.input) +
                                     " but is blocked on " + SubjectName(registry, y->subject) +
-                                    " (strict aggregation over subjects): " + ClauseText(session, interpretation, *y, condition->clauses[eval.clause], eval) +
-                                    "\n";
+                                    " (strict aggregation over subjects): " + ClauseText(session, verdict, *y, condition->clauses[eval.clause], eval) + "\n";
                             break;
                         }
         // the first failed clause of every label: for X, and for every subject of the tree when the label propagates (it
         // would hold for X if it held for any of them)
-        for (const auto& condition : interpretation.labels) {
-            const std::string name(interpretation.outcomes.Label({ condition.outcome }));
+        for (const auto& condition : verdict.labels) {
+            const std::string name(verdict.outcomes.Label({ condition.outcome }));
             const bool perSubject = condition.propagate && d.subjects.size() > 1;
             if (perSubject)
                 text += "  " + name + " (propagating) fails for all " + std::to_string(d.subjects.size()) + " subjects of the provenance tree:\n";
@@ -406,11 +404,11 @@ std::string ExplanationFormatter::InterpretationStep(const Explanation& e, const
                     text += "    ... (" + std::to_string(d.subjects.size() - shown) + " more)\n";
                     break;
                 }
-                text += (perSubject ? "    " : "  " + name + ": ") + ClauseText(session, interpretation, s, condition.clauses[eval.clause], eval) + "\n";
+                text += (perSubject ? "    " : "  " + name + ": ") + ClauseText(session, verdict, s, condition.clauses[eval.clause], eval) + "\n";
                 shown++;
             }
         }
-        if (interpretation.labels.empty())
+        if (verdict.labels.empty())
             text += "  (the specification declares no label condition)\n";
     }
     text += "core stop reason: " + std::string(StopReasonName(e.stopReason));
@@ -482,7 +480,7 @@ std::string ExplanationFormatter::TraceTable(const DisclosureSession& session)
     return text;
 }
 
-std::string ExplanationFormatter::ToMarkdown(const Explanation& e, const Interpretation& interpretation)
+std::string ExplanationFormatter::ToMarkdown(const Explanation& e, const Verdict& verdict)
 {
     if (!e.session)
         return "No disclosure session.";
@@ -493,7 +491,7 @@ std::string ExplanationFormatter::ToMarkdown(const Explanation& e, const Interpr
     md += "# HDF explanation: " + rootName + "\n\n";
     md += "## Outcome\n" + e.outcome + "  (|Gamma_n| = " + std::to_string(e.finalState.assertionCount) + ", " + std::to_string(session.Trace().ActionCount()) +
           " action step(s))\n\n";
-    md += "## Interpretation\n" + InterpretationStep(e, interpretation) + "\n\n";
+    md += "## Verdict\n" + VerdictStep(e, verdict) + "\n\n";
     if (!e.witnesses.empty()) {
         md += "## Verdict assertions\n";
         for (const auto& [a, tree] : e.witnesses) {

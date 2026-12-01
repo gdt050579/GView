@@ -4,8 +4,8 @@ Hybrid Disclosure Framework (HDF)
 The Hybrid Disclosure Framework drives an analysis as a *disclosure process*: GView (the tool *T*) discloses ground
 assertions about the analysed artifact, a rule set derives new assertions (and how certain they are) and offers
 the actions that make sense next, the analyst selects one, its execution discloses more, and so on until the
-interpretation is conclusive and settled, the analyst stops, nothing is selectable, or another stopping policy applies. The
-interpretation maps what was learned to an outcome (``Malicious``, ``Benign`` or ``Inconclusive``) and an explanation shows
+verdict is conclusive and settled, the analyst stops, nothing is selectable, or another stopping policy applies. The
+*verdict* draws the outcome from what was learned (``Malicious``, ``Benign`` or ``Inconclusive``) and an explanation shows
 *why*: the clauses of the label that holds and the verdict assertions that satisfy them with their certainty, their
 derivation trees down to what the plugins observed (with the strength of every rule and the certainty of every premise),
 the provenance of the deciding subject and the trace of the executed actions (or, for ``Inconclusive``, which clause
@@ -13,7 +13,7 @@ failed, which labels conflict, or which candidate outcome was still provisional 
 
 ::
 
-   (X, H) --disclosure process--> (K_n, tau_X) --interpretation--> (outcome, explanation)
+   (X, H) --disclosure process--> (K_n, tau_X) --verdict--> (outcome, explanation)
 
 * ``X`` is the input subject (the file opened in a top-level window); every object extracted from it (an archive member,
   a connection of a capture, a selected range) is a *subject* of the same disclosure session.
@@ -65,9 +65,9 @@ Actions
    ``Done_a`` is already known; the analyst chooses from ``Selectable = Enabled \ Completed``. ``Done_a`` is added only when
    the execution succeeds: a failed or cancelled execution is recorded in the trace and the action stays selectable.
 
-Verdicts and interpretation
+Verdict predicates and the verdict
    Verdict predicates ``V`` have the arity ``Subject`` (``HasMaliciousness(x)``, ``HasBenignity(x)``); they are the only
-   predicates the interpretation reads, and what it reads is the certainty of the verdict assertion: a verdict rule
+   predicates the verdict reads, and what it reads is the certainty of the verdict assertion: a verdict rule
    ``..., UsesNetworkAPIs(x) |-_0.75 HasMaliciousness(x)`` derives ``HasMaliciousness(s5) @ 0.75``. Rules never compare
    certainties and the core never reads a threshold. The outcome set is ``Omega = Omega_c u {Inconclusive}``: ``HDF.json``
    declares only the conclusive labels ``Omega_c``, each with a *condition* that is a conjunction of clauses over the
@@ -75,9 +75,9 @@ Verdicts and interpretation
 
    * presence ``V(Y) present and mu(V(Y)) OP t`` and absence ``no V(Y) present with mu(V(Y)) OP t``, ``OP`` in ``>=``,
      ``>``, ``<=``, ``<``. An absence clause also holds when ``V(Y)`` is absent (absent is not "present at certainty 0").
-     Absence is evaluated by the interpretation on ``K_n`` (it is not negation in the rules).
+     Absence is evaluated by the verdict on ``K_n`` (it is not negation in the rules).
    * There is one assertion per verdict predicate and subject: the uncertainty model has already aggregated every derivation
-     of ``V(Y)`` into ``mu(V(Y))``, so the interpretation has nothing left to combine.
+     of ``V(Y)`` into ``mu(V(Y))``, so the verdict has nothing left to combine.
    * ``label(Y)``: exactly one label holds: that label; no label holds: ``Inconclusive`` (no label satisfied); more than
      one: ``Inconclusive`` (conflict). Labels are evaluated in declaration order; there is no priority order.
    * Across the provenance tree of ``X`` (``X`` and every subject extracted from it): a label with ``"propagate": true``
@@ -97,7 +97,7 @@ Verdicts and interpretation
      *provisional*, and the report then names it, the condition it satisfied and the non-repeatable actions not executed.
 
    ``Inconclusive`` is added by the framework: it cannot be declared and has no condition; ``inconclusive_alias`` only
-   changes its display name. By default the process stops as soon as the interpretation is conclusive *and settled*
+   changes its display name. By default the process stops as soon as the verdict is conclusive *and settled*
    (``stopping.policy = conclusive``); a derived verdict assertion alone never stops it, a provisional candidate does not
    stop it, and a conflict is not a stop. An analysis stopped (by the analyst or by ``max_steps``) while ``Benign`` is
    provisional ends ``Inconclusive``. When nothing is selectable the loop over the actions has ended: the report gives ``no selectable actions``
@@ -125,7 +125,7 @@ JSON does not allow comments; use ``"description"`` keys (they are ignored).
                           { "name": "SuspiciousInjection", "body": [ "IndicatesInjection(x)" ],
                             "head": "HasMaliciousness(x)", "strength": 0.60 } ],
      "action_rules":    [ { "name": "ConnectionsOfCapture", "body": [ "IsPCAP(x)" ], "head": "CheckConnections(x)" } ],
-     "interpretation": {
+     "verdict": {
        "outcomes": [ "Malicious", "Benign" ],
        "inconclusive_alias": "Unknown",
        "labels": [
@@ -139,12 +139,13 @@ JSON does not allow comments; use ``"description"`` keys (they are ignored).
      "stopping": { "policy": "conclusive", "max_steps": 0 }
    }
 
-``interpretation.outcomes`` must not contain ``Inconclusive`` (in any case) and a label condition cannot name it;
+``verdict.outcomes`` must not contain ``Inconclusive`` (in any case) and a label condition cannot name it;
 the keys of the earlier interpretation and stopping schema (including ``combination``) are rejected with a pointer to
-the new keys. Every clause names a verdict predicate with exactly one of ``present``/``absent``; ``settle`` is
+the new keys, and so is the section's earlier name ``interpretation`` (the HDF chapter renamed the interpretation to the
+verdict; the content is the same, move it under ``verdict``). Every clause names a verdict predicate with exactly one of ``present``/``absent``; ``settle`` is
 ``immediate`` or ``exhaustion``. ``strength`` must be a number in ``(0, 1]``; the ``support`` section of an earlier
 schema (the propagation profile) is rejected. ``stopping.policy`` is ``conclusive`` (default: stop when the
-interpretation is conclusive, i.e. the candidate outcome is settled), ``manual`` (only the analyst stops) or ``exhaustive``
+verdict is conclusive, i.e. the candidate outcome is settled), ``manual`` (only the analyst stops) or ``exhaustive``
 (freeze the session once the exploration is exhausted); ``max_steps > 0`` stops after that many executed actions whatever
 the policy.
 
@@ -154,7 +155,8 @@ the policy.
 Generated sections
 ~~~~~~~~~~~~~~~~~~
 
-Only ``sorts``, ``verdicts``, the rules, ``interpretation``, ``stopping`` and the ``Manual`` entries are written by hand.
+Only ``sorts``, ``verdicts`` (the verdict predicates), the rules, ``verdict``, ``stopping`` and the ``Manual`` entries are
+written by hand.
 Every ``predicates``/``actions`` entry has a ``generator`` list naming who produces it:
 
 ========================  ==================================================================================
@@ -176,7 +178,7 @@ Command line
 ------------
 
 ``GView hdf validate [file] [--json]``
-   Checks the specification (sorts, arities, ill-sorted terms, unsafe rules, verdict arities, outcome set, interpretation,
+   Checks the specification (sorts, arities, ill-sorted terms, unsafe rules, verdict arities, outcome set, verdict,
    unique rule names), the generator lists and the drift against the installed modules: a symbol declared by a module but
    missing from the file, a generator that no longer declares a symbol, arity/sort differences (errors), denotation or
    generator-list differences, unused predicates and actions that only ``Manual`` can produce (warnings). Exit code 0 when
@@ -210,13 +212,13 @@ The HDF window
 * **Summary**: ``Ctrl+R`` asks the configured smart assistant to summarise ``Gamma_i`` and recommend actions *by number*
   from ``Selectable(Gamma_i)``; ``Ctrl+E`` executes the first recommended action that is still selectable. The assistant
   never executes anything by itself and cannot add actions or rules. Disabled when the course policy disables LLM hints.
-* **Report**: the explanation of the current interpretation (outcome; ``label`` of the input and of the deciding subject;
+* **Report**: the explanation of the current verdict (outcome; ``label`` of the input and of the deciding subject;
   one line per clause of the label that holds, such as ``HasMaliciousness(payload.exe) @ 0.75 >= 0.70 [holds]``, or the
   reason of ``Inconclusive``; the verdict assertions with their rules, premises, the composition of their certainty
   (``certainty: 0.75 (x) 1.00 (x) 1.00 (x) 1.00 = min(0.75, 1.00, 1.00, 1.00) = 0.75``) and derivation trees, whose leaves
   are the directly disclosed assertions with the action that reported them and the assertions that enabled it; provenance
   path; trace with what every step returned; stop reason) and the derivation tree of the assertion selected in the
-  Subject tab. The status line shows the interpretation the session computed after its last transition, e.g.
+  Subject tab. The status line (``Verdict: ...``) shows the verdict the session computed after its last transition, e.g.
   ``Malicious (conclusive, via payload.exe)``, ``Benign (conclusive, settled: the exploration is exhausted)``,
   ``Unknown (provisional Benign: settles at exhaustion, 2 non-repeatable action(s) not executed)``,
   ``Unknown (no label satisfied)`` or ``Unknown (conflict: Malicious, Benign)``.
