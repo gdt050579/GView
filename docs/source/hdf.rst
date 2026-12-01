@@ -311,27 +311,34 @@ the actions it owns through ``GView::HDF::ActionExecutorInterface``. A PCAP-size
   child of ``c``.
 * The other shipped actions and their tools:
 
-  ========================  ===============================  ======================================================================
-  Action                    Tool                             Discloses
-  ========================  ===============================  ======================================================================
-  ``CheckMacros(x)``        ZIP (.docx/.docm), DOC           ``HasMacros(x)`` when the document has a VBA project
-                                                             (``word/vbaProject.bin`` or a part declared as a VBA project in
-                                                             ``[Content_Types].xml``; the modules of the compound file)
-  ``CheckScripts(x)``       ZIP (.docx/.docm)                ``HasScript(x)`` when the package stores a script file (``.js``,
-                                                             ``.vbs``, ``.ps1``, ``.bat``, ``.hta``, ...) or an embedded OLE
-                                                             object (``word/embeddings/*.bin``) packages one; no tool yet for a
-                                                             Word 97-2003 document
-  ``CheckBase64(x)``        the engine (any subject with     ``IsBase64(x)`` when the content is base64 text (read as a
-                            an open window)                  stream; hex-only or letter-only text is not taken for base64)
-  ``DecodeBase64(x)``       the engine                       a new subject ``x (base64 decoded)`` extracted from ``x``, opened in its
-                                                             own window (its type plugin discloses into the same step); at most
-                                                             64 MiB of base64 text; fails when no window opens
-  ``CheckSuspicDetails(x)`` PE                               ``ContainsDomain(x, "http://host")`` (or ``https://``, the host as
-                                                             written) for the URLs of its strings,
-                                                             ``UsesCryptoWallets(x)`` (wallet files and folders named in its
-                                                             strings), ``UsesNetworkAPIs(x)`` (imports from ws2_32, wsock32,
-                                                             wininet, winhttp, urlmon); the first 64 MiB are scanned
-  ========================  ===============================  ======================================================================
+  .. list-table::
+     :header-rows: 1
+     :widths: 20 22 58
+
+     * - Action
+       - Tool
+       - Discloses
+     * - ``CheckMacros(x)``
+       - ZIP (.docx/.docm), DOC
+       - ``HasMacros(x)`` when the document has a VBA project (``word/vbaProject.bin`` or a part declared as a VBA
+         project in ``[Content_Types].xml``; the modules of the compound file)
+     * - ``CheckScripts(x)``
+       - ZIP (.docx/.docm)
+       - ``HasScript(x)`` when the package stores a script file (``.js``, ``.vbs``, ``.ps1``, ``.bat``, ``.hta``, ...)
+         or an embedded OLE object (``word/embeddings/*.bin``) packages one; no tool yet for a Word 97-2003 document
+     * - ``CheckBase64(x)``
+       - the engine (any subject with an open window)
+       - ``IsBase64(x)`` when the content is base64 text (read as a stream; hex-only or letter-only text is not taken
+         for base64)
+     * - ``DecodeBase64(x)``
+       - the engine
+       - a new subject ``x (base64 decoded)`` extracted from ``x``, opened in its own window (its type plugin discloses
+         into the same step); at most 64 MiB of base64 text; fails when no window opens
+     * - ``CheckSuspicDetails(x)``
+       - PE
+       - ``ContainsDomain(x, "http://host")`` (or ``https://``, the host as written) for the URLs of its strings,
+         ``UsesCryptoWallets(x)`` (wallet files and folders named in its strings), ``UsesNetworkAPIs(x)`` (imports
+         from ws2_32, wsock32, wininet, winhttp, urlmon); the first 64 MiB are scanned
 
   An action that finds nothing still succeeds (``Done_a`` is added; no negative assertion).
 * A window that an executor opens after ``CreateSubject`` (``GView::App::OpenBuffer`` ...) is attached to that subject and
