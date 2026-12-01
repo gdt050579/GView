@@ -39,7 +39,7 @@ Instance::Instance(Reference<GView::Object> obj, Settings* _settings)
     queryInterface = nullptr;
     if (config.Loaded == false)
         config.Initialize(Cfg);
-    this->ColorMan.InitFromConfigColors(config.ConfigColors, HasFocus());
+    this->ColorMan.InitFromConfigColors(config.ConfigColors, HasFocus(), config.ThemeVersion);
     // this->selection.EnableMultiSelection(true);
 
     this->Cursor.lineInView    = 0;
@@ -201,6 +201,7 @@ std::optional<uint64> Instance::ResolveGoToText(std::string_view text, std::stri
 
 void Instance::PaintCursorInformation(AppCUI::Graphics::Renderer& renderer, uint32 width, uint32 height)
 {
+    RefreshColorsAfterThemeChange();
     renderer.Clear(' ', this->ColorMan.Colors.CursorNormal);
 
     if (Layout.textSize == 0)
@@ -1467,6 +1468,7 @@ bool Instance::WriteTextLineToChars(DrawLineInfo& dli)
 
 void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
 {
+    RefreshColorsAfterThemeChange();
     if (!MyLine.buttons.empty())
         MyLine.buttons.clear();
     if (!MyLine.bullets.empty())
@@ -1723,7 +1725,11 @@ void Instance::OnStart()
 
     // the role of the window in a course (before the cache: a solution window never reads nor writes it) and the work document it was
     // opened with (applied once the zones are analysed)
-    pendingWorkDocument = GView::Security::Learning::Hooks::TakePendingWorkDocument(obj, role);
+    // (a document queued before the view started - a local draft of resume where I left off - is kept when nothing was handed)
+    if (auto handed = GView::Security::Learning::Hooks::TakePendingWorkDocument(obj, role); handed.has_value()) {
+        pendingWorkDocument        = std::move(handed);
+        pendingWorkDocumentIsDraft = false;
+    }
     if (IsReadOnlyRole())
         replay->Suspend(true); // nothing of a solution window is recorded
 
@@ -2420,6 +2426,18 @@ LinePosition Instance::CursorDissasm::ToLinePosition() const
 void Instance::OnFocus()
 {
     ColorMan.OnGainedFocus();
+}
+
+void Instance::RegisterThemeColors()
+{
+    if (config.Loaded == false)
+        config.Initialize(*AppCUI::Application::GetAppConfig());
+}
+
+void Instance::RefreshColorsAfterThemeChange()
+{
+    if (ColorMan.ThemeVersion != config.ThemeVersion)
+        ColorMan.InitFromConfigColors(config.ConfigColors, HasFocus(), config.ThemeVersion);
 }
 
 void Instance::OnLoseFocus()

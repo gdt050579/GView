@@ -92,4 +92,8 @@ void OfferResumeCourseWork(std::string_view itemName, bool ask);
 // Saves the disassembly cache (names, comments, the replay journal) of a student's task window now: a window closed by GView
 // itself (Reset the task file) does not save it on its own
 void SaveTaskWindowCache(FileWindow* window);
+
+// The course work document of a student's task window (the one Save work to course sends), for the local draft of "resume
+// where I left off"; empty when it is not such a window or nothing is analysed yet
+std::string BuildDraftDocument(FileWindow* window, bool includeReplay);
 } // namespace GView::App::Course

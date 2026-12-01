@@ -582,6 +582,8 @@ namespace App
         constexpr int CHECK_FOR_UPDATES = 110000;
         constexpr int ABOUT             = 110001;
         constexpr int AVAILABLE_KEYS    = 110002;
+        constexpr int SHOW_TUTORIAL     = 110003;
+        constexpr int COURSE_GUIDE      = 110004; // the quick guide of Learning and Evaluation Mode
 
         constexpr int OPEN_FILE         = 120000;
         constexpr int OPEN_FOLDER       = 120001;
@@ -807,7 +809,6 @@ namespace App
         void ShowErrors();
         void ShowTutorial();
         void ShowAboutWindow();
-        void ShowChangeThemeWindow();
         void ShowRestrictedModeWindow();
         void ShowKeyboardShortcuts();
 
@@ -1109,9 +1110,16 @@ namespace App
         void ApplyKeyBindings(const Keys::Registry& registry);
     };
 
+    // registers the color categories of the viewers with the theme manager (BufferColors, LexicalColors, DissamColors), at
+    // start-up: the theme editor lists them, a kept theme saves them, and a built-in theme gives its own values for them
+    // whether or not such a view was opened yet (ViewerKeys.cpp)
+    void RegisterViewerThemeColors();
+
     // Learning and Evaluation Mode UI (LearningModeWindow.cpp / LearningSubmitDialog.cpp)
     // Course -> Course commands / Submit flag with no task window of the course focused: says how to open one
     void ShowNoCourseTaskWindowNotice();
+    // Help / Course -> Course quick guide: how to connect, find a problem, work on it, submit, and the keys that matter
+    void ShowCourseQuickGuide();
     // selectItem: the catalogue item to select once the catalogue is shown (the task window it was opened from); resetItem: then
     // reset its task file to the original (asks, closes its windows, downloads it again, replaces the local copy, reopens it)
     void ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect, std::string_view selectItem = {}, bool resetItem = false);

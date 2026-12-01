@@ -79,10 +79,15 @@ macOS and Linux terminals
 * *Terminal.app* sends ``Option+Left`` / ``Option+Right`` as ``Alt+B`` / ``Alt+F`` (the same bytes), so the replay keys
   ``Alt+Left`` / ``Alt+Right`` need a change of the profile's key list: edit ``⌥←`` and ``⌥→`` (*Send Text*), press
   ``Escape`` in the text field (it shows ``\033``), then type ``[1;3D`` for ``⌥←`` and ``[1;3C`` for ``⌥→``.
-* ``Shift+F5`` - ``Shift+F12``, ``Ctrl+H`` and the non-ASCII characters (letters of the keyboard layout such as ``ș`` or
-  ``ă``, and the characters ``Option`` types without *Use Option as Meta key*, such as ``ƒ``) need a GView built with an
-  AppCUI newer than 1.258.0: older versions read ``Shift+F5`` - ``Shift+F12`` as ``Escape``, ``Ctrl+H`` as ``Backspace``
-  and drop the non-ASCII characters.
+* ``Shift+F5`` - ``Shift+F12`` of *Terminal.app*, ``Ctrl+H`` and the non-ASCII characters (letters of the keyboard
+  layout such as ``ș`` or ``ă``, and the characters ``Option`` types without *Use Option as Meta key*, such as ``ƒ``)
+  work since GView uses AppCUI 1.259.0 (the GView release after 0.412.0). Older versions read ``Shift+F5`` -
+  ``Shift+F12`` as ``Escape`` followed by typed characters, ``Ctrl+H`` as ``Backspace`` and drop the non-ASCII
+  characters. ``Option+<letter>`` still types a character unless *Use Option as Meta key* is on: it never reaches
+  GView as ``Alt+<letter>`` otherwise.
+* ``Backspace`` and ``Ctrl+H`` are told apart by the erase character of the terminal (``stty erase``, what Backspace
+  really sends). A terminal whose Backspace sends ``^H`` while ``stty erase`` is ``^?`` (PuTTY set to "Control-H", some
+  serial or telnet hops) delivers Backspace as ``Ctrl+H``: run ``stty erase ^H`` there before starting GView.
 * Function keys may require ``Fn`` (macOS uses some of them for system functions).
 * **Combo mode**: press the backtick key (left of ``1``), then ``a`` / ``c`` / ``s`` to toggle ``Alt`` / ``Ctrl`` / ``Shift`` and finally
   the key (a letter, or ``1``-``0`` for ``F1``-``F10``). ``Space`` keeps the combo mode active, ``Escape`` leaves it.

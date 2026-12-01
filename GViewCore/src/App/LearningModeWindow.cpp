@@ -7,7 +7,10 @@
 #include "Learning/TaskFiles.hpp"
 #include "Learning/CatalogueView.hpp"
 #include "LearningCourse.hpp"
+#include "LearningResume.hpp"
+#include "DissasmViewer.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <functional>
 #include <optional>
@@ -22,6 +25,7 @@ using namespace AppCUI::Input;
 using namespace AppCUI::Utils;
 using namespace AppCUI::Graphics;
 namespace Learning = GView::Security::Learning;
+namespace DV       = GView::View::DissasmViewer;
 using GView::Security::RestrictedMode::Feature;
 using GView::Security::RestrictedMode::StorageMode;
 
@@ -439,6 +443,99 @@ class LaunchTrustDialog : public Window
 };
 #endif
 
+// ---------------------------------------------------------------- resume where I left off
+// Ask mode: "Continue <problem> where you left off?" - Continue, Continue always (switches to Automatic), Not now
+class ResumeAskDialog : public Window
+{
+  public:
+    enum class Answer : uint8 { Continue, Always, NotNow };
+    Answer answer{ Answer::NotNow };
+
+    explicit ResumeAskDialog(std::string_view title) : Window("Resume", "d:c,w:76,h:9", WindowFlags::None)
+    {
+        const std::string question = "Continue \"" + std::string(title) + "\" where you left off?";
+        Factory::Label::Create(this, AsU8(question), "l:2,t:1,r:2,h:1");
+        Factory::Label::Create(this, "The same view and place, with your unsaved changes when they were kept.", "l:2,t:3,r:2,h:1");
+        auto yes = Factory::Button::Create(this, "&Continue", "l:5,b:0,w:16", 1);
+        Factory::Button::Create(this, "Continue &always", "l:24,b:0,w:22", 2);
+        Factory::Button::Create(this, "&Not now", "l:49,b:0,w:16", 3);
+        yes->SetFocus();
+    }
+    bool OnEvent(Reference<Control> c, Event eventType, int id) override
+    {
+        if (eventType == Event::ButtonClicked) {
+            answer = id == 1 ? Answer::Continue : (id == 2 ? Answer::Always : Answer::NotNow);
+            Exit(Dialogs::Result::Ok);
+            return true;
+        }
+        if (eventType == Event::WindowClose) {
+            answer = Answer::NotNow;
+            Exit(Dialogs::Result::Cancel);
+            return true;
+        }
+        return Window::OnEvent(c, eventType, id);
+    }
+};
+
+// Automatic mode: "Reopening <problem> where you left off" for a few seconds; Escape / Cancel stops it, "Ask next time" goes
+// back to the Ask mode (and reopens it now)
+class ResumeAutoDialog : public Window
+{
+    static constexpr uint64 COUNTDOWN_MS = 3000;
+    Reference<Label> lbCountdown;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    uint64 shownSeconds{ 0 };
+
+  public:
+    bool reopen{ false };
+    bool askNextTime{ false };
+
+    explicit ResumeAutoDialog(std::string_view title) : Window("Resume", "d:c,w:76,h:9", WindowFlags::None)
+    {
+        const std::string text = "Reopening \"" + std::string(title) + "\" where you left off...";
+        Factory::Label::Create(this, AsU8(text), "l:2,t:1,r:2,h:1");
+        lbCountdown = Factory::Label::Create(this, "", "l:2,t:3,r:2,h:1");
+        auto cancel = Factory::Button::Create(this, "&Cancel (Esc)", "l:14,b:0,w:20", 1);
+        Factory::Button::Create(this, "&Ask next time", "l:38,b:0,w:20", 2);
+        cancel->SetFocus();
+        UpdateCountdown(0);
+    }
+    void UpdateCountdown(uint64 elapsedMs)
+    {
+        const uint64 left = elapsedMs >= COUNTDOWN_MS ? 0 : (COUNTDOWN_MS - elapsedMs + 999) / 1000;
+        if (left == shownSeconds && elapsedMs != 0)
+            return;
+        shownSeconds = left;
+        lbCountdown->SetText(AsU8("In " + std::to_string(left) + " s. Escape cancels."));
+    }
+    bool OnFrameUpdate() override
+    {
+        const auto elapsed = static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        if (elapsed >= COUNTDOWN_MS) {
+            reopen = true;
+            Exit(Dialogs::Result::Ok);
+            return true;
+        }
+        UpdateCountdown(elapsed);
+        return true;
+    }
+    bool OnEvent(Reference<Control> c, Event eventType, int id) override
+    {
+        if (eventType == Event::ButtonClicked) {
+            askNextTime = id == 2;
+            reopen      = id == 2; // "Ask next time": this time it reopens
+            Exit(Dialogs::Result::Ok);
+            return true;
+        }
+        if (eventType == Event::WindowClose) {
+            reopen = false;
+            Exit(Dialogs::Result::Cancel);
+            return true;
+        }
+        return Window::OnEvent(c, eventType, id);
+    }
+};
+
 // ---------------------------------------------------------------- main window
 class LearningModeWindow : public Window,
                            public Handlers::OnTreeViewItemPressedInterface,
@@ -482,6 +579,15 @@ class LearningModeWindow : public Window,
     bool pendingReset{ false };   // reset the task file of pendingSelect once it is selected (Course -> Reset the task file)
     bool resetRequested{ false }; // ... it is selected: ResetSelected on the next frame
     std::string pendingNotice;    // shown in a message box on the next frame (the status label is rewritten every second)
+    // resume where I left off: the checkpoint being reopened (AfterTaskOpened applies its view, draft and place)
+    std::optional<Learning::ResumeCheckpoint> resumeRequest;
+    Learning::ResumeDecision resumeDecision;
+    // the session the resume was offered in (once per session, not each time this window opens)
+    static std::string& ResumeOfferedSession()
+    {
+        static std::string id;
+        return id;
+    }
     bool opened{ false };
     uint64 lastStatusSecond{ 0 };
     bool needsRefresh{ true };
@@ -602,6 +708,13 @@ class LearningModeWindow : public Window,
             const std::string notice = std::move(pendingNotice);
             pendingNotice.clear();
             Dialogs::MessageBox::ShowNotification("Learning and Evaluation Mode", AsU8(notice));
+            repaint = true;
+        }
+        // resume where the student left off: once per session, as soon as the catalogue is there
+        if (!resumeRequest.has_value() && s.IsCatalogueLoaded() && s.CanOpenItems() && !s.GetSessionId().empty() &&
+            ResumeOfferedSession() != s.GetSessionId()) {
+            ResumeOfferedSession() = s.GetSessionId();
+            OfferResume();
             repaint = true;
         }
         // AppCUI does not report a fold of the tree: compare with what was shown on every frame
@@ -1243,11 +1356,188 @@ class LearningModeWindow : public Window,
                         "sent now is erased with the session.";
         if (Dialogs::MessageBox::ShowOkCancel("End session", question) != Dialogs::Result::Ok)
             return;
+        // ended on purpose: nothing to resume (cleared while the student is still known; EndSession refuses while a window of the
+        // course is open - then the checkpoint stays)
+        bool courseWindowOpen = false;
+        if (auto dsk = AppCUI::Application::GetDesktop(); dsk.IsValid())
+            for (uint32 i = 0; i < dsk->GetChildrenCount() && !courseWindowOpen; i++)
+                if (auto child = dsk->GetChild(i); child.IsValid())
+                    if (auto* fw = dynamic_cast<FileWindow*>(&static_cast<Control&>(child)); fw != nullptr && fw->GetObjectPtr() != nullptr)
+                        courseWindowOpen = Session().FindBinding(fw->GetObjectPtr()) != nullptr;
+        if (!courseWindowOpen)
+            GView::App::Resume::OnLeftOnPurpose();
         auto st = Session().EndSession("user");
         if (!st.ok)
             Dialogs::MessageBox::ShowError("End session", st.message);
         GView::App::RefreshAllFileWindowTitles();
         RefreshNow();
+    }
+
+    // ---------------- resume where I left off (LearningResume.cpp keeps the records)
+    // After a reload / a crash and the reconnect: the task the student was in, reopened (asked first in the Ask mode)
+    void OfferResume()
+    {
+        const auto checkpoint = GView::App::Resume::LoadCheckpoint();
+        if (!checkpoint.has_value() || !TaskWindowsOf(checkpoint->item).empty())
+            return; // nothing kept, or the task is open already
+        const auto& cat  = Session().GetCatalogue();
+        const auto* item = cat.Find(checkpoint->item, true);
+        if (item == nullptr)
+            item = cat.Find(checkpoint->item, false);
+        const auto decision = Learning::DecideResume(*checkpoint, item, Session().CanOpenItems());
+        if (decision.action == Learning::ResumeAction::Drop) {
+            GView::App::Resume::ClearCheckpoint();
+            pendingNotice = decision.reason;
+            return;
+        }
+        if (!AskToResume(item->title)) {
+            GView::App::Resume::ClearCheckpoint(); // not now: not offered again
+            return;
+        }
+        resumeRequest  = *checkpoint;
+        resumeDecision = decision;
+        pendingSelect  = "i:" + checkpoint->item;
+        PopulateTree(); // selects it (and unfolds its week)
+        const auto* selected = SelectedItem();
+        if (selected == nullptr || selected->name != checkpoint->item) {
+            resumeRequest.reset();
+            return;
+        }
+        OpenSelected(ResumeMode::Offer); // AfterTaskOpened applies the view, the draft and the place
+    }
+
+    bool AskToResume(std::string_view title)
+    {
+        if (GView::App::Resume::GetMode() == Learning::ResumeMode::Automatic) {
+            ResumeAutoDialog dlg(title);
+            dlg.Show();
+            if (dlg.askNextTime)
+                GView::App::Resume::SetMode(Learning::ResumeMode::Ask);
+            return dlg.reopen;
+        }
+        ResumeAskDialog dlg(title);
+        dlg.Show();
+        if (dlg.answer == ResumeAskDialog::Answer::Always)
+            GView::App::Resume::SetMode(Learning::ResumeMode::Automatic);
+        return dlg.answer != ResumeAskDialog::Answer::NotNow;
+    }
+
+    // the viewer of the checkpoint ("Dissasm", "Buffer", ...): the window's view of that kind, when it has one
+    static void SelectViewKind(FileWindow* window, std::string_view kind)
+    {
+        if (window->GetCurrentViewerKind() == kind)
+            return;
+        const auto original = window->GetCurrentView();
+        const uint32 count  = window->GetViewsCount();
+        for (uint32 i = 0; i < count; i++) {
+            window->SetViewByIndex(i);
+            if (window->GetCurrentViewerKind() == kind)
+                return;
+        }
+        for (uint32 i = 0; i < count; i++) // not there: back to the view it had
+            if (window->GetViewByIndex(i) == original) {
+                window->SetViewByIndex(i);
+                break;
+            }
+    }
+
+    // The annotations a task window starts with: the local draft kept on this computer (task files on disk: unsaved changes
+    // after a reload, a crash, or a window the student closed without saving), the work saved on the course server, or -
+    // when both changed - the student's choice. askForDraft: a task opened from the list asks before using the draft (a
+    // resume already asked "Continue where you left off?").
+    void ApplyKeptWork(const Learning::CatalogueItem& item, FileWindow* window, DV::Instance* view, bool askForDraft)
+    {
+        const bool memoryOnly = GView::Security::Learning::Hooks::IsMemoryOnlyObject(window->GetObjectPtr());
+        // a memory-only task has no draft (nothing derived from its content was written)
+        std::optional<Learning::ResumeDraft> draft;
+        if (Learning::MayKeepLocalDraft(memoryOnly) && view != nullptr)
+            draft = GView::App::Resume::LoadDraft(item.name);
+        // the draft was made on the content the window showed then; this window shows (binding) another version of the file
+        const auto* binding    = Session().FindBinding(window->GetObjectPtr());
+        const std::string& now = binding != nullptr ? binding->sha256 : item.sha256;
+        if (draft.has_value() && !draft->sha256.empty() && !now.empty() && draft->sha256 != now) {
+            GView::App::Resume::ClearDraft(item.name);
+            draft.reset();
+            Dialogs::MessageBox::ShowNotification(
+                  "Unsaved changes",
+                  "Your unsaved changes to this task were made on\nan earlier version of its file (the teacher\nchanged it since): they were deleted.");
+        }
+        if (draft.has_value() && askForDraft) {
+            const std::string question = "You have unsaved changes to this task\nfrom " + Learning::FormatLocalTime(draft->savedAt) +
+                                         ".\nYes: restore them.  No: delete them.\nCancel: decide when you open the task again.";
+            const auto answer = Dialogs::MessageBox::ShowYesNoCancel("Unsaved changes", AsU8(question));
+            if (answer == Dialogs::Result::No) {
+                GView::App::Resume::ClearDraft(item.name);
+                draft.reset();
+            } else if (answer != Dialogs::Result::Yes) {
+                GView::App::Resume::HoldDraft(item.name); // kept as it is: this window does not overwrite it
+                return;
+            }
+        }
+        const uint64 serverAt      = item.hasMe ? item.me.workSavedAt : 0;
+        const int64 serverRevision = item.hasMe ? item.me.workRevision : 0;
+        const auto keepDraft       = [&]() {
+            view->QueueLocalDraft(draft->document);
+            // the next Save work updates the server's work the draft continues (instead of reporting a conflict)
+            Session().NoteWorkRevision(item.name, serverRevision);
+        };
+        switch (Learning::ChooseWorkSource(draft.has_value() ? &*draft : nullptr, serverAt)) {
+        case Learning::WorkSource::None:
+            break;
+        case Learning::WorkSource::Server:
+            GView::App::Course::OfferResumeCourseWork(item.name, true); // as when the task is opened from the list
+            break;
+        case Learning::WorkSource::LocalDraft:
+            keepDraft();
+            break;
+        case Learning::WorkSource::Ask: {
+            const std::string question = "Your unsaved changes (" + Learning::FormatLocalTime(draft->savedAt) + ")\nand the work saved on the course (" +
+                                         Learning::FormatLocalTime(serverAt) +
+                                         ")\nboth changed.\nYes: keep your unsaved changes.\nNo: load the work from the course.\n"
+                                         "Cancel: decide when you open the task again.";
+            const auto answer = Dialogs::MessageBox::ShowYesNoCancel("Unsaved changes", AsU8(question));
+            if (answer == Dialogs::Result::Yes) {
+                keepDraft();
+                GView::App::Resume::RebaseDraft(item.name, serverAt); // decided: not asked again
+            } else if (answer == Dialogs::Result::No) {
+                GView::App::Resume::ClearDraft(item.name);
+                GView::App::Course::OfferResumeCourseWork(item.name, false);
+            } else
+                GView::App::Resume::HoldDraft(item.name); // decided later: kept as it is, this window does not overwrite it
+            break;
+        }
+        }
+    }
+
+    // the task window of the checkpoint is open: its view, then the draft (or the work of the server), then the place
+    void ApplyResume(const Learning::CatalogueItem& item)
+    {
+        const auto checkpoint = *resumeRequest;
+        resumeRequest.reset();
+        const auto windows = TaskWindowsOf(item.name);
+        if (windows.empty())
+            return;
+        FileWindow* window = windows.back();
+        SelectViewKind(window, checkpoint.view);
+        if (resumeDecision.action != Learning::ResumeAction::Restore) {
+            Dialogs::MessageBox::ShowNotification("Resume", AsU8(resumeDecision.reason));
+            GView::App::Resume::ClearDraft(item.name); // made on the old version of the file
+            if (item.IsProblem())
+                GView::App::Course::OfferResumeCourseWork(item.name, true);
+            return;
+        }
+        if (!item.IsProblem())
+            return;
+        auto* view = window->FindDissasmView();
+        // the place first (the checkpoint keeps it while the dialogs below are open), applied once the annotations are chosen
+        const bool place = view != nullptr && checkpoint.view == "Dissasm";
+        if (place) {
+            view->QueueResumePlace({ checkpoint.zone, static_cast<uint32>(checkpoint.cursorLine), static_cast<uint32>(checkpoint.rowInView) });
+            view->HoldResumePlace(true);
+        }
+        ApplyKeptWork(item, window, view, false);
+        if (place)
+            view->HoldResumePlace(false);
     }
 
     void ShowDetails()
@@ -1338,14 +1628,20 @@ class LearningModeWindow : public Window,
                item.kind != Learning::ItemKind::ResourceLink;
     }
 
+    // sha256: of the bytes in the file (empty: not known - the student's own changed copy)
     void OpenTaskFile(
-          const std::filesystem::path& path, const Learning::CatalogueItem& item, uint32 version, Learning::WorkspaceRole role = Learning::WorkspaceRole::Student)
+          const std::filesystem::path& path,
+          const Learning::CatalogueItem& item,
+          uint32 version,
+          std::string_view sha256,
+          Learning::WorkspaceRole role = Learning::WorkspaceRole::Student)
     {
         Learning::ItemBinding binding;
         binding.item    = item.name;
         binding.problem = item.IsProblem();
         binding.mode    = Learning::DeliveryMode::File;
         binding.version = version;
+        binding.sha256  = std::string(sha256);
         binding.role    = role;
         Session().SetPendingBinding(binding);
         GView::App::OpenFile(path, GView::App::OpenMethod::BestMatch, "", nullptr, "Learning mode task");
@@ -1363,7 +1659,7 @@ class LearningModeWindow : public Window,
         if (!path.has_value())
             return false;
         RecordDelivered(item.sha256); // the local copy holds exactly these bytes (FindUpToDate checked them)
-        OpenTaskFile(*path, item, store.RecordedVersion(item.name));
+        OpenTaskFile(*path, item, store.RecordedVersion(item.name), item.sha256);
         return true;
     }
 
@@ -1376,8 +1672,22 @@ class LearningModeWindow : public Window,
     // after the task window of a problem was opened
     void AfterTaskOpened(const Learning::CatalogueItem& item, ResumeMode resume)
     {
+        GView::App::Resume::OnTaskOpened(item.name); // worked on again: its checkpoint is kept, a put-off draft is offered
+        if (resumeRequest.has_value() && resumeRequest->item == item.name) {
+            ApplyResume(item); // reopened from the checkpoint: its view, draft and place instead of the usual offer
+            return;
+        }
+        resumeRequest.reset(); // another item was opened meanwhile
         if (!item.IsProblem())
             return;
+        // Open (not Open with work): unsaved changes kept on this computer are offered first (a window closed without saving)
+        if (resume == ResumeMode::Offer && GView::App::Resume::LoadDraft(item.name).has_value()) {
+            const auto windows = TaskWindowsOf(item.name);
+            if (!windows.empty()) {
+                ApplyKeptWork(item, windows.back(), windows.back()->FindDissasmView(), true);
+                return;
+            }
+        }
         GView::App::Course::OfferResumeCourseWork(item.name, resume == ResumeMode::Offer);
     }
 
@@ -1622,6 +1932,7 @@ class LearningModeWindow : public Window,
             binding.problem = item.IsProblem();
             binding.mode    = content.mode;
             binding.version = content.itemVersion;
+            binding.sha256  = content.sha256;
             binding.role    = role;
 
             // memory mode: no file is created; the viewer reads from locked memory that is wiped on close
@@ -1645,6 +1956,7 @@ class LearningModeWindow : public Window,
         const auto plan        = store.PlanFor(item.name, fileName, content.sha256);
         std::filesystem::path path = plan.path;
         uint32 version             = content.itemVersion;
+        std::string openedSha      = content.sha256; // what the window shows (empty: the student's own copy)
         bool write                 = plan.state == Learning::TaskFileStore::LocalState::Missing ||
                      plan.state == Learning::TaskFileStore::LocalState::Outdated || // unchanged by the student: just update it
                      (replaceLocalCopy && plan.state == Learning::TaskFileStore::LocalState::Modified);
@@ -1661,6 +1973,7 @@ class LearningModeWindow : public Window,
             {
                 // the student keeps working on the version they had (0 = unknown: not a file GView recorded)
                 version = store.RecordedVersion(item.name);
+                openedSha.clear();
                 store.Keep(plan, item.name, content.sha256, content.itemVersion);
             }
             else
@@ -1689,10 +2002,11 @@ class LearningModeWindow : public Window,
                     return false;
                 path    = plan.path;
                 version = store.RecordedVersion(item.name);
+                openedSha.clear();
             }
         }
         content.data.Wipe();
-        OpenTaskFile(path, item, version, role);
+        OpenTaskFile(path, item, version, openedSha, role);
         return true;
     }
 };
@@ -1701,6 +2015,50 @@ class LearningModeWindow : public Window,
 void GView::App::ShowNoCourseTaskWindowNotice()
 {
     Dialogs::MessageBox::ShowNotification("Course", "Open the window of a problem first:\nCourse -> Problem list, select it, then Open.");
+}
+
+// the default keys (the Keyboard shortcuts window, F1, shows the keys in use)
+void GView::App::ShowCourseQuickGuide()
+{
+    // at most 80 characters per line: the text area of the window is 84 columns wide
+    constexpr std::string_view GUIDE = "COURSE QUICK GUIDE (Learning and Evaluation Mode)\n"
+                                       "\n"
+                                       "1. CONNECT\n"
+                                       "   - Browser: the 'Open GView in the browser' button of the course page.\n"
+                                       "   - Desktop: Course > Problem list, paste the connection string from the\n"
+                                       "     course page, then Connect. GView remembers it: next time Course >\n"
+                                       "     Problem list (or F12 with no window open) connects again.\n"
+                                       "\n"
+                                       "2. THE PROBLEM LIST\n"
+                                       "   - The newest week is first; 'Weeks: newest first' (Alt+K) switches it.\n"
+                                       "   - Fold the weeks you are done with (Space on the week): they stay folded.\n"
+                                       "     A folded week the teacher changed is marked [updated].\n"
+                                       "   - Select a problem, then Open (Enter). Details shows its description.\n"
+                                       "\n"
+                                       "3. WORKING ON A PROBLEM\n"
+                                       "   - F4 switches to the next view: press it until the disassembly is shown.\n"
+                                       "   - Disassembly: Space follows a call or a jump, Ctrl+Q jumps back to\n"
+                                       "     where you were (Ctrl+E forward again), N renames, C adds a comment,\n"
+                                       "     F2 goes to the entry point, Ctrl+B shows the graph.\n"
+                                       "   - Scripts (text viewer): F2 lists the plugins for the selection,\n"
+                                       "     F9 / Ctrl+F9 fold / expand all blocks, F7 shows or hides the metadata.\n"
+                                       "   - F1 shows every key of the window you are in (and lets you change them).\n"
+                                       "\n"
+                                       "4. THE COURSE MENU OF A PROBLEM (F12)\n"
+                                       "   - Problem list: back to the list, the problem selected.\n"
+                                       "   - Save work to course / Resume work from course (disassembly windows):\n"
+                                       "     your names, comments and steps, kept on the course server.\n"
+                                       "   - Compare with / Replay the teacher's solution, when it is published.\n"
+                                       "     In a replay: ] and [ one step forward / back, } and { end / start.\n"
+                                       "   - Course note, Submit flag (also F10), Reset the task file.\n"
+                                       "\n"
+                                       "5. GOOD TO KNOW\n"
+                                       "   - Once connected, Esc on an empty screen asks before closing GView.\n"
+                                       "   - F12 with no window open always brings back the problem list.\n"
+                                       "   - Windows > Windows manager (Alt+0) lists the open windows.\n"
+                                       "   - Help > Tutorial shows the basics of GView again.\n";
+    TextDialog dlg("Course quick guide", GUIDE);
+    dlg.Show();
 }
 
 void GView::App::ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect, std::string_view selectItem, bool resetItem)

@@ -12,6 +12,37 @@ The following section should be seen in a ``GView.ini`` file:
 * ``[View.<xxx>]`` - various section for each smart view
 * ``[SmartAssistants]`` - the API keys and the settings of the smart assistants (see `Smart assistants`_ below)
 
+Themes
+------
+
+*Options > Change theme* opens the theme picker. It lists the 8 built-in themes (*Default*, *Dark*, *Light*, *High
+Contrast*, *Midnight*, *Ocean*, *Forest*, *Retro Green*), then the themes stored in ``GView.ini`` and the ``*.theme``
+files of the ``Themes`` folder next to the executable. Moving through the list previews the theme on the whole window.
+**Apply** (or ``Enter``) keeps it, and **Cancel** (or ``Escape``) restores the previous one. **Edit...** opens the
+theme editor (also *Options > Open Theme Editor*) on the selected theme. *High Contrast* draws bright text on black, with
+every highlight (focus, selection, cursor) on a solid background.
+
+After **Apply**, GView asks *Keep this theme after a restart?*. **Yes** writes the name to ``GView.ini``; **No** keeps
+the theme for this session only. Colors changed in the theme editor are saved as ``Custom.theme`` in the ``Themes``
+folder, and GView writes ``Theme = Custom`` (the web version stores them in an ``[AppCUI.Theme.Custom]`` section of the
+settings file instead, see :doc:`wasm`).
+
+..  code-block:: ini
+
+    [AppCUI]
+    Theme = HighContrast
+
+The value can also be edited by hand: a built-in name (spaces, ``-`` and ``_`` are ignored, so ``High Contrast`` works
+too), the name of an ``[AppCUI.Theme.<name>]`` section or of a ``<name>.theme`` file. ``GView reset`` writes
+``Theme = Default`` and removes the ``[AppCUI.Theme.<name>]`` sections.
+
+The colors of the disassembly view, of the script viewer (the token colors) and of the strings found by the buffer view
+are part of the theme too: the ``DissamColors``, ``LexicalColors`` and ``BufferColors`` categories of the theme editor.
+The *Light* theme (light windows) and the *Retro Green* theme (shades of green) have their own values for them, and
+*High Contrast* has its own string colors; the other built-in themes share the default ones. The
+theme editor shows and previews the values of the theme it starts from, and they can be changed and saved like any
+other color.
+
 Temporary folder
 ----------------
 

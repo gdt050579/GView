@@ -67,6 +67,12 @@ Instance::Instance(Reference<GView::Object> _obj, Settings* _settings)
         config.Initialize();
 }
 
+void Instance::RegisterThemeColors()
+{
+    if (config.Loaded == false)
+        config.Initialize();
+}
+
 bool Instance::SetOnStartViewMoveCallback(Reference<OnStartViewMoveInterface> cbk)
 {
     this->settings->onStartViewMoveCallback = cbk;
@@ -1043,6 +1049,7 @@ void Instance::WriteLineNumbersToChars(DrawLineInfo& dli)
 }
 void Instance::Paint(Renderer& renderer)
 {
+    config.ReadColors(Cfg); // the string colors of the current theme
     renderer.Clear();
     WriteHeaders(renderer);
 

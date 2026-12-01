@@ -1241,6 +1241,11 @@ namespace View
             GView::Security::Learning::WorkspaceRole role = GView::Security::Learning::WorkspaceRole::Normal;
             // a work document handed to the window (Hooks::TakePendingWorkDocument): applied once the zones are analysed
             std::optional<std::string> pendingWorkDocument;
+            bool pendingWorkDocumentIsDraft = false; // a local draft (resume): the window stays unsaved once it is applied
+            // the place to go back to (resume where I left off): applied once the zones are analysed, after a pending work document
+            std::optional<CursorState> pendingResumePlace;
+            bool resumePlaceHeld         = false; // the restore still decides the annotations (dialogs): the place waits
+            uint32 resumePlaceZoneFrames = 0;     // the frames the place waited for its own zone to be analysed
             std::string workDocumentError; // why the pending work document could not be applied (empty: it was applied / there was none)
             uint64 courseWorkRevision  = 0; // the revision of the course server the work was last saved as / loaded from (0: none)
             bool mouseClickInProgress  = false; // a click moves the cursor (MoveScrollTo): a visit at once
@@ -1327,6 +1332,27 @@ namespace View
             // the document handed to the window when it was opened, once the zones are analysed; true when it was applied now (the window
             // is then clean: it shows what the server has). No dialog from here (it runs in the frame updates): GetWorkDocumentError
             bool ApplyPendingWorkDocument();
+
+            // "Resume where I left off" (Learning mode, LearningResume.cpp): the place of the cursor - its zone (0xFFFFFFFF: an absolute
+            // line), its line in the zone and its row on the screen - and the same place applied once the zones are analysed
+            struct ResumePlace {
+                uint32 zone{ 0xFFFFFFFFu };
+                uint32 lineInZone{ 0 };
+                uint32 rowInView{ 0 };
+            };
+            ResumePlace GetResumePlace() const;
+            void QueueResumePlace(const ResumePlace& place);
+            // while held, the queued place is not applied (the annotations of the window are still being chosen)
+            void HoldResumePlace(bool hold)
+            {
+                resumePlaceHeld = hold;
+            }
+            // a local draft of the annotations (resume): applied as a queued work document, but the window stays unsaved (the draft is
+            // not on the course server)
+            void QueueLocalDraft(std::string json);
+            // the queued place, once it is not held, a queued work document is applied and its own zone is analysed (the cursor goes there
+            // first, which analyses it); true when the cursor moved now
+            bool ApplyPendingResumePlace();
             const std::string& GetWorkDocumentError() const
             {
                 return workDocumentError;
@@ -1386,14 +1412,11 @@ namespace View
                 return true;
             }
 
-            static DissasmColors& GetConfigColors()
-            {
-                return config.ConfigColors;
-            }
-            static bool ConfigColorsHaveChanges()
-            {
-                return config.ConfigColors.hasChanges;
-            }
+            // takes the colors of the current theme if it changed since the last paint (the theme picker previews every theme
+            // while this view has no focus; Apply / Cancel switch again)
+            void RefreshColorsAfterThemeChange();
+            // the shared configuration (colors registered with the theme manager), at start-up: no view needed
+            static void RegisterThemeColors();
             void OnFocus() override;
             void OnLoseFocus() override;
 

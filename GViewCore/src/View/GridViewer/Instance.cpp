@@ -272,8 +272,7 @@ void Instance::PopulateGrid()
         }
         std::advance(it, 1);
     }
-
-    grid->Sort();
+    // the rows stay in the order of the file; a click on a header sorts them by that column
 }
 
 void GView::View::GridViewer::Instance::ProcessContent()
@@ -349,8 +348,13 @@ void GView::View::GridViewer::Instance::ProcessContent()
 
     } while (oSizeProcessed < oSize);
 
+    // as many columns as the widest row: a row with more fields than the first one keeps all of them (a cell outside the
+    // grid would land in the next row); shorter rows leave their last cells empty
+    size_t columns = 0;
+    for (const auto& [line, lineTokens] : tokens)
+        columns = std::max<size_t>(columns, lineTokens.size());
     settings->rows   = lines.size();
-    settings->cols   = tokens.size() > 0 ? tokens.begin()->second.size() : 0;
+    settings->cols   = columns;
     settings->lines  = std::move(lines);
     settings->tokens = std::move(tokens);
 }

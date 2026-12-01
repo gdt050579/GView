@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "Learning/SecureMemory.hpp"
 #ifdef GVIEW_ENABLE_REMOTE
 #    include "../Remote/RemoteConfig.hpp"
@@ -55,6 +56,8 @@ constexpr GViewMenuCommand menuCourseList[] = {
     { "", 0, Key::None },
     { "&Course commands of this task", InstanceCommands::CMD_LEARNING_COURSE_MENU, Key::None },
     { "&Submit flag", InstanceCommands::CMD_LEARNING_SUBMIT_FLAG, Key::None },
+    { "", 0, Key::None },
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
 };
 #endif
 
@@ -84,6 +87,11 @@ constexpr GViewMenuCommand menuHelpList[] = {
     { "Check for &updates", MenuCommands::CHECK_FOR_UPDATES, Key::None },
 #endif
     { "&Keyboard shortcuts", MenuCommands::AVAILABLE_KEYS, Key::None, &INSTANCE_KEY_CONFIGURATOR },
+    { "&Tutorial", MenuCommands::SHOW_TUTORIAL, Key::None },
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
+#endif
+    { "", 0, Key::None },
     { "&About", MenuCommands::ABOUT, Key::None },
 };
 
@@ -328,6 +336,9 @@ bool Instance::Init(bool isTestingEnabled)
               "Error reading configuration",
               "Found an invalid configuration, it will be renamed as \".ini.bak\". Will generated a new one! Please restart GView.");
     }
+
+    // before any window or theme dialog: the colors of the viewers belong to every theme from the start
+    GView::App::RegisterViewerThemeColors();
 
     if (showTutorial) {
         ShowTutorial();
@@ -778,6 +789,9 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
             AppCUI::Dialogs::WindowManager::Show();
             return true;
         case MenuCommands::EXIT_GVIEW:
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+            GView::App::Resume::OnLeftOnPurpose(); // closed on purpose: nothing to resume
+#endif
             AppCUI::Application::Close();
             return true;
         case MenuCommands::OPEN_FILE:
@@ -800,8 +814,17 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         case MenuCommands::AVAILABLE_KEYS:
             ShowKeyboardShortcuts();
             return true;
+        case MenuCommands::SHOW_TUTORIAL:
+            ShowTutorial(); // the same steps as on the first start
+            return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+        case MenuCommands::COURSE_GUIDE:
+            GView::App::ShowCourseQuickGuide();
+            return true;
+#endif
         case MenuCommands::CHANGE_THEME:
-            ShowChangeThemeWindow();
+            // the theme picker previews each theme and can keep the choice after a restart ([AppCUI] Theme in GView.ini)
+            AppCUI::Dialogs::ThemePicker::Show();
             return true;
         case MenuCommands::OPEN_THEME_EDITOR:
             AppCUI::Dialogs::ThemeEditor::Show();

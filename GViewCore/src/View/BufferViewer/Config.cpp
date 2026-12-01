@@ -10,11 +10,71 @@ void Config::Update(IniSection)
     // keys are handled by the key bindings registry ([Keys.View.Buffer], "Keyboard shortcuts" window)
 }
 
+namespace
+{
+constexpr std::string_view BUFFER_COLORS_CATEGORY = "BufferColors";
+// { Ascii, Unicode } strings
+constexpr ColorPair DEFAULT_STRING_COLORS[2]     = { { Color::Red, Color::DarkBlue }, { Color::Yellow, Color::DarkBlue } };
+// Light (Silver windows) and High Contrast (every highlight a solid background): black on aqua / yellow
+constexpr ColorPair LIGHT_STRING_COLORS[2]       = { { Color::Black, Color::Aqua }, { Color::Black, Color::Yellow } };
+constexpr ColorPair RETRO_GREEN_STRING_COLORS[2] = { { Color::Black, Color::DarkGreen }, { Color::Black, Color::Green } };
+
+AppCUI::Application::Config::CustomColorNameStorage StringColors(const ColorPair (&colors)[2])
+{
+    return { { "Ascii", CustomColor(colors[0]) }, { "Unicode", CustomColor(colors[1]) } };
+}
+ColorPair ReadColor(const AppCUI::Application::Config::CustomColorNameStorage& storage, const char* name, ColorPair defaultColor)
+{
+    const auto it = storage.find(name);
+    if (it == storage.end())
+        return defaultColor;
+    const auto pair = it->second.TryGetColorPair();
+    return pair ? *pair : defaultColor;
+}
+} // namespace
+
 void Config::Initialize()
 {
-    this->Colors.Ascii   = ColorPair{ Color::Red, Color::DarkBlue };
-    this->Colors.Unicode = ColorPair{ Color::Yellow, Color::DarkBlue };
-    this->Loaded         = true;
+    using AppCUI::Application::ThemeType;
+    this->Colors.Ascii   = DEFAULT_STRING_COLORS[0];
+    this->Colors.Unicode = DEFAULT_STRING_COLORS[1];
+    // the default colors for every built-in theme, their own for Light, High Contrast and Retro Green (a theme file wins)
+    if (Dialogs::ThemeEditor::RegisterCustomColors(std::string(BUFFER_COLORS_CATEGORY), StringColors(DEFAULT_STRING_COLORS), this)) {
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::Light, StringColors(LIGHT_STRING_COLORS));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::HighContrast, StringColors(LIGHT_STRING_COLORS));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::RetroGreen, StringColors(RETRO_GREEN_STRING_COLORS));
+    }
+    this->Loaded = true;
+}
+
+void Config::ReadColors(const AppCUI::Application::Config& theme)
+{
+    const auto category = theme.CustomColors.find(std::string(BUFFER_COLORS_CATEGORY));
+    if (category == theme.CustomColors.end()) {
+        this->Colors.Ascii   = DEFAULT_STRING_COLORS[0];
+        this->Colors.Unicode = DEFAULT_STRING_COLORS[1];
+        return;
+    }
+    this->Colors.Ascii   = ReadColor(category->second.data, "Ascii", DEFAULT_STRING_COLORS[0]);
+    this->Colors.Unicode = ReadColor(category->second.data, "Unicode", DEFAULT_STRING_COLORS[1]);
+}
+
+Config::~Config()
+{
+    Dialogs::ThemeEditor::RemovePreviewDrawListener(this);
+}
+
+void Config::OnPreviewWindowDraw(
+      std::string_view, Graphics::Renderer& r, int x, int y, Graphics::Size, const AppCUI::Application::Config::CustomColorNameStorage& storage)
+{
+    const auto ascii   = ReadColor(storage, "Ascii", DEFAULT_STRING_COLORS[0]);
+    const auto unicode = ReadColor(storage, "Unicode", DEFAULT_STRING_COLORS[1]);
+    r.WriteSingleLineText(x + 1, y, "Strings found in the buffer (Ascii / Unicode):", ColorPair{ Color::Gray, Color::Transparent });
+    // the preview window has the background of the edited theme (unknown here): Gray is readable on all of them
+    r.WriteSingleLineText(x + 1, y + 2, "MZ", ColorPair{ Color::Gray, Color::Transparent });
+    r.WriteSingleLineText(x + 4, y + 2, "This program cannot be run", ascii);
+    r.WriteSingleLineText(x + 1, y + 3, "..", ColorPair{ Color::Gray, Color::Transparent });
+    r.WriteSingleLineText(x + 4, y + 3, "K.E.R.N.E.L.3.2", unicode);
 }
 
 void GView::View::BufferViewer::Commands::RegisterKeys(KeyboardControlsInterface* interface)

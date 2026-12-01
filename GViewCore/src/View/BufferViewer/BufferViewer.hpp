@@ -43,7 +43,9 @@ struct MousePositionInfo {
     MouseLocation location;
     uint64 bufferOffset;
 };
-struct Config {
+struct Config : public Dialogs::OnThemePreviewWindowDrawInterface {
+    // the strings found in the buffer: the "BufferColors" category of the theme (theme editor), read from the
+    // current theme by ReadColors at the start of every Paint
     struct {
         ColorPair Ascii;
         ColorPair Unicode;
@@ -52,6 +54,16 @@ struct Config {
 
     static void Update(IniSection sect);
     void Initialize();
+    void ReadColors(const AppCUI::Application::Config& theme);
+
+    ~Config() override;
+    void OnPreviewWindowDraw(
+          std::string_view categoryName,
+          Graphics::Renderer& r,
+          int startingX,
+          int startingY,
+          Graphics::Size sz,
+          const AppCUI::Application::Config::CustomColorNameStorage& colors) override;
 };
 
 class FindDialog : public Window, public Handlers::OnCheckInterface
@@ -412,6 +424,8 @@ class Instance : public View::ViewControl, public GView::Utils::SelectionZoneInt
 
   public:
     Instance(Reference<GView::Object> obj, Settings* settings);
+    // the shared configuration (colors registered with the theme manager), at start-up: no view needed
+    static void RegisterThemeColors();
 
     virtual void Paint(Renderer& renderer) override;
     virtual void OnAfterResize(int newWidth, int newHeight) override;

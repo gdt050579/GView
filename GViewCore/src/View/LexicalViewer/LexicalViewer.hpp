@@ -307,12 +307,29 @@ namespace View
             SettingsData();
         };
 
-        struct Config
+        // the colors of the tokens: TokenColor values, then the folded-block marker. They are the "LexicalColors"
+        // category of the theme (theme editor), with their own values for some built-in themes (Config::Initialize).
+        constexpr uint32 FOLD_MESSAGE_COLOR_INDEX = static_cast<uint32>(TokenColor::Error) + 1;
+        constexpr uint32 LEXICAL_COLORS_COUNT     = FOLD_MESSAGE_COLOR_INDEX + 1;
+        using LexicalColors                       = std::array<Graphics::ColorPair, LEXICAL_COLORS_COUNT>;
+
+        struct Config : public Dialogs::OnThemePreviewWindowDrawInterface
         {
             bool Loaded;
 
             static void Update(IniSection sect);
             void Initialize();
+            // the colors of the current theme (`theme` is the application configuration)
+            static void ReadColors(const AppCUI::Application::Config& theme, LexicalColors& colors);
+
+            ~Config() override;
+            void OnPreviewWindowDraw(
+                  std::string_view categoryName,
+                  Graphics::Renderer& r,
+                  int startingX,
+                  int startingY,
+                  Graphics::Size sz,
+                  const AppCUI::Application::Config::CustomColorNameStorage& colors) override;
         };
         class Instance;
         class FoldColumn
@@ -384,6 +401,8 @@ namespace View
                 int32 x, y;
             } Scroll;
 
+            LexicalColors colors; // read from the theme at the start of every Paint (it follows every theme switch)
+
             static Config config;
 
             void UpdateTokensWidthAndHeight();
@@ -446,6 +465,8 @@ namespace View
           public:
             Instance(Reference<GView::Object> obj, Settings* settings);
             virtual ~Instance() override;
+            // the shared configuration (colors registered with the theme manager), at start-up: no view needed
+            static void RegisterThemeColors();
 
             inline uint32 GetUnicodeTextLen() const
             {

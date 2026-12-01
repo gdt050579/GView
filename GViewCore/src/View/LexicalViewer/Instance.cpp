@@ -90,6 +90,7 @@ Instance::Instance(Reference<GView::Object> _obj, Settings* _settings)
 
     if (config.Loaded == false)
         config.Initialize();
+    Config::ReadColors(Cfg, this->colors);
 
     // load the entire data into a file
     auto buf                     = obj->GetData().GetEntireFile();
@@ -100,6 +101,11 @@ Instance::Instance(Reference<GView::Object> _obj, Settings* _settings)
     this->Parse();
 
     // TestTextEditor();
+}
+void Instance::RegisterThemeColors()
+{
+    if (config.Loaded == false)
+        config.Initialize();
 }
 Instance::~Instance()
 {
@@ -894,45 +900,8 @@ void Instance::PaintToken(Graphics::Renderer& renderer, const TokenObject& tok, 
     }
     else
     {
-        switch (tok.color)
-        {
-        case TokenColor::Comment:
-            col = ColorPair{ Color::DarkGreen, Color::Transparent };
-            break;
-        case TokenColor::Operator:
-            col = ColorPair{ Color::Gray, Color::Transparent };
-            break;
-        case TokenColor::Word:
-            col = ColorPair{ Color::Silver, Color::Transparent };
-            break;
-        case TokenColor::Keyword:
-            col = ColorPair{ Color::Yellow, Color::Transparent };
-            break;
-        case TokenColor::Keyword2:
-            col = ColorPair{ Color::Aqua, Color::Transparent };
-            break;
-        case TokenColor::String:
-            col = ColorPair{ Color::Red, Color::Transparent };
-            break;
-        case TokenColor::Datatype:
-            col = ColorPair{ Color::Green, Color::Transparent };
-            break;
-        case TokenColor::Constant:
-            col = ColorPair{ Color::Pink, Color::Transparent };
-            break;
-        case TokenColor::Number:
-            col = ColorPair{ Color::Teal, Color::Transparent };
-            break;
-        case TokenColor::Preprocesor:
-            col = ColorPair{ Color::Olive, Color::Transparent };
-            break;
-        case TokenColor::Error:
-            col = ColorPair{ Color::Black, Color::Red };
-            break;
-        default:
-            col = Cfg.Text.Normal;
-            break;
-        }
+        const auto colorIndex = static_cast<uint32>(tok.color);
+        col                   = colorIndex < FOLD_MESSAGE_COLOR_INDEX ? this->colors[colorIndex] : Cfg.Text.Normal;
         if ((this->currentHash != 0) && (tok.hash == this->currentHash))
             col = Cfg.Selection.SimilarText;
         if (onSelection)
@@ -969,10 +938,11 @@ void Instance::PaintToken(Graphics::Renderer& renderer, const TokenObject& tok, 
         auto x            = lineNrWidth + tok.pos.x + tok.pos.width - Scroll.x;
         auto y            = tok.pos.y + tok.pos.height - 1 - Scroll.y;
         const auto& block = this->blocks[tok.blockID];
+        const auto foldColor = this->colors[FOLD_MESSAGE_COLOR_INDEX];
         if (block.foldMessage.empty())
-            renderer.WriteSingleLineText(x, y, "...", ColorPair{ Color::Gray, Color::Black });
+            renderer.WriteSingleLineText(x, y, "...", foldColor);
         else
-            renderer.WriteSingleLineText(x, y, block.foldMessage, ColorPair{ Color::Gray, Color::Black });
+            renderer.WriteSingleLineText(x, y, block.foldMessage, foldColor);
     }
     // check for selection precedence
     if ((index > 0) && (onSelection) && (selection.Contains(index - 1)))
@@ -992,6 +962,7 @@ void Instance::PaintToken(Graphics::Renderer& renderer, const TokenObject& tok, 
 }
 void Instance::Paint(Graphics::Renderer& renderer)
 {
+    Config::ReadColors(Cfg, this->colors);
     auto state           = this->HasFocus() ? ControlState::Focused : ControlState::Normal;
     auto lineMarkerColor = Cfg.LineMarker.GetColor(state);
 
