@@ -530,9 +530,9 @@ namespace View
             bool CacheSameLocationAsAnalyzedFile;
             bool AlignPadding = true; // the padding between the functions (int3, nop) is one line: align 0x10
             // the columns of the code lines ([View.Dissasm] Config.*; properties panel; the separators of the header can be dragged)
-            uint32 AddressWidth = 0; // characters of the address column; 0: as many as the addresses of the zone need
-            uint32 OpCodeBytes  = 8; // bytes in the op codes column; 0: no column
-            uint32 TextBytes    = 8; // bytes in the text column; 0: no column
+            uint32 AddressWidth                 = 0; // characters of the address column; 0: as many as the addresses of the zone need
+            uint32 OpCodeBytes                  = 8; // bytes in the op codes column; 0: no column
+            uint32 TextBytes                    = 8; // bytes in the text column; 0: no column
             inline static uint32 ColumnsVersion = 0; // changes with the widths above (every view rebuilds its cached columns)
             // [View.Dissasm] Config.TimingLog (hidden; empty: off): the load times of every disassembly view (open, first paint,
             // analysis done) are appended to this file; the web build writes them to the console of the browser (any value)

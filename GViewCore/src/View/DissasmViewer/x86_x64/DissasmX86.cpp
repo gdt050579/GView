@@ -27,7 +27,7 @@ constexpr uint32 DISSASM_ASSISTANT_MAX_API_CALLS              = 10;
 constexpr uint32 DISSASM_ASSISTANT_MAX_BYTE_TO_SEND           = 640;
 // the deep scans of the frame updates: a slice of every frame (~30 per second), the UI stays responsive while they run; a larger one
 // while the user rests (no key / mouse action for a moment): the analysis ends sooner, the next key waits for one frame at most
-constexpr uint32 DEEP_SCAN_SLICE_MS      = 12;
+constexpr uint32 DEEP_SCAN_SLICE_MS = 12;
 // a zone drawn for the first time, or analysed again after an edit of the user: a big zone is shown before its deep scan ends (the scan
 // continues in the frame updates), and shows its first lines before the end of its code is read (the count continues there too; a
 // frontend without frame updates ends them at the first key)
@@ -1584,10 +1584,9 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         const bool fileOffsets = !settings->offsetTranslateCallback.IsValid() || config.AddressMode == static_cast<uint8>(DissasmPEConversionType::FileOffset);
         const bool rva         = !fileOffsets && config.AddressMode == static_cast<uint8>(DissasmPEConversionType::RVA);
         // the longest title that fits the column; the kind of address (VA / RVA / file offset) stays as long as possible
-        const std::string_view addressTitle =
-              fileOffsets ? FitColumnTitle({ "File offset", "Offset" }, columns.addressWidth)
-              : rva       ? FitColumnTitle({ "Address (RVA)", "Addr (RVA)", "Addr(RVA)", "RVA" }, columns.addressWidth)
-                          : FitColumnTitle({ "Address (VA)", "Addr (VA)", "Addr(VA)", "VA" }, columns.addressWidth);
+        const std::string_view addressTitle = fileOffsets ? FitColumnTitle({ "File offset", "Offset" }, columns.addressWidth)
+                                              : rva       ? FitColumnTitle({ "Address (RVA)", "Addr (RVA)", "Addr(RVA)", "RVA" }, columns.addressWidth)
+                                                          : FitColumnTitle({ "Address (VA)", "Addr (VA)", "Addr(VA)", "VA" }, columns.addressWidth);
         addTitle(addressTitle, columns.addressWidth);
         addSeparator(AsmColumnKind::Address);
         if (columns.opCodeBytes > 0) {
@@ -1614,7 +1613,9 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
         for (uint32 i = 0; i < separators.count; i++)
             dli.renderer.WriteSpecialCharacter(
-                  static_cast<int>(separators.columns[i]), static_cast<int>(dli.screenLineToDraw) + 1, SpecialChars::BoxVerticalSingleLine,
+                  static_cast<int>(separators.columns[i]),
+                  static_cast<int>(dli.screenLineToDraw) + 1,
+                  SpecialChars::BoxVerticalSingleLine,
                   chars.GetBuffer()[separators.columns[i]].Color);
         return true;
     }
@@ -1768,11 +1769,8 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         // the line of a function label starts at the first separator and ends at the last one (before the arrows)
         SpecialChars character = SpecialChars::BoxVerticalSingleLine;
         if (isFunctionLabel && separators.count > 1)
-            character = i == 0                     ? SpecialChars::BoxMidleLeft
-                        : i + 1 == separators.count ? SpecialChars::BoxMidleRight
-                                                    : SpecialChars::BoxCrossSingleLine;
-        dli.renderer.WriteSpecialCharacter(
-              static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, character, bufferToDraw[column].Color);
+            character = i == 0 ? SpecialChars::BoxMidleLeft : i + 1 == separators.count ? SpecialChars::BoxMidleRight : SpecialChars::BoxCrossSingleLine;
+        dli.renderer.WriteSpecialCharacter(static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, character, bufferToDraw[column].Color);
     }
     // poolBuffer.lineToDrawOnScreen = dli.screenLineToDraw + 1;
     bool foundZone = false;
@@ -2165,8 +2163,8 @@ bool Instance::OnFrameUpdate()
         return repaintAsked;
     }
     // a slice of every frame (~30 per second): the UI stays responsive while the scan runs
-    const bool userIdle = std::chrono::steady_clock::now() - lastUserInput >= std::chrono::milliseconds(USER_IDLE_MS);
-    const auto DEEP_SCAN_SLICE = std::chrono::milliseconds(userIdle ? DEEP_SCAN_IDLE_SLICE_MS : DEEP_SCAN_SLICE_MS);
+    const bool userIdle                      = std::chrono::steady_clock::now() - lastUserInput >= std::chrono::milliseconds(USER_IDLE_MS);
+    const auto DEEP_SCAN_SLICE               = std::chrono::milliseconds(userIdle ? DEEP_SCAN_IDLE_SLICE_MS : DEEP_SCAN_SLICE_MS);
     constexpr uint32 PROGRESS_REPAINT_FRAMES = 8; // the progress in the title of the zone
     bool repaint = repaintAsked || ++deepScanFrames % PROGRESS_REPAINT_FRAMES == 0;
     // one slice for the frame, shared by the zones being analysed (several zones do not add up their slices); the zone of the cursor first:
@@ -2178,17 +2176,17 @@ bool Instance::OnFrameUpdate()
             pendingZones.push_back(static_cast<DissasmCodeZone*>(zone.get()));
     if (const auto cursorZones = GetZonesIndexesFromLinePosition(Cursor.startViewLine + Cursor.lineInView); cursorZones.size() == 1) {
         const auto* cursorZone = settings->parseZones[cursorZones[0].zoneIndex].get();
-        const auto it = std::find(pendingZones.begin(), pendingZones.end(), cursorZone);
+        const auto it          = std::find(pendingZones.begin(), pendingZones.end(), cursorZone);
         if (it != pendingZones.end())
             std::rotate(pendingZones.begin(), it, it + 1);
     }
     for (const auto codeZone : pendingZones) {
         if (std::chrono::steady_clock::now() >= deadline)
             break; // the next zones go on in the next frame
-        const bool counting       = codeZone->IsCountingLines();
-        const auto stepStarted    = LoadTiming::Clock::now();
-        const bool ended          = codeZone->ContinueDeepScan(deadline);
-        loadTiming.maxScanStepMs  = std::max(loadTiming.maxScanStepMs, LoadTiming::Ms(stepStarted, LoadTiming::Clock::now()));
+        const bool counting      = codeZone->IsCountingLines();
+        const auto stepStarted   = LoadTiming::Clock::now();
+        const bool ended         = codeZone->ContinueDeepScan(deadline);
+        loadTiming.maxScanStepMs = std::max(loadTiming.maxScanStepMs, LoadTiming::Ms(stepStarted, LoadTiming::Clock::now()));
         if (ended) {
             const auto commitStarted = LoadTiming::Clock::now();
             EndDeepScan(codeZone, false);
@@ -2882,9 +2880,8 @@ AsmColumns Instance::GetAsmColumns(DissasmCodeZone* zone)
     const bool hasBase    = zone->zoneDetails.isUninitialized || !zone->cachedCodeOffsets.empty();
     const uint64 base     = hasBase ? GetDisplayAddressBase(zone) : zone->zoneDetails.startingZonePoint;
     columns.addressDigits = AsmAddressDigits(base + zone->zoneDetails.size);
-    columns.addressWidth  = config.AddressWidth != 0
-                                  ? std::clamp(config.AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH)
-                                  : AsmColumns::AutoAddressWidth(columns.addressDigits);
+    columns.addressWidth  = config.AddressWidth != 0 ? std::clamp(config.AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH)
+                                                     : AsmColumns::AutoAddressWidth(columns.addressDigits);
     // "Show only the dissasm" (F3) hides the bytes, whatever their widths
     columns.opCodeBytes = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
     columns.textBytes   = config.ShowOnlyDissasm ? 0 : std::min(config.TextBytes, AsmColumns::MAX_BYTES);

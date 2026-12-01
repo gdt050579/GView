@@ -146,12 +146,12 @@ void Instance::ResizeColumn(AsmColumnKind kind, int x)
     const uint32 opCodes   = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
     switch (kind) {
     case AsmColumnKind::Address:
-        config.AddressWidth =
-              static_cast<uint32>(std::clamp(x - addressStart, static_cast<int>(AsmColumns::MIN_ADDRESS_WIDTH), static_cast<int>(AsmColumns::MAX_ADDRESS_WIDTH)));
+        config.AddressWidth = static_cast<uint32>(
+              std::clamp(x - addressStart, static_cast<int>(AsmColumns::MIN_ADDRESS_WIDTH), static_cast<int>(AsmColumns::MAX_ADDRESS_WIDTH)));
         break;
     case AsmColumnKind::OpCodes: {
         // whole bytes ("xx "); dragging stops at one byte (OpCodeBytes = 0 in the properties hides the column)
-        const int start     = addressStart + static_cast<int>(dragAddressWidth) + 1;
+        const int start    = addressStart + static_cast<int>(dragAddressWidth) + 1;
         config.OpCodeBytes = static_cast<uint32>(std::clamp((x - start + 1) / 3, 1, static_cast<int>(AsmColumns::MAX_BYTES)));
         break;
     }

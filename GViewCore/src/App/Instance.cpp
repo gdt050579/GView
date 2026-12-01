@@ -719,7 +719,7 @@ void Instance::OpenFile()
             this->lastOpenedFolderLocation = res.value().parent_path().u8string(); // already open: its window comes to the front
         } else if (!AddFileWindow(res.value(), OpenMethod::BestMatch, "")) {
             ShowErrors();
-        }else {
+        } else {
             this->lastOpenedFolderLocation = res.value().parent_path().u8string();
         }
     }

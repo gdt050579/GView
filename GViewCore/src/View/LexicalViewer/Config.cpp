@@ -17,29 +17,36 @@ constexpr std::string_view LEXICAL_COLOR_NAMES[LEXICAL_COLORS_COUNT] = {
 constexpr Color T = Color::Transparent;
 // the default colors (dark window backgrounds: every built-in theme except the ones below)
 constexpr ColorPair DEFAULT_COLORS[LEXICAL_COLORS_COUNT] = {
-    { Color::DarkGreen, T }, { Color::Teal, T },   { Color::Red, T },    { Color::Gray, T },
-    { Color::Yellow, T },    { Color::Aqua, T },   { Color::Pink, T },   { Color::Silver, T },
-    { Color::Olive, T },     { Color::Green, T },  { Color::Black, Color::Red }, { Color::Gray, Color::Black },
+    { Color::DarkGreen, T }, { Color::Teal, T },   { Color::Red, T },   { Color::Gray, T },  { Color::Yellow, T },         { Color::Aqua, T },
+    { Color::Pink, T },      { Color::Silver, T }, { Color::Olive, T }, { Color::Green, T }, { Color::Black, Color::Red }, { Color::Gray, Color::Black },
 };
 // Light (Silver windows): no White, Silver, Yellow or Aqua text
 constexpr ColorPair LIGHT_COLORS[LEXICAL_COLORS_COUNT] = {
-    { Color::DarkGreen, T }, { Color::Pink, T },   { Color::DarkRed, T }, { Color::Black, T },
-    { Color::DarkBlue, T },  { Color::Blue, T },   { Color::Magenta, T }, { Color::Black, T },
-    { Color::Gray, T },      { Color::Teal, T },   { Color::Black, Color::Red }, { Color::White, Color::Gray },
+    { Color::DarkGreen, T }, { Color::Pink, T },  { Color::DarkRed, T }, { Color::Black, T }, { Color::DarkBlue, T },       { Color::Blue, T },
+    { Color::Magenta, T },   { Color::Black, T }, { Color::Gray, T },    { Color::Teal, T },  { Color::Black, Color::Red }, { Color::White, Color::Gray },
 };
 // Retro Green: shades of green, emphasis in silver / white (as the theme itself)
 constexpr ColorPair RETRO_GREEN_COLORS[LEXICAL_COLORS_COUNT] = {
-    { Color::DarkGreen, T }, { Color::Silver, T }, { Color::Silver, T }, { Color::Green, T },
-    { Color::White, T },     { Color::White, T },  { Color::Silver, T }, { Color::Green, T },
+    { Color::DarkGreen, T }, { Color::Silver, T }, { Color::Silver, T },         { Color::Green, T },
+    { Color::White, T },     { Color::White, T },  { Color::Silver, T },         { Color::Green, T },
     { Color::DarkGreen, T }, { Color::White, T },  { Color::Black, Color::Red }, { Color::Black, Color::DarkGreen },
 };
 
 // Amethyst (black windows, purple surroundings): keywords in its pink, strings yellow, numbers green, constants red,
 // data types olive; no two neighbouring kinds share the blue / cyan family
 constexpr ColorPair AMETHYST_COLORS[LEXICAL_COLORS_COUNT] = {
-    { Color::Gray, T },  { Color::Green, T }, { Color::Yellow, T }, { Color::White, T },
-    { Color::Pink, T },  { Color::Aqua, T },  { Color::Red, T },    { Color::Silver, T },
-    { Color::Blue, T },  { Color::Olive, T }, { Color::White, Color::DarkRed }, { Color::Black, Color::Silver },
+    { Color::Gray, T },
+    { Color::Green, T },
+    { Color::Yellow, T },
+    { Color::White, T },
+    { Color::Pink, T },
+    { Color::Aqua, T },
+    { Color::Red, T },
+    { Color::Silver, T },
+    { Color::Blue, T },
+    { Color::Olive, T },
+    { Color::White, Color::DarkRed },
+    { Color::Black, Color::Silver },
 };
 
 AppCUI::Application::Config::CustomColorNameStorage ToStorage(const ColorPair (&colors)[LEXICAL_COLORS_COUNT])

@@ -313,8 +313,7 @@ namespace View
         constexpr uint32 LEXICAL_COLORS_COUNT     = FOLD_MESSAGE_COLOR_INDEX + 1;
         using LexicalColors                       = std::array<Graphics::ColorPair, LEXICAL_COLORS_COUNT>;
 
-        struct Config : public Dialogs::OnThemePreviewWindowDrawInterface
-        {
+        struct Config : public Dialogs::OnThemePreviewWindowDrawInterface {
             bool Loaded;
 
             static void Update(IniSection sect);

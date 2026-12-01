@@ -1721,11 +1721,10 @@ class LearningModeWindow : public Window,
         // already open (the student's window of the item): that window comes to the front instead of a second copy of the task
         // over it. "Open with work" asks first, then adds the work of the server as Resume work from the Course menu does
         if (auto* window = StudentWindowOf(item)) {
-            const bool loadWork = resume == ResumeMode::Load &&
-                                  Dialogs::MessageBox::ShowYesNo(
-                                        "Open with work",
-                                        "This item is already open.\nAdd the work saved on the course server\nto its window? "
-                                        "Where both have a name or\na comment, the saved work wins.") == Dialogs::Result::Yes;
+            const bool loadWork = resume == ResumeMode::Load && Dialogs::MessageBox::ShowYesNo(
+                                                                      "Open with work",
+                                                                      "This item is already open.\nAdd the work saved on the course server\nto its window? "
+                                                                      "Where both have a name or\na comment, the saved work wins.") == Dialogs::Result::Yes;
             window->SetFocus();
             if (loadWork)
                 GView::App::Course::ResumeCourseWorkIn(window);

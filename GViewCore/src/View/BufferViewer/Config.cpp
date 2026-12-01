@@ -14,7 +14,7 @@ namespace
 {
 constexpr std::string_view BUFFER_COLORS_CATEGORY = "BufferColors";
 // { Ascii, Unicode } strings
-constexpr ColorPair DEFAULT_STRING_COLORS[2]     = { { Color::Red, Color::DarkBlue }, { Color::Yellow, Color::DarkBlue } };
+constexpr ColorPair DEFAULT_STRING_COLORS[2] = { { Color::Red, Color::DarkBlue }, { Color::Yellow, Color::DarkBlue } };
 // Light (Silver windows) and High Contrast (every highlight a solid background): black on aqua / yellow
 constexpr ColorPair LIGHT_STRING_COLORS[2]       = { { Color::Black, Color::Aqua }, { Color::Black, Color::Yellow } };
 constexpr ColorPair RETRO_GREEN_STRING_COLORS[2] = { { Color::Black, Color::DarkGreen }, { Color::Black, Color::Green } };

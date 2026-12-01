@@ -208,7 +208,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
 
     // the instruction set of the zone and the tables found by the previous sweeps; the lines counted with them
     DissasmInstructionSet instructionSet;
-    std::vector<uint64> finishReachedBefore; // EndSweep: the reached padding before the sweep (EndFinish restores it on a failure)
+    std::vector<uint64> finishReachedBefore;                     // EndSweep: the reached padding before the sweep (EndFinish restores it on a failure)
     std::vector<DissasmInstructionSet::DataRange> pendingRanges; // found by this sweep, not yet data lines
     // 32 bit: the immediates of the code that are addresses of the code zone (push offset X / mov eax, offset X) and their instruction:
     // the exception tables of MSVC among them (AddExceptionData), the __ehhandler stubs (MarkX86ExceptionScopes); relative
@@ -4951,7 +4951,8 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                 inferredPrototypes.erase(known);
             }
             functionComparisons.clear();
-            auto prototype = arch == DissasmArch::X86 ? InferX86FunctionPrototype(start, functionEnds[index]) : InferFunctionPrototype(start, functionEnds[index], arch);
+            auto prototype =
+                  arch == DissasmArch::X86 ? InferX86FunctionPrototype(start, functionEnds[index]) : InferFunctionPrototype(start, functionEnds[index], arch);
             comparisonsByFunction[start] = std::move(functionComparisons); // the walk that knew the most callees
             if (prototype && (!previous || previous->details.prototype != prototype->details.prototype)) {
                 inferredPrototypes.emplace(start, std::move(prototype));

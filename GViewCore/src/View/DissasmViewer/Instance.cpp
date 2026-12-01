@@ -124,8 +124,7 @@ bool Instance::GoToFileOffset(uint64 fileOffset)
             continue;
         // a zone never shown while the others are analysed: prepared now, as the frame updates do (PrepareNextCodeZone), and not later in
         // a paint (the jump reaches its place now; a data zone ends the scans of the code zones first: its labels come from them)
-        if (!codeZone->isInit && !codeZone->initTried && config.EnableDeepScanDissasmOnStart &&
-            DissasmCodeZone::IsNativeCodeLanguage(details.language))
+        if (!codeZone->isInit && !codeZone->initTried && config.EnableDeepScanDissasmOnStart && DissasmCodeZone::IsNativeCodeLanguage(details.language))
             InitDissasmCodeZone(nullptr, codeZone);
         if (!codeZone->isInit || !codeZone->CanReachAsmLines()) {
             // prepared when its title is drawn: the cursor goes there now, to the instruction after the zone is prepared
@@ -1942,7 +1941,8 @@ void Instance::ReportLoadTiming()
           line,
           sizeof(line),
           "GView timing: %s (%llu bytes, %u/%u code zones prepared) | open -> view %s (view %.0f ms, cache %.0f ms) | first paint %s | analysis done +%.0f ms "
-          "after the view: %u frame updates, %.0f ms of work in them (longest %.0f ms; longest prepare %.0f ms, scan step %.0f ms, commit %.0f ms), keys waited for it %u time(s), %.0f ms",
+          "after the view: %u frame updates, %.0f ms of work in them (longest %.0f ms; longest prepare %.0f ms, scan step %.0f ms, commit %.0f ms), keys "
+          "waited for it %u time(s), %.0f ms",
           t.name.c_str(),
           static_cast<unsigned long long>(t.size),
           analysed,

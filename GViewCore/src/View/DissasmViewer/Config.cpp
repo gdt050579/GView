@@ -275,10 +275,8 @@ void Config::Initialize(const AppCUI::Application::Config& config)
     // the default set for every built-in theme, its own set for Light, Retro Green and Amethyst (a theme file wins)
     if (Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", AsmColorStorage(AsmColorSet::Default), this)) {
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::Light, AsmColorStorage(AsmColorSet::Light));
-        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(
-              "DissamColors", Application::ThemeType::RetroGreen, AsmColorStorage(AsmColorSet::RetroGreen));
-        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(
-              "DissamColors", Application::ThemeType::Amethyst, AsmColorStorage(AsmColorSet::Amethyst));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::RetroGreen, AsmColorStorage(AsmColorSet::RetroGreen));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::Amethyst, AsmColorStorage(AsmColorSet::Amethyst));
     } else {
         Dialogs::MessageBox::ShowError("Error", "Failed to register dissasm colors");
         assert(false);//abort on debug

@@ -967,13 +967,13 @@ namespace View
         // (the hex digits of its largest address).
         enum class AsmColumnKind : uint8 { Address, OpCodes, Text };
         struct AsmColumns {
-            static constexpr uint32 MIN_ADDRESS_WIDTH = 5;  // "..." + 3 digits + a space
+            static constexpr uint32 MIN_ADDRESS_WIDTH = 5; // "..." + 3 digits + a space
             static constexpr uint32 MAX_ADDRESS_WIDTH = 24;
             static constexpr uint32 MAX_BYTES         = 16; // the longest instruction (x86: 15 bytes)
             static constexpr uint32 DEFAULT_BYTES     = 8;
 
-            uint32 addressDigits = 8;  // hex digits shown for an address (the largest address of the zone: no leading zeros)
-            uint32 addressWidth  = 11; // characters of the address column, without its separator
+            uint32 addressDigits = 8;             // hex digits shown for an address (the largest address of the zone: no leading zeros)
+            uint32 addressWidth  = 11;            // characters of the address column, without its separator
             uint32 opCodeBytes   = DEFAULT_BYTES; // 0: no op codes column
             uint32 textBytes     = DEFAULT_BYTES; // 0: no text column
 
@@ -1284,7 +1284,7 @@ namespace View
                 using Clock = std::chrono::steady_clock;
                 Clock::time_point openStarted, viewCreated, firstPaintStarted, done;
                 std::string name; // of the object, taken in OnStart (the report never reads the object)
-                uint64 size = 0;
+                uint64 size         = 0;
                 double viewCreateMs = 0, cacheLoadMs = 0, firstPaintMs = 0, frameWorkMs = 0, maxFrameMs = 0, finishBlockingMs = 0;
                 double maxPrepareMs = 0, maxScanStepMs = 0, maxCommitMs = 0; // the longest parts of a frame update
                 uint32 frames = 0, finishCalls = 0, waitDepth = 0;
