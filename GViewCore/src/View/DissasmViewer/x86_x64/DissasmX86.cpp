@@ -25,6 +25,16 @@ constexpr uint32 DISSASM_ASSISTANT_MAX_DISSASM_LINES_SENT     = 100;
 constexpr uint32 DISSASM_ASSISTANT_MAX_DISSASM_LINES_ANALYSED = 150;
 constexpr uint32 DISSASM_ASSISTANT_MAX_API_CALLS              = 10;
 constexpr uint32 DISSASM_ASSISTANT_MAX_BYTE_TO_SEND           = 640;
+// the deep scans of the frame updates: a slice of every frame (~30 per second), the UI stays responsive while they run; a larger one
+// while the user rests (no key / mouse action for a moment): the analysis ends sooner, the next key waits for one frame at most
+constexpr uint32 DEEP_SCAN_SLICE_MS      = 12;
+// a zone drawn for the first time, or analysed again after an edit of the user: a big zone is shown before its deep scan ends (the scan
+// continues in the frame updates), and shows its first lines before the end of its code is read (the count continues there too; a
+// frontend without frame updates ends them at the first key)
+constexpr auto DEEP_SCAN_BUDGET_IN_INIT  = std::chrono::milliseconds(150);
+constexpr auto LINE_COUNT_BUDGET_IN_INIT = std::chrono::milliseconds(100);
+constexpr uint32 DEEP_SCAN_IDLE_SLICE_MS = 24;
+constexpr uint32 USER_IDLE_MS            = 400;
 
 #ifdef _MSC_VER
 #pragma warning(disable : 4996) // The POSIX name for this item is deprecated. Instead, use the ISO C and C++ conformant name
@@ -1504,7 +1514,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         if (!zone->isInit && !InitDissasmCodeZone(&dli, zone))
             return false;
         // a GoTo that waited for the zone (GoToFileOffset): the cursor moves now, the lines are drawn again at the next frame
-        if (pendingGoTo.has_value() && pendingGoTo.value() >= zone->zoneDetails.startingZonePoint &&
+        if (pendingGoTo.has_value() && !zone->IsCountingLines() && pendingGoTo.value() >= zone->zoneDetails.startingZonePoint &&
             pendingGoTo.value() - zone->zoneDetails.startingZonePoint < zone->zoneDetails.size) {
             const uint64 fileOffset = pendingGoTo.value();
             pendingGoTo.reset();
@@ -1785,13 +1795,11 @@ void Instance::FillCodeZoneInitData(DissasmCodeZoneInitData& initData, DrawLineI
     initData.obj                           = obj;
     initData.dli                           = dli;
     initData.visibleRows                   = Layout.visibleRows;
-    // a big zone is shown before its deep scan ends: the scan continues in the frame updates (OnFrameUpdate)
-    constexpr auto DEEP_SCAN_BUDGET_IN_INIT = std::chrono::milliseconds(150);
-    initData.deepScanBudget                 = DEEP_SCAN_BUDGET_IN_INIT;
-    // a big zone shows its first lines before the end of its code is read: the count continues in the frame updates (a frontend without
-    // frame updates ends it at the first key, as the deep scan)
-    constexpr auto LINE_COUNT_BUDGET_IN_INIT = std::chrono::milliseconds(100);
-    initData.lineCountBudget                 = LINE_COUNT_BUDGET_IN_INIT;
+    // a zone prepared while it is not drawn (the frame updates, a jump to it): nobody waits for its labels, the frame updates go on with
+    // its scan; a frame of the screen is not held for 150 + 100 ms (a key pressed then waits that long)
+    constexpr auto BUDGET_NOT_DRAWN = std::chrono::milliseconds(DEEP_SCAN_SLICE_MS);
+    initData.deepScanBudget         = dli != nullptr ? DEEP_SCAN_BUDGET_IN_INIT : BUDGET_NOT_DRAWN;
+    initData.lineCountBudget        = dli != nullptr ? LINE_COUNT_BUDGET_IN_INIT : BUDGET_NOT_DRAWN;
     PrepareCodeZoneInitData(settings.get(), obj, zone, initData);
 }
 
@@ -1919,12 +1927,57 @@ void Instance::EndDeepScan(DissasmCodeZone* zone, bool cancel)
         ForgetLinesReferringTo(zone);
         return;
     }
-    // until the scan ends the lines of the zone are its instructions: the cursor stays on the same instruction (the view moves with it)
+    // until the scan ends the lines of the zone are its instructions: the cursor stays on the same instruction (the view moves with it).
+    // By its address: the scan also changes which lines the instructions have (the padding between the functions becomes one line)
     const uint32 cursorLine = Cursor.startViewLine + Cursor.lineInView;
     const uint32 firstLine  = zone->startLineIndex + 2u; // +1 for the title, +1 for the columns header
-    std::optional<uint32> cursorInstruction;
-    if (cursorLine >= firstLine && cursorLine - firstLine < zone->asmLinesCount)
-        cursorInstruction = cursorLine - firstLine;
+    struct LineKeeper {
+        uint32 line = 0; // the line in the zone, after the title and the columns header
+        std::optional<DissasmCommentAnchor> anchor;
+    };
+    const auto keepLine = [zone](uint32 line) -> std::optional<LineKeeper> {
+        if (line >= zone->asmLinesCount)
+            return std::nullopt;
+        return LineKeeper{ line, zone->GetAnchorOfLine(line) };
+    };
+    // the line of a kept line once the scan ended: its instruction; the line that contains its address when no instruction starts there
+    // any more (a table that became data lines, the reached padding); the same line index when it has no address
+    const auto keptLine = [this, zone](const LineKeeper& kept, bool aboveLabels) -> uint32 {
+        std::optional<uint32> expandedLine;
+        if (kept.anchor.has_value())
+            expandedLine = zone->GetExpandedLineOfAnchor(kept.anchor.value());
+        if (!expandedLine.has_value() && kept.anchor.has_value() && kept.anchor->kind == DissasmCommentAnchor::Kind::Instruction &&
+            !zone->cachedCodeOffsets.empty()) {
+            uint32 instructionIndex = 0;
+            if (cs_insn* insn = GetCurrentInstructionByOffset(zone->cachedCodeOffsets[0].offset + kept.anchor->address, zone, obj, instructionIndex)) {
+                cs_free(insn, 1);
+                if (zone->asmLinesCount > 0)
+                    expandedLine = zone->InstructionIndexToExpanded(std::min(instructionIndex, zone->asmLinesCount - 1u));
+            }
+        }
+        const uint32 lastLine = zone->asmLinesCount > 0 ? zone->asmLinesCount - 1u : 0u;
+        uint32 expanded       = expandedLine.value_or(zone->InstructionIndexToExpanded(std::min(kept.line, lastLine)));
+        while (aboveLabels && expanded > 0 && zone->IsAnnotationLine(expanded - 1u))
+            expanded--; // the label / the local variables right above the instruction
+        return zone->ExpandedToDisplay(expanded);
+    };
+    std::optional<LineKeeper> cursorKept;
+    if (!zone->isCollapsed && cursorLine >= firstLine && cursorLine < zone->endingLineIndex) // the cursor is in this zone
+        cursorKept = keepLine(cursorLine - firstLine);
+    // a jump that landed here while the zone had no labels: the cursor goes to the label of its place, unless it moved meanwhile
+    const bool landOnLabel = landingAfterScan.has_value() && landingAfterScan->zone == zone && cursorLine >= zone->startLineIndex &&
+                             landingAfterScan->lineInZone == cursorLine - zone->startLineIndex;
+    if (landingAfterScan.has_value() && landingAfterScan->zone == zone)
+        landingAfterScan.reset();
+    // the locations of the jumps history in this zone (a jump during the scan): they keep their instructions too
+    uint32 zoneIndex = 0;
+    while (zoneIndex < settings->parseZones.size() && settings->parseZones[zoneIndex].get() != zone)
+        zoneIndex++;
+    std::vector<std::optional<LineKeeper>> historyKept;
+    jumps_holder.ForEach([&](CursorState& state) {
+        const bool inZone = state.zoneIndex == zoneIndex && state.lineInZone >= 2u;
+        historyKept.push_back(inZone ? keepLine(state.lineInZone - 2u) : std::nullopt);
+    });
 
     if (cancel)
         zone->CancelDeepScan();
@@ -1936,8 +1989,14 @@ void Instance::EndDeepScan(DissasmCodeZone* zone, bool cancel)
     if (zoneLinesChanged)
         AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u);
 
-    if (cursorInstruction.has_value()) {
-        const uint32 newLine = firstLine + zone->ExpandedToDisplay(zone->InstructionIndexToExpanded(cursorInstruction.value()));
+    size_t historyIndex = 0;
+    jumps_holder.ForEach([&](CursorState& state) {
+        if (const auto& kept = historyKept[historyIndex++]; kept.has_value())
+            state.lineInZone = 2u + keptLine(kept.value(), false);
+    });
+
+    if (cursorKept.has_value()) {
+        const uint32 newLine = firstLine + keptLine(cursorKept.value(), landOnLabel);
         if (newLine >= cursorLine)
             Cursor.startViewLine += newLine - cursorLine;
         else
@@ -2041,23 +2100,15 @@ void Instance::FinishDeepScans()
     }
 }
 
-void Instance::FinishScanOfZone(DissasmCodeZone* zone)
+void Instance::FinishLineCountOf(DissasmCodeZone* zone)
 {
-    if (zone == nullptr || !zone->IsDeepScanPending())
+    if (zone == nullptr || !zone->IsCountingLines())
         return;
     LoadTiming::WaitTimer waitTimer{ loadTiming }; // Config.TimingLog
-    zone->ContinueDeepScan(std::chrono::steady_clock::time_point::max());
-    EndDeepScan(zone, false);
-}
-
-void Instance::FinishScanAtCursor()
-{
-    const auto zonesFound = GetZonesIndexesFromLinePosition(Cursor.startViewLine + Cursor.lineInView);
-    if (zonesFound.size() != 1)
-        return;
-    const auto& zone = settings->parseZones[zonesFound[0].zoneIndex];
-    if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
-        FinishScanOfZone(static_cast<DissasmCodeZone*>(zone.get()));
+    if (zone->FinishLineCountNow())
+        EndDeepScan(zone, false); // no deep scan after the count
+    else
+        AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u); // +1 for the title
 }
 
 void Instance::CancelDeepScans()
@@ -2104,26 +2155,44 @@ bool Instance::OnFrameUpdate()
         }
     }
     if (!HasPendingDeepScans()) { // the analysis of the shown zones ended: the next zone that was never shown (one per frame)
-        if (PrepareNextCodeZone())
+        const auto prepareStarted = LoadTiming::Clock::now();
+        const bool prepared       = PrepareNextCodeZone();
+        loadTiming.maxPrepareMs   = std::max(loadTiming.maxPrepareMs, LoadTiming::Ms(prepareStarted, LoadTiming::Clock::now()));
+        if (prepared)
             return true;
         if (!loadTiming.reported && loadTiming.painted)
             ReportLoadTiming(); // every zone is analysed
         return repaintAsked;
     }
     // a slice of every frame (~30 per second): the UI stays responsive while the scan runs
-    constexpr auto DEEP_SCAN_SLICE = std::chrono::milliseconds(12);
+    const bool userIdle = std::chrono::steady_clock::now() - lastUserInput >= std::chrono::milliseconds(USER_IDLE_MS);
+    const auto DEEP_SCAN_SLICE = std::chrono::milliseconds(userIdle ? DEEP_SCAN_IDLE_SLICE_MS : DEEP_SCAN_SLICE_MS);
     constexpr uint32 PROGRESS_REPAINT_FRAMES = 8; // the progress in the title of the zone
     bool repaint = repaintAsked || ++deepScanFrames % PROGRESS_REPAINT_FRAMES == 0;
-    for (const auto& zone : settings->parseZones) {
-        if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
-            continue;
-        const auto codeZone = static_cast<DissasmCodeZone*>(zone.get());
-        if (!codeZone->IsDeepScanPending())
-            continue;
-        const bool counting = codeZone->IsCountingLines();
-        const bool ended    = codeZone->ContinueDeepScan(std::chrono::steady_clock::now() + DEEP_SCAN_SLICE);
+    // one slice for the frame, shared by the zones being analysed (several zones do not add up their slices); the zone of the cursor first:
+    // the labels the user looks at come first
+    const auto deadline = std::chrono::steady_clock::now() + DEEP_SCAN_SLICE;
+    std::vector<DissasmCodeZone*> pendingZones;
+    for (const auto& zone : settings->parseZones)
+        if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && static_cast<DissasmCodeZone*>(zone.get())->IsDeepScanPending())
+            pendingZones.push_back(static_cast<DissasmCodeZone*>(zone.get()));
+    if (const auto cursorZones = GetZonesIndexesFromLinePosition(Cursor.startViewLine + Cursor.lineInView); cursorZones.size() == 1) {
+        const auto* cursorZone = settings->parseZones[cursorZones[0].zoneIndex].get();
+        const auto it = std::find(pendingZones.begin(), pendingZones.end(), cursorZone);
+        if (it != pendingZones.end())
+            std::rotate(pendingZones.begin(), it, it + 1);
+    }
+    for (const auto codeZone : pendingZones) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            break; // the next zones go on in the next frame
+        const bool counting       = codeZone->IsCountingLines();
+        const auto stepStarted    = LoadTiming::Clock::now();
+        const bool ended          = codeZone->ContinueDeepScan(deadline);
+        loadTiming.maxScanStepMs  = std::max(loadTiming.maxScanStepMs, LoadTiming::Ms(stepStarted, LoadTiming::Clock::now()));
         if (ended) {
+            const auto commitStarted = LoadTiming::Clock::now();
             EndDeepScan(codeZone, false);
+            loadTiming.maxCommitMs = std::max(loadTiming.maxCommitMs, LoadTiming::Ms(commitStarted, LoadTiming::Clock::now()));
             repaint = true;
         } else if (counting) {
             AdjustZoneExtendedSize(codeZone, codeZone->GetDisplayLinesCount() + 1u); // the lines read in this frame (+1 for the title)
@@ -2785,6 +2854,7 @@ void Instance::DissasmZoneProcessSpaceKey(DissasmCodeZone* zone, uint32 line, ui
             return;
     }
 
+    FinishLineCountOf(zone); // the place has a line
     if (!MoveCursorToZoneFileOffset(zone, computedValue, true))
         return;
     if (offsetToReach != nullptr)
@@ -2863,6 +2933,10 @@ bool Instance::MoveCursorToZoneFileOffset(DissasmCodeZone* zone, uint64 fileOffs
     Cursor.startViewLine = zoneLine + zone->startLineIndex - Cursor.lineInView;
     Cursor.hasMovedView  = true;
     RecordJump(from);
+    // the zone has no labels yet: the cursor reaches the label of the place when its scan ends (EndDeepScan)
+    landingAfterScan.reset();
+    if (landOnLabels && zone->IsDeepScanPending() && !zone->pendingReanalysis)
+        landingAfterScan = LandingAfterScan{ zone, Cursor.startViewLine + Cursor.lineInView - zone->startLineIndex };
     return true;
 }
 
@@ -3696,6 +3770,9 @@ bool Instance::ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAd
     if (!background) {
         initData.deepScanBudget.reset();
         initData.lineCountBudget.reset();
+    } else { // an edit of the user: the budgets of a zone drawn (its labels come back at once when they can)
+        initData.deepScanBudget  = DEEP_SCAN_BUDGET_IN_INIT;
+        initData.lineCountBudget = LINE_COUNT_BUDGET_IN_INIT;
     }
     auto state = std::make_unique<DissasmReanalysis>();
     if (!BeginCodeZoneReanalysis(*zone, initData, *state)) {

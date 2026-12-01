@@ -942,6 +942,14 @@ namespace View
             {
                 return history.size();
             }
+
+            // every location: the lines of a zone change when its analysis ends (EndDeepScan moves them with their instructions)
+            template <typename F>
+            void ForEach(F&& f)
+            {
+                for (auto& state : history)
+                    f(state);
+            }
         };
 
         enum class CollapsibleZoneOperation : uint8 { Add, Expand, Collapse, Remove };
@@ -1127,6 +1135,10 @@ namespace View
 
             int PrintCursorPosInfo(int x, int y, uint32 width, bool addSeparator, Renderer& r);
             int PrintCursorLineInfo(int x, int y, uint32 width, bool addSeparator, Renderer& r);
+            // "Analysis 45%" while the zones are analysed in the frame updates (the labels and the references come when it ends)
+            int PrintAnalysisInfo(int x, int y, Renderer& r);
+            // the analysis of the native code zones, weighted by their sizes; nullopt when it has ended (or it is off)
+            std::optional<uint32> AnalysisProgressPercent() const;
 
             void OpenCurrentSelection();
 
@@ -1237,10 +1249,15 @@ namespace View
             // HasPendingDeepScans (public)
             void EndDeepScan(DissasmCodeZone* zone, bool cancel);
             void FinishDeepScans(); // the actions that need the labels (rename, comments, cache, export) end the pending scans first
-            // the jumps (F2, Space, GoTo, the panels) need only the zones they leave and reach: the scan of such a zone ends now (the
-            // cursor stays on its instruction), the other zones go on in the frame updates. Never during a paint (the lines change)
-            void FinishScanOfZone(DissasmCodeZone* zone);
-            void FinishScanAtCursor(); // the zone of the cursor line
+            // a jump that landed on an instruction of a zone still analysed (no labels yet): when its scan ends, the cursor goes to the label
+            // of the place (as MoveCursorToZoneFileOffset with landOnLabels), unless it moved meanwhile
+            struct LandingAfterScan {
+                DissasmCodeZone* zone = nullptr;
+                uint32 lineInZone     = 0; // the line of the cursor in the zone (the zones above may change their sizes meanwhile)
+            };
+            std::optional<LandingAfterScan> landingAfterScan;
+            // a jump to a zone that still counts its lines: the count ends now (its place has a line), its deep scan goes on
+            void FinishLineCountOf(DissasmCodeZone* zone);
             // the commands that use the analysis of every zone (labels, cross references, the cache, the export); not the moves, the
             // jumps and the view settings
             static bool NeedsWholeAnalysis(uint32 commandId);
@@ -1255,6 +1272,12 @@ namespace View
             bool repaintRequested = false;      // asked during a paint: the next frame update repaints
             bool frameUpdatesSeen    = false; // the frontend delivers frame updates (FPS mode): the deep scans continue there
             uint32 deepScanFrames    = 0;
+            // the last key / mouse action of the user: while they rest, a frame update gives the analysis a larger slice
+            std::chrono::steady_clock::time_point lastUserInput{};
+            void NoteUserInput()
+            {
+                lastUserInput = std::chrono::steady_clock::now();
+            }
             // the load times of the view (Config.TimingLog): the file opened -> the view created -> the first paint -> the analysis
             // of every zone done (the deep scans of the frame updates, the zones never shown, the blocking FinishDeepScans)
             struct LoadTiming {
@@ -1263,13 +1286,14 @@ namespace View
                 std::string name; // of the object, taken in OnStart (the report never reads the object)
                 uint64 size = 0;
                 double viewCreateMs = 0, cacheLoadMs = 0, firstPaintMs = 0, frameWorkMs = 0, maxFrameMs = 0, finishBlockingMs = 0;
+                double maxPrepareMs = 0, maxScanStepMs = 0, maxCommitMs = 0; // the longest parts of a frame update
                 uint32 frames = 0, finishCalls = 0, waitDepth = 0;
                 bool painted = false, reported = false, inFrameUpdate = false;
                 static double Ms(Clock::time_point from, Clock::time_point to)
                 {
                     return std::chrono::duration<double, std::milli>(to - from).count();
                 }
-                // the time a key waits for the analysis (FinishDeepScans, FinishScanOfZone) while the analysis of the load runs; a frame
+                // the time a key waits for the analysis (FinishDeepScans) while the analysis of the load runs; a frame
                 // update counts its own time
                 struct WaitTimer {
                     LoadTiming& timing;

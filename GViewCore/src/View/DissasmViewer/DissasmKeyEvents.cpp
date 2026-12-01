@@ -178,6 +178,7 @@ void Instance::SaveColumnWidths()
 
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    NoteUserInput();
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))
         return;
     // the separators of the columns header: a drag resizes the column, a double click gives it its default width
@@ -249,6 +250,7 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
 
 bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    NoteUserInput();
     if (draggedColumn.has_value()) {
         // a click without a move must not turn an automatic width into a fixed one
         if (dragMoved || x != dragStartX) {
@@ -285,6 +287,7 @@ void Instance::OnMouseReleased(int x, int, Input::MouseButton, Input::Key)
 
 bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
 {
+    NoteUserInput();
     switch (direction) {
     case MouseWheel::Up:
         return ExecuteNavigationCommand(COMMAND_NAV_SCROLL_UP, false);
@@ -301,8 +304,8 @@ bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
 
 bool Instance::NeedsWholeAnalysis(uint32 commandId)
 {
-    // the moves, the jumps (they end the scans of the zones they leave and reach) and the settings of the view go on while the zones are
-    // analysed in the frame updates
+    // the moves, the jumps (they land on the instruction of a zone still analysed; EndDeepScan moves the cursor and the jumps history to
+    // the labels) and the settings of the view go on while the zones are analysed in the frame updates
     if (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_SCROLL_RIGHT)
         return false;
     // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
@@ -520,6 +523,7 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
 
 bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
 {
+    NoteUserInput();
     ApplyPendingWorkDocument(); // the frontends without frame updates: the first key applies the document the window was opened with
     if (replayController) {
         // a window that plays a replay back: its keys (Alt+arrows by default, configurable) are handled here, by the view that has
@@ -651,6 +655,7 @@ void Instance::RunReplayCommand(uint32 commandId)
 bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
 {
     if (eventType == Event::Command) {
+        NoteUserInput();
         if (RefuseInReadOnly(static_cast<uint32>(ID))) // a teacher's solution: no edit, no import / export
             return true;
         switch (ID) { // the replay: no analysis to finish (the steps wait for it), the editor of the journal

@@ -176,7 +176,8 @@ static bool ApplyFrameStructure(DissasmFunctionFrame& frame, DissasmLocalVariabl
 
 struct GView::View::DissasmViewer::DissasmDeepScan {
     static constexpr uint32 DISSASM_MAX_TABLE_PASSES = 3;
-    enum class Phase : uint8 { Sweep, Recount, Labels, Done };
+    // Finish: the analyses after the last sweep (EndSweep), one per step: a frame update is not held by all of them at once
+    enum class Phase : uint8 { Sweep, Recount, Finish, Labels, Done };
     enum LabelType { SUB, OFFSET, OTHER };
 
     DissasmCodeZone* zone;
@@ -192,6 +193,8 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
     std::function<std::optional<uint64>(uint64)> addressToFileOffset;
 
     Phase phase = Phase::Sweep;
+    uint32 finishStep         = 0;     // Phase::Finish: the next analysis (RunFinishStep)
+    bool finishPaddingReached = false; // EndSweep: the reached padding becomes instructions after the analyses (EndFinish)
     // the code is [codeStart, codeStart + codeSize): the same lines as the ones counted by DissasmLineCounter
     const uint64 codeStart;
     const uint64 codeSize;
@@ -205,6 +208,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
 
     // the instruction set of the zone and the tables found by the previous sweeps; the lines counted with them
     DissasmInstructionSet instructionSet;
+    std::vector<uint64> finishReachedBefore; // EndSweep: the reached padding before the sweep (EndFinish restores it on a failure)
     std::vector<DissasmInstructionSet::DataRange> pendingRanges; // found by this sweep, not yet data lines
     // 32 bit: the immediates of the code that are addresses of the code zone (push offset X / mov eax, offset X) and their instruction:
     // the exception tables of MSVC among them (AddExceptionData), the __ehhandler stubs (MarkX86ExceptionScopes); relative
@@ -4877,71 +4881,95 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
     // the callee saved registers across the calls); at a branch target the state is the one every branch to it agrees on (the forward ones,
     // the fall through), a register written between the target and a branch back (a loop) is dropped. A call / tail jump with a prototype
     // names the incoming arguments it is passed. Not the user's functions (their prototype wins). 32 bit x86: InferX86FunctionPrototype
-    void InferPrototypes()
+    // InferPrototypes in steps (the analyses of Phase::Finish): where the rounds are between two frame updates
+    struct InferPrototypesState {
+        uint32 round = 0;
+        size_t index = 0; // the next function of the round
+        std::unordered_set<uint64> inferredBefore, inferredNow;
+    };
+    std::optional<InferPrototypesState> inferState;
+
+    // a part of InferPrototypes until the deadline; true when it has ended
+    bool InferPrototypesStep(std::chrono::steady_clock::time_point deadline)
     {
-        inferredPrototypes.clear();
-        comparisonsByFunction.clear();
-        returnValueConstants.clear();
-        if (!hasDetailHandle || functionEnds.size() != functionStarts.size())
-            return;
+        constexpr uint32 FUNCTIONS_BETWEEN_CLOCK_CHECKS = 8;
+        if (!inferState.has_value()) {
+            inferredPrototypes.clear();
+            comparisonsByFunction.clear();
+            returnValueConstants.clear();
+            if (!hasDetailHandle || functionEnds.size() != functionStarts.size())
+                return true;
+            argumentStepsOf.clear();
+            inferState.emplace();
+        }
+        auto& state = inferState.value();
         // the first round: the functions that call a prototype (an import slot, a target, a function inferred before them in the round);
         // the next ones: the functions that call one inferred / changed by the round before or by this one (the others would give the same
         // as before), the ones inferred already too (they did not see the callees inferred after them: a function inferred from a known API
-        // gets the arguments it passes to a wrapper inferred later)
-        std::unordered_set<uint64> inferredBefore;
-        argumentStepsOf.clear();
-        for (uint32 round = 0; round < 3; round++) {
-            // the code CollectArgumentDefinitions follows: decoded once, by the last round that decodes the function (a caller of a function
-            // inferred after it in the first round is decoded first by the second one)
-            keepArgumentSteps = true;
-            std::unordered_set<uint64> inferredNow;
-            for (size_t index = 0; index < functionStarts.size(); index++) {
-                const uint64 start = functionStarts[index];
-                if (zone->userPrototypes.contains(start) || (round == 0 && inferredPrototypes.contains(start)))
-                    continue;
-                const auto arch = zone->GetArchAt(start);
-                bool candidate  = false;
-                for (size_t position = FirstRecordAt(start); position < flowRecords.size() && flowRecords[position].address < functionEnds[index] && !candidate;
-                     position++) {
-                    const auto& record = flowRecords[position];
-                    if (record.kind != FlowKind::Call && record.kind != FlowKind::Jump)
-                        continue;
-                    const bool outside = record.target != NO_TARGET && (record.target < start || record.target >= functionEnds[index]);
-                    if (round > 0)
-                        candidate = outside && (inferredBefore.contains(record.target) || inferredNow.contains(record.target));
-                    else
-                        candidate = knownPrototypeCalls.contains(record.address) ||
-                                    (outside && (inferredNow.contains(record.target) || zone->FindUserPrototype(record.target) ||
-                                                 IsInferenceCallee(FindApiPrototype(TargetName(record.target))) ||
-                                                 IsInferenceCallee(OtherZonePrototype(record.target, arch))));
-                }
-                if (!candidate)
-                    continue;
-                // inferred again: without its own prototype (a recursive call is not a callee that knows its arguments)
-                std::shared_ptr<const DissasmUserPrototype> previous;
-                if (const auto known = inferredPrototypes.find(start); known != inferredPrototypes.end()) {
-                    previous = std::move(known->second);
-                    inferredPrototypes.erase(known);
-                }
-                functionComparisons.clear();
-                auto prototype = arch == DissasmArch::X86 ? InferX86FunctionPrototype(start, functionEnds[index]) : InferFunctionPrototype(start, functionEnds[index], arch);
-                comparisonsByFunction[start] = std::move(functionComparisons); // the walk that knew the most callees
-                if (prototype && (!previous || previous->details.prototype != prototype->details.prototype)) {
-                    inferredPrototypes.emplace(start, std::move(prototype));
-                    inferredNow.insert(start);
-                } else if (previous) {
-                    inferredPrototypes.emplace(start, std::move(previous)); // the same as before
-                }
+        // gets the arguments it passes to a wrapper inferred later). The code CollectArgumentDefinitions follows: decoded once, by the last
+        // round that decodes the function (a caller of a function inferred after it in the first round is decoded first by the second one)
+        uint32 counter = 0;
+        for (;;) {
+            if (state.index >= functionStarts.size()) { // the end of a round
+                keepArgumentSteps = false;
+                if (state.inferredNow.empty() || state.round + 1 >= 3)
+                    break;
+                state.inferredBefore = std::move(state.inferredNow);
+                state.inferredNow.clear();
+                state.round++;
+                state.index = 0;
+                continue;
             }
-            keepArgumentSteps = false;
-            if (inferredNow.empty())
-                break;
-            inferredBefore = std::move(inferredNow);
+            keepArgumentSteps  = true;
+            const size_t index = state.index++;
+            const uint32 round = state.round;
+            const uint64 start = functionStarts[index];
+            if (zone->userPrototypes.contains(start) || (round == 0 && inferredPrototypes.contains(start)))
+                continue;
+            const auto arch = zone->GetArchAt(start);
+            bool candidate  = false;
+            for (size_t position = FirstRecordAt(start); position < flowRecords.size() && flowRecords[position].address < functionEnds[index] && !candidate;
+                 position++) {
+                const auto& record = flowRecords[position];
+                if (record.kind != FlowKind::Call && record.kind != FlowKind::Jump)
+                    continue;
+                const bool outside = record.target != NO_TARGET && (record.target < start || record.target >= functionEnds[index]);
+                if (round > 0)
+                    candidate = outside && (state.inferredBefore.contains(record.target) || state.inferredNow.contains(record.target));
+                else
+                    candidate = knownPrototypeCalls.contains(record.address) ||
+                                (outside && (state.inferredNow.contains(record.target) || zone->FindUserPrototype(record.target) ||
+                                             IsInferenceCallee(FindApiPrototype(TargetName(record.target))) ||
+                                             IsInferenceCallee(OtherZonePrototype(record.target, arch))));
+            }
+            if (!candidate)
+                continue;
+            // inferred again: without its own prototype (a recursive call is not a callee that knows its arguments)
+            std::shared_ptr<const DissasmUserPrototype> previous;
+            if (const auto known = inferredPrototypes.find(start); known != inferredPrototypes.end()) {
+                previous = std::move(known->second);
+                inferredPrototypes.erase(known);
+            }
+            functionComparisons.clear();
+            auto prototype = arch == DissasmArch::X86 ? InferX86FunctionPrototype(start, functionEnds[index]) : InferFunctionPrototype(start, functionEnds[index], arch);
+            comparisonsByFunction[start] = std::move(functionComparisons); // the walk that knew the most callees
+            if (prototype && (!previous || previous->details.prototype != prototype->details.prototype)) {
+                inferredPrototypes.emplace(start, std::move(prototype));
+                state.inferredNow.insert(start);
+            } else if (previous) {
+                inferredPrototypes.emplace(start, std::move(previous)); // the same as before
+            }
+            if (++counter % FUNCTIONS_BETWEEN_CLOCK_CHECKS == 0 && std::chrono::steady_clock::now() >= deadline) {
+                keepArgumentSteps = false;
+                return false;
+            }
         }
+        inferState.reset();
         for (auto& [start, comparisons] : comparisonsByFunction)
             for (auto& [address, text] : comparisons)
                 returnValueConstants.emplace(address, std::move(text));
         comparisonsByFunction.clear();
+        return true;
     }
 
     // beyond IDA (its decompiler does it): the arguments of a call written in the blocks that jump to it (mov rcx, rbx; jmp loc_X, a write
@@ -7770,6 +7798,14 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                 ResetSweep();
                 phase = Phase::Sweep;
                 break;
+            case Phase::Finish:
+                if (!RunFinishStep(deadline)) {
+                    EndFinish();
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline)
+                    return false;
+                break;
             case Phase::Labels:
                 if (labelIndex >= callsFound.size()) {
                     phase = Phase::Done;
@@ -7859,27 +7895,73 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
             instructionSet.dataRanges = std::move(ranges); // the lines can not be counted again: the tables stay instructions
             instructionSet.reachablePadding = reachedBefore;
         }
-        FinishSweep();
-        NameSecurityCookieFunctions();
-        NameArm64ECThunks();
-        LinkArm64ECEntryThunks();
-        NameOtherZoneThunks();
-        NameRunTimeFunctionsByCode();
-        NameJumpThunks();
-        switchCaseTargets = SwitchCases();
-        ComputeFunctionEnds();
-        DetectFunctionChunks();
-        DetectColdBlocks();
-        IndexColdChunks();
-        FindArm64StackHelpers();
-        ComputeApiCategories();
-        InferPrototypes();
-        AddGccMethodPrototypes();
-        TrackComInterfaces();
-        CollectArgumentDefinitions();
-        if (!is64 && arch == DissasmArch::X86)
-            MarkX86ExceptionScopes();
-        if (paddingReached && pendingRanges.empty()) {
+        // the analyses of the sweep, one per step (Phase::Finish, RunFinishStep), then EndFinish
+        finishPaddingReached = paddingReached;
+        finishReachedBefore  = reachedBefore;
+        finishStep           = 0;
+        phase                = Phase::Finish;
+    }
+
+    // the next analysis after the last sweep, in the order they need each other; false when they all ran
+    bool RunFinishStep(std::chrono::steady_clock::time_point deadline)
+    {
+        switch (finishStep++) {
+        case 0:
+            FinishSweep();
+            return true;
+        case 1:
+            NameSecurityCookieFunctions();
+            NameArm64ECThunks();
+            LinkArm64ECEntryThunks();
+            NameOtherZoneThunks();
+            return true;
+        case 2:
+            NameRunTimeFunctionsByCode();
+            NameJumpThunks();
+            return true;
+        case 3:
+            switchCaseTargets = SwitchCases();
+            return true;
+        case 4:
+            ComputeFunctionEnds();
+            return true;
+        case 5:
+            DetectFunctionChunks();
+            return true;
+        case 6:
+            DetectColdBlocks();
+            IndexColdChunks();
+            FindArm64StackHelpers();
+            return true;
+        case 7:
+            ComputeApiCategories();
+            return true;
+        case 8:
+            if (!InferPrototypesStep(deadline))
+                finishStep--; // the same step again (the next frame update)
+            return true;
+        case 9:
+            AddGccMethodPrototypes();
+            return true;
+        case 10:
+            TrackComInterfaces();
+            return true;
+        case 11:
+            CollectArgumentDefinitions();
+            return true;
+        case 12:
+            if (!is64 && arch == DissasmArch::X86)
+                MarkX86ExceptionScopes();
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // after the analyses of the sweep: the reached padding becomes instructions (the lines are counted again), then the labels
+    void EndFinish()
+    {
+        if (finishPaddingReached && pendingRanges.empty()) {
             // the reached padding only: the lines are counted again, the instructions and the analysis stay
             recountedOffsets.clear();
             recounter = std::make_unique<DissasmLineCounter>(recountedOffsets, zone->zoneDetails, obj, &zone->instructionBoundaries, zone->paddingAlignmentBase);
@@ -7890,7 +7972,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                 return;
             }
             recounter.reset();
-            instructionSet.reachablePadding = reachedBefore;
+            instructionSet.reachablePadding = finishReachedBefore;
         }
         phase = Phase::Labels;
     }
@@ -7907,6 +7989,8 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
             return rescanProgress(0.5f * (recounter ? recounter->GetProgress() : 1.0f));
         if (phase == Phase::Sweep)
             return passes == 1 ? 0.8f * sweepDone : rescanProgress(0.5f + 0.5f * sweepDone);
+        if (phase == Phase::Finish) // the analyses of the sweep: before the labels (and a recount of the reached padding)
+            return passes == 1 ? 0.8f : rescanProgress(1.0f);
         if (phase == Phase::Labels) {
             const float start = passes == 1 ? 0.8f : 0.9f;
             return callsFound.empty() ? 1.0f : start + (1.0f - start) * static_cast<float>(labelIndex) / static_cast<float>(callsFound.size());
@@ -8512,6 +8596,15 @@ bool DissasmCodeZone::ContinueDeepScan(std::chrono::steady_clock::time_point dea
             return true; // no deep scan: the zone has its instructions without labels
     }
     return deepScan && deepScan->Run(deadline);
+}
+
+bool DissasmCodeZone::FinishLineCountNow()
+{
+    if (!lineCounter)
+        return false;
+    lineCounter->Run(std::chrono::steady_clock::time_point::max());
+    asmLinesCount = lineCounter->lines;
+    return !FinishLineCount() || !deepScan; // as ContinueDeepScan: no deep scan, the zone has its instructions without labels
 }
 
 void DissasmCodeZone::CommitDeepScan()
