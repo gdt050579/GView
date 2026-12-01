@@ -2024,6 +2024,19 @@ void Instance::PrepareCodeZones()
 
 void Instance::FinishDeepScans()
 {
+    // the time a key waits for the analysis (Config.TimingLog): only while the analysis of the load runs
+    struct BlockingTimer {
+        LoadTiming& timing;
+        const LoadTiming::Clock::time_point started = LoadTiming::Clock::now();
+        ~BlockingTimer()
+        {
+            const double ms = LoadTiming::Ms(started, LoadTiming::Clock::now());
+            if (!timing.reported && !timing.inFrameUpdate && ms >= 1.0) { // a frame update counts its own time
+                timing.finishBlockingMs += ms;
+                timing.finishCalls++;
+            }
+        }
+    } blockingTimer{ loadTiming };
     // the actions that need the labels also need the references from the zones never shown: the code zones, then the data zones (they
     // wait for the analysis of the code)
     for (uint32 round = 0; round < 2; round++) {
@@ -2049,6 +2062,25 @@ void Instance::CancelDeepScans()
 
 bool Instance::OnFrameUpdate()
 {
+    // the work of the frame updates until the analysis of every zone is done (Config.TimingLog)
+    struct FrameTimer {
+        LoadTiming& timing;
+        const LoadTiming::Clock::time_point started = LoadTiming::Clock::now();
+        explicit FrameTimer(LoadTiming& t) : timing(t)
+        {
+            timing.inFrameUpdate = true;
+        }
+        ~FrameTimer()
+        {
+            timing.inFrameUpdate = false;
+            if (!timing.reported) {
+                const double ms = LoadTiming::Ms(started, LoadTiming::Clock::now());
+                timing.frameWorkMs += ms;
+                timing.maxFrameMs = std::max(timing.maxFrameMs, ms); // the longest the UI waited for one frame
+                timing.frames++;
+            }
+        }
+    } frameTimer{ loadTiming };
     frameUpdatesSeen   = true;
     bool repaintAsked  = repaintRequested;
     repaintRequested   = false;
@@ -2064,8 +2096,13 @@ bool Instance::OnFrameUpdate()
             repaintAsked = true;
         }
     }
-    if (!HasPendingDeepScans()) // the analysis of the shown zones ended: the next zone that was never shown (one per frame)
-        return PrepareNextCodeZone() || repaintAsked;
+    if (!HasPendingDeepScans()) { // the analysis of the shown zones ended: the next zone that was never shown (one per frame)
+        if (PrepareNextCodeZone())
+            return true;
+        if (!loadTiming.reported && loadTiming.painted)
+            ReportLoadTiming(); // every zone is analysed
+        return repaintAsked;
+    }
     // a slice of every frame (~30 per second): the UI stays responsive while the scan runs
     constexpr auto DEEP_SCAN_SLICE = std::chrono::milliseconds(12);
     constexpr uint32 PROGRESS_REPAINT_FRAMES = 8; // the progress in the title of the zone

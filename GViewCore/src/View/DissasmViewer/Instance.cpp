@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <cassert>
 #include <unordered_map>
+#include <fstream>
 
 using namespace GView::View::DissasmViewer;
 using namespace AppCUI::Input;
@@ -23,6 +24,7 @@ constexpr size_t DISSASM_MAX_STORED_JUMPS = 64; // visited locations (a jump sto
 Instance::Instance(Reference<GView::Object> obj, Settings* _settings)
     : ViewControl("Dissasm View"), obj(obj), settings(nullptr), jumps_holder(DISSASM_MAX_STORED_JUMPS)
 {
+    loadTiming.openStarted = GView::App::LastOpenStartedAt();
     this->chars.Fill('*', 1024, ColorPair{ Color::Black, Color::Transparent });
     // settings
     if ((_settings) && (_settings->data)) {
@@ -1468,6 +1470,21 @@ bool Instance::WriteTextLineToChars(DrawLineInfo& dli)
 
 void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
 {
+    // the first paint of the view: the zones on screen are prepared in it (the deep scan and line count budgets of InitZone)
+    struct FirstPaintTimer {
+        LoadTiming* timing = nullptr;
+        ~FirstPaintTimer()
+        {
+            if (timing != nullptr) {
+                timing->firstPaintMs = LoadTiming::Ms(timing->firstPaintStarted, LoadTiming::Clock::now());
+                timing->painted      = true;
+            }
+        }
+    } firstPaintTimer;
+    if (!loadTiming.painted && firstPaintTimer.timing == nullptr && loadTiming.firstPaintStarted == LoadTiming::Clock::time_point{}) {
+        loadTiming.firstPaintStarted = LoadTiming::Clock::now();
+        firstPaintTimer.timing       = &loadTiming;
+    }
     RefreshColorsAfterThemeChange();
     if (!MyLine.buttons.empty())
         MyLine.buttons.clear();
@@ -1717,6 +1734,7 @@ void Instance::OnAfterResize(int newWidth, int newHeight)
 
 void Instance::OnStart()
 {
+    const auto viewStarted = LoadTiming::Clock::now(); // the zones, the known functions and the cache
     auto currentWindow     = Application::GetCurrentWindow();
     auto windowInterface   = currentWindow.ToObjectRef<GView::View::WindowInterface>();
     queryInterface = windowInterface->GetQueryInterface();
@@ -1739,7 +1757,13 @@ void Instance::OnStart()
     this->RecomputeDissasmZones();
 
     AddKnownFunctions(asmData);
+    const auto cacheStarted = LoadTiming::Clock::now();
     LoadCacheData();
+    loadTiming.viewCreated  = LoadTiming::Clock::now();
+    loadTiming.cacheLoadMs  = LoadTiming::Ms(cacheStarted, loadTiming.viewCreated);
+    loadTiming.viewCreateMs = LoadTiming::Ms(viewStarted, loadTiming.viewCreated);
+    UnicodeStringBuilder(obj->GetName()).ToString(loadTiming.name);
+    loadTiming.size = obj->GetData().GetSize();
 }
 
 void GView::View::DissasmViewer::AddKnownFunctions(AsmData& asmData)
@@ -1811,6 +1835,61 @@ void Instance::RefreshDrawnLines()
         codeZone->asmPreCacheData.Clear();
     drawnLinesGeneration++; // the columns of the numbers under the cursor moved
     Config::ColumnsVersion++; // the options are shared: the other views compute their cursor columns again too
+}
+
+void Instance::ReportLoadTiming()
+{
+    if (loadTiming.reported)
+        return;
+    loadTiming.reported = true;
+    loadTiming.done     = LoadTiming::Clock::now();
+    if (config.TimingLog.empty())
+        return;
+    uint32 codeZones = 0, analysed = 0;
+    for (const auto& zone : settings->parseZones) {
+        if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+            continue;
+        codeZones++;
+        if (static_cast<const DissasmCodeZone*>(zone.get())->isInit)
+            analysed++;
+    }
+    const auto& t = loadTiming;
+    if (t.viewCreated == LoadTiming::Clock::time_point{})
+        return; // OnStart never ran: nothing to measure from
+    char openText[48] = "?";
+    if (t.openStarted != LoadTiming::Clock::time_point{} && t.openStarted <= t.viewCreated)
+        snprintf(openText, sizeof(openText), "%.0f ms", LoadTiming::Ms(t.openStarted, t.viewCreated));
+    char paintText[96] = "not shown";
+    if (t.painted && t.firstPaintStarted >= t.viewCreated)
+        snprintf(paintText, sizeof(paintText), "+%.0f ms after the view, took %.0f ms", LoadTiming::Ms(t.viewCreated, t.firstPaintStarted), t.firstPaintMs);
+    char line[640];
+    snprintf(
+          line,
+          sizeof(line),
+          "GView timing: %s (%llu bytes, %u/%u code zones prepared) | open -> view %s (view %.0f ms, cache %.0f ms) | first paint %s | analysis done +%.0f ms "
+          "after the view: %u frame updates, %.0f ms of work in them (longest %.0f ms), FinishDeepScans blocked %u time(s), %.0f ms",
+          t.name.c_str(),
+          static_cast<unsigned long long>(t.size),
+          analysed,
+          codeZones,
+          openText,
+          t.viewCreateMs,
+          t.cacheLoadMs,
+          paintText,
+          LoadTiming::Ms(t.viewCreated, t.done),
+          t.frames,
+          t.frameWorkMs,
+          t.maxFrameMs,
+          t.finishCalls,
+          t.finishBlockingMs);
+#ifdef __EMSCRIPTEN__
+    std::printf("%s\n", line); // the console of the browser
+    std::fflush(stdout);
+#else
+    std::ofstream out(std::filesystem::path(std::u8string(config.TimingLog.begin(), config.TimingLog.end())), std::ios::app);
+    if (out)
+        out << line << '\n';
+#endif
 }
 
 Instance::~Instance()

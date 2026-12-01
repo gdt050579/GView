@@ -1210,6 +1210,19 @@ class LearningModeWindow : public Window,
         UpdateStatus();
     }
 
+    // the student's window of the item (not a window of the teacher's solution) that shows the current version of its task file, the
+    // newest one; nullptr if none is open (a window of an older version: the usual open path updates the file or says why it can not)
+    FileWindow* StudentWindowOf(const Learning::CatalogueItem& item)
+    {
+        const auto windows = TaskWindowsOf(item.name);
+        for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+            if (const auto* binding = Session().FindBinding((*it)->GetObjectPtr());
+                binding != nullptr && binding->role == Learning::WorkspaceRole::Student &&
+                (binding->sha256.empty() || item.sha256.empty() || binding->sha256 == item.sha256))
+                return *it;
+        return nullptr;
+    }
+
     // every window of the item: the student's and the teacher's solution windows (they open the same task file)
     std::vector<FileWindow*> TaskWindowsOf(std::string_view itemName)
     {
@@ -1703,6 +1716,21 @@ class LearningModeWindow : public Window,
             LinkDialog dlg(item.title, item.url);
             dlg.Show();
             Session().RecordItemOpened(item, Learning::DeliveryMode::File, 0);
+            return;
+        }
+        // already open (the student's window of the item): that window comes to the front instead of a second copy of the task
+        // over it. "Open with work" asks first, then adds the work of the server as Resume work from the Course menu does
+        if (auto* window = StudentWindowOf(item)) {
+            const bool loadWork = resume == ResumeMode::Load &&
+                                  Dialogs::MessageBox::ShowYesNo(
+                                        "Open with work",
+                                        "This item is already open.\nAdd the work saved on the course server\nto its window? "
+                                        "Where both have a name or\na comment, the saved work wins.") == Dialogs::Result::Yes;
+            window->SetFocus();
+            if (loadWork)
+                GView::App::Course::ResumeCourseWorkIn(window);
+            opened = true;
+            Exit(Dialogs::Result::Ok); // show the task
             return;
         }
         if (OpenLocalCopy(item, weekName))

@@ -1101,6 +1101,13 @@ void GView::App::Course::SaveTaskWindowCache(FileWindow* window)
         task.view->SaveCacheNow(); // Solution / Replay windows never write the cache; nor a policy that blocks Export
 }
 
+void GView::App::Course::ResumeCourseWorkIn(FileWindow* window)
+{
+    TaskWindow task;
+    if (GetTaskWindow(window, task) && task.role == WorkspaceRole::Student)
+        ResumeWork(task, false); // as Resume work from the Course menu (the question was already asked)
+}
+
 std::string GView::App::Course::BuildDraftDocument(FileWindow* window, bool includeReplay)
 {
     TaskWindow task;

@@ -184,7 +184,7 @@ void ShowStoredFilesWindow()
 {
     StoredFilesWindow w;
     w.Show();
-    if (!w.toOpen.empty())
+    if (!w.toOpen.empty() && !GView::App::FocusFileWindow(w.toOpen)) // an open file: its window comes to the front
         GView::App::OpenFile(w.toOpen, OpenMethod::FirstMatch, "", nullptr, "stored file");
 }
 } // namespace GView::App::Browser

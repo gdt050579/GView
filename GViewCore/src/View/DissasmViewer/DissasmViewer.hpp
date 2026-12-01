@@ -1248,6 +1248,22 @@ namespace View
             bool repaintRequested = false;      // asked during a paint: the next frame update repaints
             bool frameUpdatesSeen    = false; // the frontend delivers frame updates (FPS mode): the deep scans continue there
             uint32 deepScanFrames    = 0;
+            // the load times of the view (Config.TimingLog): the file opened -> the view created -> the first paint -> the analysis
+            // of every zone done (the deep scans of the frame updates, the zones never shown, the blocking FinishDeepScans)
+            struct LoadTiming {
+                using Clock = std::chrono::steady_clock;
+                Clock::time_point openStarted, viewCreated, firstPaintStarted, done;
+                std::string name; // of the object, taken in OnStart (the report never reads the object)
+                uint64 size = 0;
+                double viewCreateMs = 0, cacheLoadMs = 0, firstPaintMs = 0, frameWorkMs = 0, maxFrameMs = 0, finishBlockingMs = 0;
+                uint32 frames = 0, finishCalls = 0;
+                bool painted = false, reported = false, inFrameUpdate = false;
+                static double Ms(Clock::time_point from, Clock::time_point to)
+                {
+                    return std::chrono::duration<double, std::milli>(to - from).count();
+                }
+            } loadTiming;
+            void ReportLoadTiming(); // once, when the analysis of every zone is done (OnFrameUpdate)
             // the number under the cursor, or the only number of the cursor line
             const CursorLineNumber* GetCursorLineNumber();
             void ToggleNumberBase();

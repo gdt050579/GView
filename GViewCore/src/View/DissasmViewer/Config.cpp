@@ -259,6 +259,7 @@ void Config::Initialize(const AppCUI::Application::Config& config)
             this->AddressWidth                    = sect.GetValue("Config.AddressWidth").ToUInt32(0);
             this->OpCodeBytes                     = sect.GetValue("Config.OpCodeBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
             this->TextBytes                       = sect.GetValue("Config.TextBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
+            this->TimingLog                       = std::string(sect.GetValue("Config.TimingLog").ToStringView());
             foundSettings                         = true;
         }
     }

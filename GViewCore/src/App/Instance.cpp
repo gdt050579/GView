@@ -551,6 +551,15 @@ Reference<GView::Type::Plugin> Instance::IdentifyTypePlugin(
     // for other methods --> return the default plugin
     return &this->defaultPlugin;
 }
+namespace
+{
+std::chrono::steady_clock::time_point lastOpenStartedAt{};
+}
+std::chrono::steady_clock::time_point GView::App::LastOpenStartedAt()
+{
+    return lastOpenStartedAt;
+}
+
 bool Instance::Add(
       GView::Object::Type objType,
       std::unique_ptr<AppCUI::OS::DataObject> data,
@@ -562,6 +571,7 @@ bool Instance::Add(
       Reference<Window> parent,
       const ConstString& creationProcess)
 {
+    lastOpenStartedAt = std::chrono::steady_clock::now(); // the load times of the disassembly view count from here
     GView::Utils::DataCache cache;
     CHECK(cache.Init(std::move(data), this->defaultCacheSize), false, "Fail to instantiate cache object");
 
@@ -686,7 +696,9 @@ void Instance::OpenFile()
 {
     auto res = Dialogs::FileDialog::ShowOpenFileWindow("", "", this->lastOpenedFolderLocation);
     if (res.has_value()) {
-        if (!AddFileWindow(res.value(), OpenMethod::BestMatch, "")) {
+        if (GView::App::FocusFileWindow(res.value())) {
+            this->lastOpenedFolderLocation = res.value().parent_path().u8string(); // already open: its window comes to the front
+        } else if (!AddFileWindow(res.value(), OpenMethod::BestMatch, "")) {
             ShowErrors();
         }else {
             this->lastOpenedFolderLocation = res.value().parent_path().u8string();
@@ -697,7 +709,9 @@ void Instance::OpenFolder()
 {
     auto res = Dialogs::FileDialog::ShowOpenFileWindow("", "GVIEW:IGNORE-EVERYTHING", this->lastOpenedFolderLocation);
     if (res.has_value()) {
-        {
+        if (GView::App::FocusFileWindow(res.value())) {
+            this->lastOpenedFolderLocation = res.value().parent_path().u8string(); // already open: its window comes to the front
+        } else {
             if (!AddFileWindow(res.value(), OpenMethod::BestMatch, ""))
                 ShowErrors();
             else {
@@ -715,6 +729,29 @@ void Instance::UpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
             p.UpdateCommandBar(commandBar, idx);
         idx += GENERIC_PLUGINS_FRAME;
     }
+}
+
+bool GView::App::FocusFileWindow(const std::filesystem::path& path)
+{
+    auto dsk = AppCUI::Application::GetDesktop();
+    if (!dsk.IsValid() || path.empty())
+        return false;
+    const auto total = dsk->GetChildrenCount();
+    for (uint32 i = 0; i < total; i++) {
+        auto fw = dsk->GetChild(i).ToObjectRef<FileWindow>();
+        if (!fw.IsValid())
+            continue;
+        auto obj = fw->GetObject();
+        if (!obj.IsValid() || (obj->GetObjectType() != Object::Type::File && obj->GetObjectType() != Object::Type::Folder))
+            continue;
+        // the same file whatever the spelling of its path (case, "..", links): equivalent compares the files themselves
+        std::error_code ec;
+        if (!std::filesystem::equivalent(std::filesystem::path(std::u16string(obj->GetPath())), path, ec) || ec)
+            continue;
+        fw->SetFocus(); // brought to the front, as the Windows manager does
+        return true;
+    }
+    return false;
 }
 
 // Objects are the file windows of the desktop; other windows (e.g. remote screens) are skipped.

@@ -534,6 +534,9 @@ namespace View
             uint32 OpCodeBytes  = 8; // bytes in the op codes column; 0: no column
             uint32 TextBytes    = 8; // bytes in the text column; 0: no column
             inline static uint32 ColumnsVersion = 0; // changes with the widths above (every view rebuilds its cached columns)
+            // [View.Dissasm] Config.TimingLog (hidden; empty: off): the load times of every disassembly view (open, first paint,
+            // analysis done) are appended to this file; the web build writes them to the console of the browser (any value)
+            std::string TimingLog;
             // keeps the widths above in their ranges (AsmColumns)
             void ClampColumnWidths();
             static void Update(AppCUI::Utils::IniSection sect);

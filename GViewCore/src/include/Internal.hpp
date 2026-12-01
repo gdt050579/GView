@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <chrono>
 
 using namespace AppCUI::Controls;
 using namespace AppCUI::Graphics;
@@ -1114,6 +1115,15 @@ namespace App
     // start-up: the theme editor lists them, a kept theme saves them, and a built-in theme gives its own values for them
     // whether or not such a view was opened yet (ViewerKeys.cpp)
     void RegisterViewerThemeColors();
+
+    // A window of the desktop already shows this file or folder: it is brought to the front and gets the focus (true), instead of
+    // a second window of the same file over it. Used where the user opens a file (File > Open / Open folder, a folder view, the
+    // stored files of the web version); a file opened with an explicitly chosen type still gets its own window.
+    bool FocusFileWindow(const std::filesystem::path& path);
+
+    // when the last file, folder or buffer started to open (Instance::Add): the load times of the disassembly view count from it
+    // (Config.TimingLog)
+    std::chrono::steady_clock::time_point LastOpenStartedAt();
 
     // Learning and Evaluation Mode UI (LearningModeWindow.cpp / LearningSubmitDialog.cpp)
     // Course -> Course commands / Submit flag with no task window of the course focused: says how to open one

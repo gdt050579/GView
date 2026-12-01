@@ -89,6 +89,10 @@ bool OpenSolutionStandalone(const GView::Security::Learning::CatalogueItem& item
 // The document is applied once the disassembly is analysed (the window is clean then).
 void OfferResumeCourseWork(std::string_view itemName, bool ask);
 
+// "Open with work" on a task that is already open: the saved work of the server added to that student's window, as Resume
+// work from the Course menu does (import semantics: the document wins, nothing deleted)
+void ResumeCourseWorkIn(FileWindow* window);
+
 // Saves the disassembly cache (names, comments, the replay journal) of a student's task window now: a window closed by GView
 // itself (Reset the task file) does not save it on its own
 void SaveTaskWindowCache(FileWindow* window);
