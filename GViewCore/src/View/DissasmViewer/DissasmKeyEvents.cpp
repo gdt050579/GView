@@ -299,6 +299,33 @@ bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
     return false;
 }
 
+bool Instance::NeedsWholeAnalysis(uint32 commandId)
+{
+    // the moves, the jumps (they end the scans of the zones they leave and reach) and the settings of the view go on while the zones are
+    // analysed in the frame updates
+    if (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_SCROLL_RIGHT)
+        return false;
+    // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
+    // what they need themselves (GoTo: ResolveGoToText, Find: RunSearch, Save work: BuildWorkDocumentText)
+    const bool ownCommand = (commandId >= COMMAND_ADD_NEW_TYPE && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
+                            commandId <= static_cast<uint32>(RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE) ||
+                            (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_ADD_ZONE);
+    if (!ownCommand)
+        return false;
+    switch (commandId) {
+    case COMMAND_NAV_SPACE:
+    case COMMAND_DISSAM_GOTO_ENTRYPOINT:
+    case COMMAND_JUMP_BACK:
+    case COMMAND_JUMP_FORWARD:
+    case COMMAND_GOTO_ADDRESS:
+    case COMMAND_SHOW_ONLY_DISSASM:
+    case COMMAND_CHANGE_ADDRESS_MODE:
+        return false;
+    default:
+        return true;
+    }
+}
+
 bool Instance::IsAnnotationEditCommand(uint32 commandId)
 {
     // what a window of a teacher's solution allows: the moves, following the code, the lists and the searches, the view settings,
@@ -540,8 +567,7 @@ bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
         }
         // the moves do not need the labels; the other actions do (rename, comments, zones); a frontend without frame updates (no FPS
         // mode) ends the scans at the first key
-        const bool isMove = action.commandId >= COMMAND_NAV_DOWN && action.commandId <= COMMAND_NAV_SCROLL_RIGHT;
-        if (!frameUpdatesSeen || (action.commandId != Input::KeyMap::NO_COMMAND && !isMove))
+        if (!frameUpdatesSeen || (action.commandId != Input::KeyMap::NO_COMMAND && NeedsWholeAnalysis(action.commandId)))
             FinishDeepScans();
     }
     if ((action.commandId != Input::KeyMap::NO_COMMAND) && (ExecuteNavigationCommand(action.commandId, action.extendSelection)))
@@ -640,7 +666,8 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         default:
             break;
         }
-        FinishDeepScans(); // every command uses the analysis (labels, cross references, the cache, the export)
+        if (!frameUpdatesSeen || NeedsWholeAnalysis(static_cast<uint32>(ID)))
+            FinishDeepScans(); // the commands that use the analysis (labels, cross references, the cache, the export)
         switch (ID) {
         case COMMAND_ADD_NEW_TYPE:
             Dialogs::MessageBox::ShowNotification("Info", "OK!");

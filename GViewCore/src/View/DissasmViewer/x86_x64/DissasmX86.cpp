@@ -2024,19 +2024,7 @@ void Instance::PrepareCodeZones()
 
 void Instance::FinishDeepScans()
 {
-    // the time a key waits for the analysis (Config.TimingLog): only while the analysis of the load runs
-    struct BlockingTimer {
-        LoadTiming& timing;
-        const LoadTiming::Clock::time_point started = LoadTiming::Clock::now();
-        ~BlockingTimer()
-        {
-            const double ms = LoadTiming::Ms(started, LoadTiming::Clock::now());
-            if (!timing.reported && !timing.inFrameUpdate && ms >= 1.0) { // a frame update counts its own time
-                timing.finishBlockingMs += ms;
-                timing.finishCalls++;
-            }
-        }
-    } blockingTimer{ loadTiming };
+    LoadTiming::WaitTimer waitTimer{ loadTiming }; // Config.TimingLog
     // the actions that need the labels also need the references from the zones never shown: the code zones, then the data zones (they
     // wait for the analysis of the code)
     for (uint32 round = 0; round < 2; round++) {
@@ -2051,6 +2039,25 @@ void Instance::FinishDeepScans()
             EndDeepScan(codeZone, false);
         }
     }
+}
+
+void Instance::FinishScanOfZone(DissasmCodeZone* zone)
+{
+    if (zone == nullptr || !zone->IsDeepScanPending())
+        return;
+    LoadTiming::WaitTimer waitTimer{ loadTiming }; // Config.TimingLog
+    zone->ContinueDeepScan(std::chrono::steady_clock::time_point::max());
+    EndDeepScan(zone, false);
+}
+
+void Instance::FinishScanAtCursor()
+{
+    const auto zonesFound = GetZonesIndexesFromLinePosition(Cursor.startViewLine + Cursor.lineInView);
+    if (zonesFound.size() != 1)
+        return;
+    const auto& zone = settings->parseZones[zonesFound[0].zoneIndex];
+    if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
+        FinishScanOfZone(static_cast<DissasmCodeZone*>(zone.get()));
 }
 
 void Instance::CancelDeepScans()

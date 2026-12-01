@@ -115,6 +115,8 @@ bool Instance::Select(uint64 offset, uint64 size)
 
 bool Instance::GoToFileOffset(uint64 fileOffset)
 {
+    LoadTiming::WaitTimer waitTimer{ loadTiming }; // one wait for the zones the jump leaves and reaches (Config.TimingLog)
+    FinishScanAtCursor(); // the place the jump leaves keeps its line (the jumps history, the replay journal)
     for (const auto& zone : settings->parseZones) {
         if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
             continue;
@@ -122,6 +124,11 @@ bool Instance::GoToFileOffset(uint64 fileOffset)
         const auto& details = codeZone->zoneDetails;
         if (fileOffset < details.startingZonePoint || fileOffset - details.startingZonePoint >= details.size)
             continue;
+        // a zone never shown while the others are analysed: prepared now, as the frame updates do (PrepareNextCodeZone), so that the
+        // cursor lands on its labels here and not later in a paint (a data zone ends the scans of the code zones first)
+        if (!codeZone->isInit && !codeZone->initTried && config.EnableDeepScanDissasmOnStart &&
+            DissasmCodeZone::IsNativeCodeLanguage(details.language))
+            InitDissasmCodeZone(nullptr, codeZone);
         if (!codeZone->isInit || !codeZone->CanReachAsmLines()) {
             // prepared when its title is drawn: the cursor goes there now, to the instruction after the zone is prepared
             pendingGoTo          = fileOffset;
@@ -132,6 +139,7 @@ bool Instance::GoToFileOffset(uint64 fileOffset)
             RecordJump(from);
             return true;
         }
+        FinishScanOfZone(codeZone); // its labels: the cursor lands on the label of the place
         return MoveCursorToZoneFileOffset(codeZone, fileOffset, true);
     }
     return false;
@@ -148,6 +156,7 @@ std::optional<uint64> Instance::ResolveGoToText(std::string_view text, std::stri
         return {};
     }
     if (request->line.has_value()) {
+        FinishDeepScans(); // the lines of every zone, with their labels
         const uint32 totalLines = settings->parseZones.empty() ? 0 : settings->parseZones.back()->endingLineIndex;
         if (request->line.value() >= totalLines) {
             error = "The line must be lower than " + std::to_string(totalLines) + "!";
@@ -158,41 +167,60 @@ std::optional<uint64> Instance::ResolveGoToText(std::string_view text, std::stri
     }
 
     // a label name first: a name can also be a hexadecimal number (add, face)
-    for (const auto& zone : settings->parseZones) {
-        if (request->name.empty() || zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
-            continue;
-        const auto codeZone = static_cast<const DissasmCodeZone*>(zone.get());
-        if (codeZone->cachedCodeOffsets.empty())
-            continue;
-        const auto address = codeZone->FindLabelByName(request->name);
-        if (address.has_value())
-            return codeZone->cachedCodeOffsets[0].offset + address.value();
-    }
-    if (!request->address.has_value()) {
-        error = "There is no label named `" + request->name + "`!";
+    const auto findLabel = [&]() -> std::optional<uint64> {
+        for (const auto& zone : settings->parseZones) {
+            if (request->name.empty() || zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+                continue;
+            const auto codeZone = static_cast<const DissasmCodeZone*>(zone.get());
+            if (codeZone->cachedCodeOffsets.empty())
+                continue;
+            const auto address = codeZone->FindLabelByName(request->name);
+            if (address.has_value())
+                return codeZone->cachedCodeOffsets[0].offset + address.value();
+        }
+        return std::nullopt;
+    };
+    // the address of the text, inside a code zone (an error when it is not one)
+    const auto findAddress = [&](std::string& addressError) -> std::optional<uint64> {
+        if (!request->address.has_value()) {
+            addressError = "There is no label named `" + request->name + "`!";
+            return {};
+        }
+        uint64 fileOffset = request->address.value();
+        if (request->addressType != DissasmPEConversionType::FileOffset) {
+            if (!hasTranslation) {
+                addressError = "This file has no virtual addresses: use a file offset!";
+                return {};
+            }
+            fileOffset = settings->offsetTranslateCallback->TranslateToFileOffset(request->address.value(), static_cast<uint32>(request->addressType));
+            if (fileOffset == static_cast<uint64>(-1)) {
+                addressError = "The address is not a location of the file!";
+                return {};
+            }
+        }
+        for (const auto& zone : settings->parseZones) {
+            if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+                continue;
+            const auto& details = static_cast<const DissasmCodeZone*>(zone.get())->zoneDetails;
+            if (fileOffset >= details.startingZonePoint && fileOffset - details.startingZonePoint < details.size)
+                return fileOffset;
+        }
+        addressError = "The address is not inside a disassembled code zone!";
         return {};
+    };
+    if (const auto labelOffset = findLabel(); labelOffset.has_value())
+        return labelOffset;
+    // an address of a code zone does not wait for the analysis (a label named like a hexadecimal number of a zone still analysed loses to
+    // the address); only a text that is not such an address waits for every label: it may be one of a zone still analysed
+    std::string addressError;
+    if (const auto fileOffset = findAddress(addressError); fileOffset.has_value())
+        return fileOffset;
+    if (!request->name.empty()) {
+        FinishDeepScans();
+        if (const auto labelOffset = findLabel(); labelOffset.has_value())
+            return labelOffset;
     }
-
-    uint64 fileOffset = request->address.value();
-    if (request->addressType != DissasmPEConversionType::FileOffset) {
-        if (!hasTranslation) {
-            error = "This file has no virtual addresses: use a file offset!";
-            return {};
-        }
-        fileOffset = settings->offsetTranslateCallback->TranslateToFileOffset(request->address.value(), static_cast<uint32>(request->addressType));
-        if (fileOffset == static_cast<uint64>(-1)) {
-            error = "The address is not a location of the file!";
-            return {};
-        }
-    }
-    for (const auto& zone : settings->parseZones) {
-        if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
-            continue;
-        const auto& details = static_cast<const DissasmCodeZone*>(zone.get())->zoneDetails;
-        if (fileOffset >= details.startingZonePoint && fileOffset - details.startingZonePoint < details.size)
-            return fileOffset;
-    }
-    error = "The address is not inside a disassembled code zone!";
+    error = addressError;
     return {};
 }
 
@@ -1641,8 +1669,8 @@ bool Instance::ShowGoToDialog()
 {
     if (settings->parseZones.empty())
         return true;
-    FinishDeepScans(); // the names are the labels of the analysis
-
+    // an address does not wait for the analysis of every zone (GoToFileOffset ends the scans of the zones it leaves and reaches); a
+    // label name or a line does (ResolveGoToText)
     const bool hasTranslation = settings->offsetTranslateCallback.IsValid();
     const auto shownType      = hasTranslation ? static_cast<DissasmPEConversionType>(config.AddressMode) : DissasmPEConversionType::FileOffset;
     const std::string_view shownTypeName =
@@ -1867,7 +1895,7 @@ void Instance::ReportLoadTiming()
           line,
           sizeof(line),
           "GView timing: %s (%llu bytes, %u/%u code zones prepared) | open -> view %s (view %.0f ms, cache %.0f ms) | first paint %s | analysis done +%.0f ms "
-          "after the view: %u frame updates, %.0f ms of work in them (longest %.0f ms), FinishDeepScans blocked %u time(s), %.0f ms",
+          "after the view: %u frame updates, %.0f ms of work in them (longest %.0f ms), keys waited for it %u time(s), %.0f ms",
           t.name.c_str(),
           static_cast<unsigned long long>(t.size),
           analysed,
@@ -2324,6 +2352,7 @@ void DissasmAsmPreCacheData::AnnounceCallInstruction(
 
 void Instance::ProcessSpaceKey(bool goToEntryPoint)
 {
+    FinishScanAtCursor(); // its line is decoded with its labels (the cursor stays on its instruction)
     const auto linePos = Cursor.ToLinePosition();
 
     const auto zonesFound = GetZonesIndexesFromLinePosition(linePos.line);

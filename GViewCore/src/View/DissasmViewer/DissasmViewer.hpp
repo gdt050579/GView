@@ -1237,6 +1237,13 @@ namespace View
             // HasPendingDeepScans (public)
             void EndDeepScan(DissasmCodeZone* zone, bool cancel);
             void FinishDeepScans(); // the actions that need the labels (rename, comments, cache, export) end the pending scans first
+            // the jumps (F2, Space, GoTo, the panels) need only the zones they leave and reach: the scan of such a zone ends now (the
+            // cursor stays on its instruction), the other zones go on in the frame updates. Never during a paint (the lines change)
+            void FinishScanOfZone(DissasmCodeZone* zone);
+            void FinishScanAtCursor(); // the zone of the cursor line
+            // the commands that use the analysis of every zone (labels, cross references, the cache, the export); not the moves, the
+            // jumps and the view settings
+            static bool NeedsWholeAnalysis(uint32 commandId);
             void CancelDeepScans();
             // GoTo: the file offset of an address / a label name, or the line (line:N); the reason when it can not be reached
             std::optional<uint64> ResolveGoToText(std::string_view text, std::string& error, std::optional<uint32>& line);
@@ -1256,12 +1263,32 @@ namespace View
                 std::string name; // of the object, taken in OnStart (the report never reads the object)
                 uint64 size = 0;
                 double viewCreateMs = 0, cacheLoadMs = 0, firstPaintMs = 0, frameWorkMs = 0, maxFrameMs = 0, finishBlockingMs = 0;
-                uint32 frames = 0, finishCalls = 0;
+                uint32 frames = 0, finishCalls = 0, waitDepth = 0;
                 bool painted = false, reported = false, inFrameUpdate = false;
                 static double Ms(Clock::time_point from, Clock::time_point to)
                 {
                     return std::chrono::duration<double, std::milli>(to - from).count();
                 }
+                // the time a key waits for the analysis (FinishDeepScans, FinishScanOfZone) while the analysis of the load runs; a frame
+                // update counts its own time
+                struct WaitTimer {
+                    LoadTiming& timing;
+                    const Clock::time_point started = Clock::now();
+                    explicit WaitTimer(LoadTiming& t) : timing(t)
+                    {
+                        timing.waitDepth++;
+                    }
+                    ~WaitTimer()
+                    {
+                        if (--timing.waitDepth != 0)
+                            return; // one wait for a key: the outermost timer counts it
+                        const double ms = Ms(started, Clock::now());
+                        if (!timing.reported && !timing.inFrameUpdate && ms >= 1.0) {
+                            timing.finishBlockingMs += ms;
+                            timing.finishCalls++;
+                        }
+                    }
+                };
             } loadTiming;
             void ReportLoadTiming(); // once, when the analysis of every zone is done (OnFrameUpdate)
             // the number under the cursor, or the only number of the cursor line
