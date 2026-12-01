@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "BufferViewer.hpp"
 #include "ImageViewer.hpp"
 #include "GridViewer.hpp"
@@ -364,6 +365,12 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
     if (eventType == Event::WindowClose && GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get()) &&
         !GView::App::ConfirmCloseCourseWorkWindow(this))
         return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    // the student closes the task window (its close button / Close): no reopening it after a reload (GView's own closes - Reset
+    // the task file, the exit - do not come here)
+    if (eventType == Event::WindowClose)
+        GView::App::Resume::OnTaskWindowClosedByUser(this->obj.get());
+#endif
     if (Window::OnEvent(ctrl, eventType, ID))
         return true;
     switch (eventType) {

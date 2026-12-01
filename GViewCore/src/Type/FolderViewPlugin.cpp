@@ -122,6 +122,8 @@ void FolderType::OnOpenItem(std::u16string_view relativePath, AppCUI::Controls::
 {
     std::filesystem::path path = root;
     path /= relativePath;
+    if (GView::App::FocusFileWindow(path))
+        return; // already open: its window comes to the front instead of a second one
     GView::App::OpenFile(path,GView::App::OpenMethod::BestMatch);
 }
 

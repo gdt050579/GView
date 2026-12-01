@@ -15759,3 +15759,61 @@ TEST_CASE("Arm64ECEntryThunkWords", "[Dissasm]Zones")
     REQUIRE(FindListingLine(listing, "0x0000001c  udf    #0x41").ends_with("; entry_thunk_1"));
     REQUIRE(FindListingLine(listing, "0x0000003c  .word  0x00010001").ends_with("; entry_thunk_2"));
 }
+// the columns before the disassembly: the address with the digits of the zone, a shortened address in a narrow column, the widths
+TEST_CASE("AsmColumnsAddressAndWidths", "[Dissasm]Columns")
+{
+    // the digits of the largest address of a zone (no leading zeros, at least 4)
+    REQUIRE(AsmAddressDigits(0x40A9FF) == 6);
+    REQUIRE(AsmAddressDigits(0x140001000ULL) == 9);
+    REQUIRE(AsmAddressDigits(0x1F) == 4);
+    REQUIRE(AsmAddressDigits(0) == 4);
+
+    // automatic width: "0x" + the digits + a space, every line with as many digits (leading zeros of a smaller address)
+    REQUIRE(AsmColumns::AutoAddressWidth(6) == 9);
+    REQUIRE(FormatAsmColumnAddress(0x401030, 6, 9) == u"0x401030 ");
+    REQUIRE(FormatAsmColumnAddress(0xF030, 6, 9) == u"0x00F030 ");
+    REQUIRE(FormatAsmColumnAddress(0x140001A3F, 9, 12) == u"0x140001A3F ");
+    // a wider column: spaces after the address
+    REQUIRE(FormatAsmColumnAddress(0x401030, 6, 12) == u"0x401030    ");
+    // a narrower column: "..." (one character, U+2026) and the last digits, the part that changes from one line to the next
+    REQUIRE(FormatAsmColumnAddress(0x401030, 6, 6) == std::u16string(1, char16_t(0x2026)) + u"1030 ");
+    REQUIRE(FormatAsmColumnAddress(0x140001A3F, 9, AsmColumns::MIN_ADDRESS_WIDTH) == std::u16string(1, char16_t(0x2026)) + u"A3F ");
+    REQUIRE(FormatAsmColumnAddress(0x401030, 6, AsmColumns::MIN_ADDRESS_WIDTH).size() == AsmColumns::MIN_ADDRESS_WIDTH);
+
+    // the width before the arrows: every column and its separator; a column of 0 bytes is not there
+    AsmColumns columns;
+    columns.addressWidth = 9;
+    columns.opCodeBytes  = 8;
+    columns.textBytes    = 8;
+    REQUIRE(columns.OpCodesWidth() == 24);
+    REQUIRE(columns.TextWidth() == 9);
+    REQUIRE(columns.Width() == 9 + 1 + 24 + 1 + 9 + 1);
+    columns.opCodeBytes = 0;
+    REQUIRE(columns.Width() == 9 + 1 + 9 + 1);
+    columns.textBytes = 0;
+    REQUIRE(columns.Width() == 9 + 1);
+}
+
+// "gview reset" writes the defaults of the columns, Initialize reads them back, out-of-range values are clamped
+TEST_CASE("AsmColumnsSettings", "[Dissasm]Columns")
+{
+    AppCUI::Utils::IniObject ini;
+    REQUIRE(ini.CreateFromString(""));
+    Config::Update(ini["View.Dissasm"]);
+    auto sect = ini.GetSection("View.Dissasm");
+    REQUIRE(sect.GetValue("Config.AddressWidth").ToUInt32(99) == 0);
+    REQUIRE(sect.GetValue("Config.OpCodeBytes").ToUInt32(99) == AsmColumns::DEFAULT_BYTES);
+    REQUIRE(sect.GetValue("Config.TextBytes").ToUInt32(99) == AsmColumns::DEFAULT_BYTES);
+
+    Config config{};
+    config.AddressWidth = 2; // too narrow
+    config.OpCodeBytes  = 40;
+    config.TextBytes    = 3;
+    config.ClampColumnWidths();
+    REQUIRE(config.AddressWidth == AsmColumns::MIN_ADDRESS_WIDTH);
+    REQUIRE(config.OpCodeBytes == AsmColumns::MAX_BYTES);
+    REQUIRE(config.TextBytes == 3);
+    config.AddressWidth = 0; // automatic stays automatic
+    config.ClampColumnWidths();
+    REQUIRE(config.AddressWidth == 0);
+}

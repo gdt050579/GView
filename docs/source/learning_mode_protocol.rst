@@ -524,6 +524,38 @@ one student (``me``, ``pointsCurrent``) are left out. A folded week whose hash c
 ``[updated]`` until the student unfolds it. Week ``id`` must therefore be unique and stay the same for a week (a
 repeated id, or weeks without one, are shown but only the first of them is remembered); no server field is needed.
 
+**Resume where I left off** (client-side, ``Learning/ResumeState.hpp``, ``App/LearningResume.cpp``). While the student
+works in a task window, GView keeps two records per course server and student (the same non-protocol student key as the
+catalogue view):
+
+* the *checkpoint* - the item name, the ``sha256`` and ``X-GView-Item-Version`` of the content the window shows (not
+  what the catalogue says later), the viewer and, in the disassembly,
+  the cursor place (zone, line in the zone, row on the screen), the time and whether the task is memory-only; a few
+  hundred bytes, written about 2 s after the place stops changing and again when the page is hidden;
+* the *draft* - the course work document (the one *Save work to course* sends), for task files on disk only, written at
+  most every 7 s while the window has unsaved annotations, dropped after a successful *Save work to course*. It records
+  the server work it started from: the work the window loaded or saved, else none (so any work on the server counts as
+  newer and the student chooses). A draft too large to be kept (8 MiB on the desktop, about 60 KiB in the page) is
+  written without the replay journal, else removed - an older one never stands in for it.
+
+They are kept in the encrypted storage of the page (web build; never ``GView.ini``, which the page mirrors in clear) or
+in ``<download folder>/<server>/gview-resume-<key>.txt`` and ``gview-draft-<key>-<item>.txt`` (desktop, written
+atomically). **Memory-only tasks:** only the checkpoint is kept - the one exception to "nothing derived from task content
+is written to disk", accepted for the course: the item's name and a place in it, no byte of the task, no annotation.
+
+After the first catalogue of a session that allows opening items (a reload, a restart after a crash, a reconnect),
+when the task is not open already, GView looks up the checkpoint: an item that left the catalogue drops it with a short
+message (while the course does not allow opening items, it is kept for later); a changed ``sha256`` reopens the item
+without the place and the draft (and says so); otherwise *Ask* (the default: *Continue* / *Continue always* /
+*Not now*) or *Automatic* (a 3 s notice, ``Escape`` cancels) reopens it in the saved viewer, applies the draft (when the
+server's work was saved again since the draft started, the student chooses; *Cancel* keeps the draft untouched for the
+next open), and goes back to the saved place once the annotations are applied and its zone is analysed. It is offered
+once per session. Opening a problem from the list with a draft kept for it asks first too (*Yes* restores it, *No*
+deletes it, *Cancel* keeps it for the next open). The setting is ``ResumeMode`` (``ask`` / ``automatic``) in the
+``[LearningCourse.*]`` section. The checkpoint is forgotten when the student leaves on purpose - closing the task window,
+*File > Exit*, ``Escape`` on the empty desktop, *End session*, *Not now* - and after a correct flag (even while the
+window stays open, until the task is opened again from the list); a reload, a crash or a lost connection keep it.
+
 Legacy servers: ``/GView/`` with an empty 200 => *Legacy* state: no restrictions are applied (there is nothing to
 verify), the catalogue comes from the flat ``GetProblems`` list as a single week, submissions use the legacy verdict.
 The window says so explicitly.

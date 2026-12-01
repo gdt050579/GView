@@ -217,7 +217,11 @@ function onDownload(name, data) {
 }
 
 const host = await startAppCUI(createGViewModule, canvas, document.getElementById('term-host'),
-                               { fontFamily: '"JuliaMono", monospace', fontSizeCss: 16, onDownload });
+                               { fontFamily: '"JuliaMono", monospace', fontSizeCss: 16, onDownload,
+                                 // GView keeps the settings file in localStorage itself ("GView/GView.ini", BrowserHost.cpp:
+                                 // every write, whoever made it, the theme dialogs included). A second copy kept by AppCUI
+                                 // would be restored over it on the next load and could bring back older settings.
+                                 settingsStorage: null });
 window.appcuiHost = host; // diagnostics / automation
 
 await globalThis.gviewStorage.ready;

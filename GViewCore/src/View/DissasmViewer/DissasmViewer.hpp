@@ -942,6 +942,14 @@ namespace View
             {
                 return history.size();
             }
+
+            // every location: the lines of a zone change when its analysis ends (EndDeepScan moves them with their instructions)
+            template <typename F>
+            void ForEach(F&& f)
+            {
+                for (auto& state : history)
+                    f(state);
+            }
         };
 
         enum class CollapsibleZoneOperation : uint8 { Add, Expand, Collapse, Remove };
@@ -953,6 +961,46 @@ namespace View
         struct DissasmReplayJournal;
         struct DissasmWorkMeta;
         enum class DissasmReplayImportSource : uint8;
+
+        // The columns before the disassembly of a code line: the address, the bytes (op codes) and their text. The widths come from the
+        // configuration (Config.AddressWidth / OpCodeBytes / TextBytes, the mouse can drag the separators of the header) and from the zone
+        // (the hex digits of its largest address).
+        enum class AsmColumnKind : uint8 { Address, OpCodes, Text };
+        struct AsmColumns {
+            static constexpr uint32 MIN_ADDRESS_WIDTH = 5;  // "..." + 3 digits + a space
+            static constexpr uint32 MAX_ADDRESS_WIDTH = 24;
+            static constexpr uint32 MAX_BYTES         = 16; // the longest instruction (x86: 15 bytes)
+            static constexpr uint32 DEFAULT_BYTES     = 8;
+
+            uint32 addressDigits = 8;  // hex digits shown for an address (the largest address of the zone: no leading zeros)
+            uint32 addressWidth  = 11; // characters of the address column, without its separator
+            uint32 opCodeBytes   = DEFAULT_BYTES; // 0: no op codes column
+            uint32 textBytes     = DEFAULT_BYTES; // 0: no text column
+
+            // "0x" + the digits + a space
+            static uint32 AutoAddressWidth(uint32 digits)
+            {
+                return digits + 3;
+            }
+            uint32 OpCodesWidth() const
+            {
+                return opCodeBytes * 3; // "xx " for every byte
+            }
+            uint32 TextWidth() const
+            {
+                return textBytes + 1; // the characters and a space
+            }
+            // the characters before the arrows: every column with its separator
+            uint32 Width() const
+            {
+                return addressWidth + 1 + (opCodeBytes > 0 ? OpCodesWidth() + 1 : 0) + (textBytes > 0 ? TextWidth() + 1 : 0);
+            }
+        };
+        // the address as the address column shows it, `width` characters (spaces after it): "0x" + `digits` hex digits, or, in a column
+        // too narrow for it, "..." (U+2026) and its last digits (the part that changes from line to line)
+        std::u16string FormatAsmColumnAddress(uint64 address, uint32 digits, uint32 width);
+        // the hex digits of the largest address of a zone (at least 4)
+        uint32 AsmAddressDigits(uint64 largestAddress);
 
         // DissasmReplayHost: the playback of a replay journal in this view (CreateReplayController)
         class Instance : public View::ViewControl, private DissasmReplayHost
@@ -1027,6 +1075,7 @@ namespace View
                 bool computed         = false;
                 uint32 line           = 0;
                 uint64 generation     = 0;
+                uint32 columnsVersion = 0;     // Config::ColumnsVersion of the operand columns below
                 bool valid            = false; // the cursor line is an instruction
                 DissasmCodeZone* zone = nullptr;
                 uint64 address        = 0;
@@ -1086,6 +1135,10 @@ namespace View
 
             int PrintCursorPosInfo(int x, int y, uint32 width, bool addSeparator, Renderer& r);
             int PrintCursorLineInfo(int x, int y, uint32 width, bool addSeparator, Renderer& r);
+            // "Analysis 45%" while the zones are analysed in the frame updates (the labels and the references come when it ends)
+            int PrintAnalysisInfo(int x, int y, Renderer& r);
+            // the analysis of the native code zones, weighted by their sizes; nullopt when it has ended (or it is off)
+            std::optional<uint32> AnalysisProgressPercent() const;
 
             void OpenCurrentSelection();
 
@@ -1127,6 +1180,25 @@ namespace View
             void RefreshDrawnLines();
             // the address of the first decoded instruction of the zone as it is shown (config.AddressMode: VA, RVA or file offset)
             uint64 GetDisplayAddressBase(DissasmCodeZone* zone);
+            // the columns of the code lines of a zone (configuration + the digits of its addresses)
+            AsmColumns GetAsmColumns(DissasmCodeZone* zone);
+
+            // the separators of the columns header, where the mouse can drag them (filled while the header rows are drawn)
+            struct ColumnSeparator {
+                int32 x, y;
+                AsmColumnKind kind;
+                uint32 addressDigits; // of the zone of that header (a double click gives the address column its automatic width)
+            };
+            std::vector<ColumnSeparator> columnSeparators;
+            std::optional<AsmColumnKind> draggedColumn; // a separator being dragged (saved to GView.ini when released)
+            uint32 dragAddressWidth = 0;                // the width of the address column while a separator is dragged
+            int32 dragStartX        = 0;                // where the drag started (a click without a move changes nothing)
+            bool dragMoved          = false;
+            const ColumnSeparator* FindColumnSeparator(int x, int y) const;
+            // the width of a column from the position of its separator (x, a column of the view)
+            void ResizeColumn(AsmColumnKind kind, int x);
+            // the widths of the columns to the settings file ([View.Dissasm] Config.AddressWidth / OpCodeBytes / TextBytes)
+            void SaveColumnWidths();
             // VA -> RVA -> file offset -> VA (only file offsets without the offset translation of a plugin)
             void ChangeAddressMode();
             // the cross references to the label / target of the cursor line, Enter jumps to one
@@ -1177,6 +1249,18 @@ namespace View
             // HasPendingDeepScans (public)
             void EndDeepScan(DissasmCodeZone* zone, bool cancel);
             void FinishDeepScans(); // the actions that need the labels (rename, comments, cache, export) end the pending scans first
+            // a jump that landed on an instruction of a zone still analysed (no labels yet): when its scan ends, the cursor goes to the label
+            // of the place (as MoveCursorToZoneFileOffset with landOnLabels), unless it moved meanwhile
+            struct LandingAfterScan {
+                DissasmCodeZone* zone = nullptr;
+                uint32 lineInZone     = 0; // the line of the cursor in the zone (the zones above may change their sizes meanwhile)
+            };
+            std::optional<LandingAfterScan> landingAfterScan;
+            // a jump to a zone that still counts its lines: the count ends now (its place has a line), its deep scan goes on
+            void FinishLineCountOf(DissasmCodeZone* zone);
+            // the commands that use the analysis of every zone (labels, cross references, the cache, the export); not the moves, the
+            // jumps and the view settings
+            static bool NeedsWholeAnalysis(uint32 commandId);
             void CancelDeepScans();
             // GoTo: the file offset of an address / a label name, or the line (line:N); the reason when it can not be reached
             std::optional<uint64> ResolveGoToText(std::string_view text, std::string& error, std::optional<uint32>& line);
@@ -1188,6 +1272,49 @@ namespace View
             bool repaintRequested = false;      // asked during a paint: the next frame update repaints
             bool frameUpdatesSeen    = false; // the frontend delivers frame updates (FPS mode): the deep scans continue there
             uint32 deepScanFrames    = 0;
+            // the last key / mouse action of the user: while they rest, a frame update gives the analysis a larger slice
+            std::chrono::steady_clock::time_point lastUserInput{};
+            void NoteUserInput()
+            {
+                lastUserInput = std::chrono::steady_clock::now();
+            }
+            // the load times of the view (Config.TimingLog): the file opened -> the view created -> the first paint -> the analysis
+            // of every zone done (the deep scans of the frame updates, the zones never shown, the blocking FinishDeepScans)
+            struct LoadTiming {
+                using Clock = std::chrono::steady_clock;
+                Clock::time_point openStarted, viewCreated, firstPaintStarted, done;
+                std::string name; // of the object, taken in OnStart (the report never reads the object)
+                uint64 size = 0;
+                double viewCreateMs = 0, cacheLoadMs = 0, firstPaintMs = 0, frameWorkMs = 0, maxFrameMs = 0, finishBlockingMs = 0;
+                double maxPrepareMs = 0, maxScanStepMs = 0, maxCommitMs = 0; // the longest parts of a frame update
+                uint32 frames = 0, finishCalls = 0, waitDepth = 0;
+                bool painted = false, reported = false, inFrameUpdate = false;
+                static double Ms(Clock::time_point from, Clock::time_point to)
+                {
+                    return std::chrono::duration<double, std::milli>(to - from).count();
+                }
+                // the time a key waits for the analysis (FinishDeepScans) while the analysis of the load runs; a frame
+                // update counts its own time
+                struct WaitTimer {
+                    LoadTiming& timing;
+                    const Clock::time_point started = Clock::now();
+                    explicit WaitTimer(LoadTiming& t) : timing(t)
+                    {
+                        timing.waitDepth++;
+                    }
+                    ~WaitTimer()
+                    {
+                        if (--timing.waitDepth != 0)
+                            return; // one wait for a key: the outermost timer counts it
+                        const double ms = Ms(started, Clock::now());
+                        if (!timing.reported && !timing.inFrameUpdate && ms >= 1.0) {
+                            timing.finishBlockingMs += ms;
+                            timing.finishCalls++;
+                        }
+                    }
+                };
+            } loadTiming;
+            void ReportLoadTiming(); // once, when the analysis of every zone is done (OnFrameUpdate)
             // the number under the cursor, or the only number of the cursor line
             const CursorLineNumber* GetCursorLineNumber();
             void ToggleNumberBase();
@@ -1241,6 +1368,11 @@ namespace View
             GView::Security::Learning::WorkspaceRole role = GView::Security::Learning::WorkspaceRole::Normal;
             // a work document handed to the window (Hooks::TakePendingWorkDocument): applied once the zones are analysed
             std::optional<std::string> pendingWorkDocument;
+            bool pendingWorkDocumentIsDraft = false; // a local draft (resume): the window stays unsaved once it is applied
+            // the place to go back to (resume where I left off): applied once the zones are analysed, after a pending work document
+            std::optional<CursorState> pendingResumePlace;
+            bool resumePlaceHeld         = false; // the restore still decides the annotations (dialogs): the place waits
+            uint32 resumePlaceZoneFrames = 0;     // the frames the place waited for its own zone to be analysed
             std::string workDocumentError; // why the pending work document could not be applied (empty: it was applied / there was none)
             uint64 courseWorkRevision  = 0; // the revision of the course server the work was last saved as / loaded from (0: none)
             bool mouseClickInProgress  = false; // a click moves the cursor (MoveScrollTo): a visit at once
@@ -1327,6 +1459,27 @@ namespace View
             // the document handed to the window when it was opened, once the zones are analysed; true when it was applied now (the window
             // is then clean: it shows what the server has). No dialog from here (it runs in the frame updates): GetWorkDocumentError
             bool ApplyPendingWorkDocument();
+
+            // "Resume where I left off" (Learning mode, LearningResume.cpp): the place of the cursor - its zone (0xFFFFFFFF: an absolute
+            // line), its line in the zone and its row on the screen - and the same place applied once the zones are analysed
+            struct ResumePlace {
+                uint32 zone{ 0xFFFFFFFFu };
+                uint32 lineInZone{ 0 };
+                uint32 rowInView{ 0 };
+            };
+            ResumePlace GetResumePlace() const;
+            void QueueResumePlace(const ResumePlace& place);
+            // while held, the queued place is not applied (the annotations of the window are still being chosen)
+            void HoldResumePlace(bool hold)
+            {
+                resumePlaceHeld = hold;
+            }
+            // a local draft of the annotations (resume): applied as a queued work document, but the window stays unsaved (the draft is
+            // not on the course server)
+            void QueueLocalDraft(std::string json);
+            // the queued place, once it is not held, a queued work document is applied and its own zone is analysed (the cursor goes there
+            // first, which analyses it); true when the cursor moved now
+            bool ApplyPendingResumePlace();
             const std::string& GetWorkDocumentError() const
             {
                 return workDocumentError;
@@ -1363,6 +1516,7 @@ namespace View
             // Mouse events
             virtual void OnMousePressed(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual bool OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key) override;
+            virtual void OnMouseReleased(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual bool OnMouseWheel(int x, int y, Input::MouseWheel direction, Input::Key) override;
 
             // Events
@@ -1386,14 +1540,11 @@ namespace View
                 return true;
             }
 
-            static DissasmColors& GetConfigColors()
-            {
-                return config.ConfigColors;
-            }
-            static bool ConfigColorsHaveChanges()
-            {
-                return config.ConfigColors.hasChanges;
-            }
+            // takes the colors of the current theme if it changed since the last paint (the theme picker previews every theme
+            // while this view has no focus; Apply / Cancel switch again)
+            void RefreshColorsAfterThemeChange();
+            // the shared configuration (colors registered with the theme manager), at start-up: no view needed
+            static void RegisterThemeColors();
             void OnFocus() override;
             void OnLoseFocus() override;
 

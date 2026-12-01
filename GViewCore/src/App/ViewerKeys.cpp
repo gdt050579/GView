@@ -49,3 +49,10 @@ const Keys::ViewerKeys* Keys::GetViewerKeys(Reference<ViewControl> view)
         return &VIEWER_KEYS[6];
     return nullptr;
 }
+
+void GView::App::RegisterViewerThemeColors()
+{
+    BufferViewer::Instance::RegisterThemeColors();
+    LexicalViewer::Instance::RegisterThemeColors();
+    DissasmViewer::Instance::RegisterThemeColors();
+}

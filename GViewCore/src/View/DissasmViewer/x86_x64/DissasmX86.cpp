@@ -25,6 +25,16 @@ constexpr uint32 DISSASM_ASSISTANT_MAX_DISSASM_LINES_SENT     = 100;
 constexpr uint32 DISSASM_ASSISTANT_MAX_DISSASM_LINES_ANALYSED = 150;
 constexpr uint32 DISSASM_ASSISTANT_MAX_API_CALLS              = 10;
 constexpr uint32 DISSASM_ASSISTANT_MAX_BYTE_TO_SEND           = 640;
+// the deep scans of the frame updates: a slice of every frame (~30 per second), the UI stays responsive while they run; a larger one
+// while the user rests (no key / mouse action for a moment): the analysis ends sooner, the next key waits for one frame at most
+constexpr uint32 DEEP_SCAN_SLICE_MS      = 12;
+// a zone drawn for the first time, or analysed again after an edit of the user: a big zone is shown before its deep scan ends (the scan
+// continues in the frame updates), and shows its first lines before the end of its code is read (the count continues there too; a
+// frontend without frame updates ends them at the first key)
+constexpr auto DEEP_SCAN_BUDGET_IN_INIT  = std::chrono::milliseconds(150);
+constexpr auto LINE_COUNT_BUDGET_IN_INIT = std::chrono::milliseconds(100);
+constexpr uint32 DEEP_SCAN_IDLE_SLICE_MS = 24;
+constexpr uint32 USER_IDLE_MS            = 400;
 
 #ifdef _MSC_VER
 #pragma warning(disable : 4996) // The POSIX name for this item is deprecated. Instead, use the ISO C and C++ conformant name
@@ -36,19 +46,71 @@ using namespace AppCUI::Input;
 // TODO: performance improvements
 //  consider using the same cs_insn and cs handle for all instructions that are on the same thread instead of creating new ones
 
-// Dissasm menu configuration
-constexpr uint32 addressTotalLength                 = 16;
-constexpr uint32 opCodesGroupsShown                 = 8;
-constexpr uint32 opCodesTotalLength                 = opCodesGroupsShown * 3 + 1;
-constexpr uint32 textColumnTextLength               = opCodesGroupsShown;
-constexpr uint32 textColumnSpacesLength             = 4;
-constexpr uint32 textColumnTotalLength              = textColumnTextLength + textColumnSpacesLength;
+// Dissasm menu configuration (the widths of the address / op codes / text columns: AsmColumns, Instance::GetAsmColumns)
 constexpr uint32 textColumnIndicatorArrowLinesSpace = DissasmAsmPreCacheLine::ARROW_COLUMNS;
-constexpr uint32 textAndOpCodesTotalLength          = opCodesTotalLength + textColumnTotalLength;
-constexpr uint32 textTotalColumnLength =
-      addressTotalLength + textColumnTextLength + opCodesTotalLength + textColumnTotalLength + textColumnIndicatorArrowLinesSpace;
-constexpr uint32 commentPaddingLength   = 10;
-constexpr uint32 textPaddingLabelsSpace = 3;
+constexpr uint32 commentPaddingLength               = 10;
+constexpr uint32 textPaddingLabelsSpace             = 3;
+constexpr char16 ADDRESS_ELLIPSIS                   = 0x2026; // "...": the start of an address that does not fit its column
+
+uint32 GView::View::DissasmViewer::AsmAddressDigits(uint64 largestAddress)
+{
+    uint32 digits = 1;
+    for (uint64 value = largestAddress >> 4; value != 0; value >>= 4)
+        digits++;
+    return std::max<uint32>(digits, 4);
+}
+
+std::u16string GView::View::DissasmViewer::FormatAsmColumnAddress(uint64 address, uint32 digits, uint32 width)
+{
+    char hex[24];
+    std::snprintf(hex, sizeof(hex), "%0*" PRIX64, static_cast<int>(std::clamp<uint32>(digits, 1, 16)), address);
+    const std::string_view digitsText = hex;
+    std::u16string text;
+    const uint32 available = width > 0 ? width - 1 : 0; // a space before the separator
+    if (available >= digitsText.size() + 2) {
+        text = u"0x";
+        text.append(digitsText.begin(), digitsText.end());
+    } else if (available >= 2) {
+        // the end of the address: the part that changes from one line to the next
+        text.push_back(ADDRESS_ELLIPSIS);
+        const auto shown = digitsText.substr(digitsText.size() - std::min<size_t>(digitsText.size(), available - 1));
+        text.append(shown.begin(), shown.end());
+    }
+    text.resize(width, u' ');
+    return text;
+}
+
+namespace
+{
+// the columns of the separators of a code line ('|' in the text: the screen shows box characters there)
+struct AsmLineSeparators {
+    uint32 columns[3] = {};
+    uint32 count      = 0;
+    void Add(uint32 column)
+    {
+        if (count < 3)
+            columns[count++] = column;
+    }
+};
+// the printable ASCII characters (the text column of hex editors): the other bytes would draw lines or symbols
+char16 AsmTextColumnCharacter(uint8 byte)
+{
+    return (byte >= 0x20 && byte < 0x7F) ? static_cast<char16>(byte) : u'.';
+}
+// a title in a column of `width` characters (the last one stays empty, before the separator): the first of `titles` (longest
+// first) that fits, else the last one cut
+std::string_view FitColumnTitle(std::initializer_list<std::string_view> titles, uint32 width)
+{
+    const size_t room = width > 0 ? width - 1 : 0;
+    std::string_view last;
+    for (const auto title : titles) {
+        if (title.size() <= room)
+            return title;
+        last = title;
+    }
+    return last.substr(0, std::min(last.size(), room));
+}
+} // namespace
 
 ColorPair GView::View::DissasmViewer::GetX86MnemonicColor(X86InstructionKind kind, const DissasmColors& colors)
 {
@@ -129,16 +191,18 @@ inline ArrowCellCharacter GetArrowCellCharacter(uint8 cell)
 // `opStrColumns` (optional) receives the column (inside `cb`) where every character of insn.op_str is drawn
 // (UINT32_MAX for the separators that are not drawn at a fixed place)
 // `arrowsColumn` (optional) receives the column (inside `cb`) of the first arrow cell
+// `columns`: the widths of the address / op codes / text columns; `separators` (optional) receives the columns of their separators
 inline void DissasmAddColorsToInstruction(
       DissasmAsmPreCacheLine& insn,
       CharacterBuffer& cb,
       Config& cfg,
       DissasmColors& colors,
       AsmData& data,
-      const CodePage& codePage,
-      uint64 addressPadding             = 0,
+      const AsmColumns& columns,
+      uint64 addressPadding,
       std::vector<uint32>* opStrColumns = nullptr,
-      uint32* arrowsColumn              = nullptr)
+      uint32* arrowsColumn              = nullptr,
+      AsmLineSeparators* separators     = nullptr)
 {
     // TODO: replace CharacterBuffer with Canvas;
 
@@ -149,55 +213,46 @@ inline void DissasmAddColorsToInstruction(
     // AppCUI::Graphics:: GetCharacterCode
     // TODO: in loc de label jmp_address:
     LocalString<128> string;
-    // the address column: VA / RVA / file offset (addressPadding is the address of the first decoded instruction)
-    string.SetFormat("0x%08" PRIx64, insn.address + addressPadding);
-    string.AddChars(' ', string.Len() + 1u < addressTotalLength ? addressTotalLength - 1u - string.Len() : 1u);
-    cb.Add(string, colors.AsmOffsetColor);
-
-    if (!cfg.ShowOnlyDissasm) {
+    const auto addSeparator = [&cb, &colors, separators]() {
+        if (separators)
+            separators->Add(cb.Len());
         cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
+    };
+    // the address column: VA / RVA / file offset (addressPadding is the address of the first decoded instruction), with as many digits
+    // as the largest address of the zone; a narrower column shows its end
+    {
+        const auto address = FormatAsmColumnAddress(insn.address + addressPadding, columns.addressDigits, columns.addressWidth);
+        for (const auto ch : address)
+            cb.InsertChar(ch, cb.Len(), colors.AsmOffsetColor);
+    }
+    addSeparator();
 
-        const uint32 shownBytes = insn.hasNoBytes ? 0u : static_cast<uint32>(insn.size); // an uninitialized zone has no bytes
-        for (uint32 i = 0; i < opCodesGroupsShown; i++) {
+    const uint32 shownBytes = insn.hasNoBytes ? 0u : static_cast<uint32>(insn.size); // an uninitialized zone has no bytes
+    if (columns.opCodeBytes > 0) {
+        for (uint32 i = 0; i < columns.opCodeBytes; i++) {
             if (i >= shownBytes) {
-                string.Clear();
-                const uint32 remaining = opCodesGroupsShown - i;
-                // const uint32 spaces    = remaining >= 2 ? remaining - 2 : 0;
-                string.SetChars(' ', remaining * 3);
+                string.Clear(); // SetChars adds to what the string holds
+                string.SetChars(' ', (columns.opCodeBytes - i) * 3);
                 cb.Add(string, colors.AsmDefaultColor);
                 break;
             }
-            if (i == opCodesGroupsShown - 1 && insn.size > opCodesGroupsShown) {
+            if (i == columns.opCodeBytes - 1 && insn.size > columns.opCodeBytes) {
                 cb.Add(".. ", colors.AsmDefaultColor); // the instruction is longer than the column: the last bytes are not shown
                 continue;
             }
-            const uint8 byte = insn.bytes[i];
-            string.SetFormat("%02x ", byte);
+            string.SetFormat("%02x ", insn.bytes[i]);
             cb.Add(string, colors.AsmDefaultColor);
         }
-
-        cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
-
-        for (uint32 i = 0; i < textColumnTextLength; i++) {
-            if (i >= shownBytes) {
-                string.Clear();
-                const uint32 remaining = textColumnTextLength - i - 1;
-                string.SetChars(' ', remaining);
-                cb.Add(string, colors.AsmDefaultColor);
-                break;
-            }
-            if (i != textColumnTextLength - 1) {
-                const uint8 byte = insn.bytes[i];
-                cb.InsertChar(codePage[byte], cb.Len(), colors.AsmDefaultColor);
-            }
-        }
-
-        string.Clear();
-        string.SetChars(' ', textColumnSpacesLength);
-        cb.Add(string, colors.AsmDefaultColor);
+        addSeparator();
     }
 
-    cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
+    if (columns.textBytes > 0) {
+        // the bytes as text: the printable ASCII characters, '.' for the others
+        for (uint32 i = 0; i < columns.textBytes; i++)
+            cb.InsertChar(i < shownBytes ? AsmTextColumnCharacter(insn.bytes[i]) : u' ', cb.Len(), colors.AsmDefaultColor);
+        cb.InsertChar(' ', cb.Len(), colors.AsmDefaultColor);
+        addSeparator();
+    }
 
     string.Clear();
     string.SetChars(' ', textColumnIndicatorArrowLinesSpace);
@@ -240,6 +295,7 @@ inline void DissasmAddColorsToInstruction(
     } else {
         cb.Add(insn.label, color); // a label: its whole name
         if (insn.label.size() < 6) {
+            string.Clear(); // SetChars adds to what the string holds (the arrows)
             string.SetChars(' ', static_cast<uint32>(6 - insn.label.size()));
             cb.Add(string, color);
         }
@@ -1458,7 +1514,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         if (!zone->isInit && !InitDissasmCodeZone(&dli, zone))
             return false;
         // a GoTo that waited for the zone (GoToFileOffset): the cursor moves now, the lines are drawn again at the next frame
-        if (pendingGoTo.has_value() && pendingGoTo.value() >= zone->zoneDetails.startingZonePoint &&
+        if (pendingGoTo.has_value() && !zone->IsCountingLines() && pendingGoTo.value() >= zone->zoneDetails.startingZonePoint &&
             pendingGoTo.value() - zone->zoneDetails.startingZonePoint < zone->zoneDetails.size) {
             const uint64 fileOffset = pendingGoTo.value();
             pendingGoTo.reset();
@@ -1505,35 +1561,42 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
 
     const bool firstLineToDraw = dli.screenLineToDraw == 0;
     if (dli.textLineToDraw == 1 || firstLineToDraw) {
+        // the header of a zone scrolled into directly (its title was not drawn): the zone is prepared first, the width of its addresses
+        // depends on it (VA / RVA of its first instruction)
+        if (!zone->isInit && !InitDissasmCodeZone(&dli, zone))
+            return false;
         const ColorPair titleColumnColor = { ColorMan.Colors.AsmTitleColumnColor.Foreground, ColorMan.Colors.AsmTitleColor.Background };
-
-        const std::string_view address = !settings->offsetTranslateCallback.IsValid() || config.AddressMode == static_cast<uint8>(DissasmPEConversionType::FileOffset)
-                                               ? "File offset"
-                                               : (config.AddressMode == static_cast<uint8>(DissasmPEConversionType::RVA) ? "Address (RVA)" : "Address (VA)");
-        chars.Add(address, ColorMan.Colors.AsmTitleColor);
-
-        spaces.Clear();
-        spaces.SetChars(' ', addressTotalLength - static_cast<uint32>(address.size()) - 1u);
-        chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
-
-        chars.InsertChar('|', chars.Len(), titleColumnColor);
-
-        if (!config.ShowOnlyDissasm) {
-            constexpr std::string_view opCodes = "Op Codes";
-            chars.Add(opCodes.data(), ColorMan.Colors.AsmTitleColor);
-            spaces.Clear();
-            spaces.SetChars(' ', opCodesTotalLength - static_cast<uint32>(opCodes.size()) - 1u);
-            chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
-
+        const AsmColumns columns         = GetAsmColumns(zone);
+        AsmLineSeparators separators;
+        // a separator of the header: drawn as a box line, and the mouse can drag it (columnSeparators)
+        const auto addSeparator = [&](AsmColumnKind kind) {
+            separators.Add(chars.Len());
+            columnSeparators.push_back({ static_cast<int32>(chars.Len()), static_cast<int32>(dli.screenLineToDraw + 1), kind, columns.addressDigits });
             chars.InsertChar('|', chars.Len(), titleColumnColor);
-
-            constexpr std::string_view textTitle = "Text";
-            chars.Add(textTitle.data(), ColorMan.Colors.AsmTitleColor);
+        };
+        const auto addTitle = [&](std::string_view title, uint32 width) {
+            chars.Add(title, ColorMan.Colors.AsmTitleColor);
             spaces.Clear();
-            spaces.SetChars(' ', textColumnTotalLength - static_cast<uint32>(textTitle.size()) - 1u);
+            spaces.SetChars(' ', width > title.size() ? width - static_cast<uint32>(title.size()) : 0u);
             chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
+        };
 
-            chars.InsertChar('|', chars.Len(), titleColumnColor);
+        const bool fileOffsets = !settings->offsetTranslateCallback.IsValid() || config.AddressMode == static_cast<uint8>(DissasmPEConversionType::FileOffset);
+        const bool rva         = !fileOffsets && config.AddressMode == static_cast<uint8>(DissasmPEConversionType::RVA);
+        // the longest title that fits the column; the kind of address (VA / RVA / file offset) stays as long as possible
+        const std::string_view addressTitle =
+              fileOffsets ? FitColumnTitle({ "File offset", "Offset" }, columns.addressWidth)
+              : rva       ? FitColumnTitle({ "Address (RVA)", "Addr (RVA)", "Addr(RVA)", "RVA" }, columns.addressWidth)
+                          : FitColumnTitle({ "Address (VA)", "Addr (VA)", "Addr(VA)", "VA" }, columns.addressWidth);
+        addTitle(addressTitle, columns.addressWidth);
+        addSeparator(AsmColumnKind::Address);
+        if (columns.opCodeBytes > 0) {
+            addTitle(FitColumnTitle({ "Op Codes", "Bytes" }, columns.OpCodesWidth()), columns.OpCodesWidth());
+            addSeparator(AsmColumnKind::OpCodes);
+        }
+        if (columns.textBytes > 0) {
+            addTitle(FitColumnTitle({ "Text" }, columns.TextWidth()), columns.TextWidth());
+            addSeparator(AsmColumnKind::Text);
         }
 
         constexpr std::string_view dissasmTitle = "Dissasm";
@@ -1549,6 +1612,10 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         HighlightSelectionAndDrawCursorText(dli, chars.Len() - Layout.startingTextLineOffset, chars.Len());
 
         dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
+        for (uint32 i = 0; i < separators.count; i++)
+            dli.renderer.WriteSpecialCharacter(
+                  static_cast<int>(separators.columns[i]), static_cast<int>(dli.screenLineToDraw) + 1, SpecialChars::BoxVerticalSingleLine,
+                  chars.GetBuffer()[separators.columns[i]].Color);
         return true;
     }
 
@@ -1600,7 +1667,10 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
               dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, zone, true);
     }
     uint32 arrowsColumn = UINT32_MAX;
-    DissasmAddColorsToInstruction(*asmCacheLine, chars, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone), nullptr, &arrowsColumn);
+    const AsmColumns columns = GetAsmColumns(zone);
+    AsmLineSeparators separators;
+    DissasmAddColorsToInstruction(
+          *asmCacheLine, chars, config, ColorMan.Colors, asmData, columns, GetDisplayAddressBase(zone), nullptr, &arrowsColumn, &separators);
     std::string comment, aiComment;
     const bool showComments   = !asmCacheLine->isCollapsedLine;
     bool hasUserComment = showComments && zone->GetComment(*asmCacheLine, comment);
@@ -1623,9 +1693,8 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         // the comments are aligned after the longest line, up to a limit: a long operand (a demangled import name) would push the comments
         // of all the drawn lines out of the screen; a longer line has its comment right after it
         constexpr uint32 MAX_ALIGNED_LINE_SIZE = 64;
-        uint32 diffLine = std::min(zone->asmPreCacheData.maxLineSize, MAX_ALIGNED_LINE_SIZE) + textTotalColumnLength + commentPaddingLength;
-        if (config.ShowOnlyDissasm)
-            diffLine -= textAndOpCodesTotalLength;
+        uint32 diffLine = std::min(zone->asmPreCacheData.maxLineSize, MAX_ALIGNED_LINE_SIZE) + Layout.startingTextLineOffset + columns.Width() +
+                          textColumnIndicatorArrowLinesSpace + textPaddingLabelsSpace + commentPaddingLength;
         if (chars.Len() > diffLine)
             diffLine = commentPaddingLength;
         else
@@ -1656,7 +1725,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
     if (arrowsColumn != UINT32_MAX) {
         const std::string token = GetCursorToken();
         if (!token.empty())
-            HighlightTokenOccurrences(chars, arrowsColumn + DissasmAsmPreCacheLine::ARROW_COLUMNS, token, ColorMan.Colors.Highlight);
+            HighlightTokenOccurrences(chars, arrowsColumn + DissasmAsmPreCacheLine::ARROW_COLUMNS, token, ColorMan.Colors.AsmTokenHighlight);
     }
 
     const auto bufferToDraw = CharacterView{ chars.GetBuffer(), chars.Len() };
@@ -1685,11 +1754,25 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
                                  asmCacheLine->localVariableKind != DissasmAsmPreCacheLine::LocalVariableKind::Definition &&
                                  std::binary_search(zone->functionStarts.begin(), zone->functionStarts.end(), asmCacheLine->address);
     if (isFunctionLabel && arrowsColumn != UINT32_MAX) {
-        const uint32 columnsStart = Layout.startingTextLineOffset + addressTotalLength;
+        const uint32 columnsStart = Layout.startingTextLineOffset + columns.addressWidth;
         for (uint32 column = columnsStart; column < arrowsColumn && column < bufferToDraw.length(); column++)
             if (bufferToDraw[column].Code == ' ')
                 dli.renderer.WriteSpecialCharacter(
                       static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, SpecialChars::BoxHorizontalSingleLine, ColorMan.Colors.AsmTitleColumnColor);
+    }
+    // the separators of the columns: lines that join from one row to the next, crossed by the line of a function label
+    for (uint32 i = 0; i < separators.count; i++) {
+        const uint32 column = separators.columns[i];
+        if (column >= bufferToDraw.length())
+            continue;
+        // the line of a function label starts at the first separator and ends at the last one (before the arrows)
+        SpecialChars character = SpecialChars::BoxVerticalSingleLine;
+        if (isFunctionLabel && separators.count > 1)
+            character = i == 0                     ? SpecialChars::BoxMidleLeft
+                        : i + 1 == separators.count ? SpecialChars::BoxMidleRight
+                                                    : SpecialChars::BoxCrossSingleLine;
+        dli.renderer.WriteSpecialCharacter(
+              static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, character, bufferToDraw[column].Color);
     }
     // poolBuffer.lineToDrawOnScreen = dli.screenLineToDraw + 1;
     bool foundZone = false;
@@ -1712,13 +1795,11 @@ void Instance::FillCodeZoneInitData(DissasmCodeZoneInitData& initData, DrawLineI
     initData.obj                           = obj;
     initData.dli                           = dli;
     initData.visibleRows                   = Layout.visibleRows;
-    // a big zone is shown before its deep scan ends: the scan continues in the frame updates (OnFrameUpdate)
-    constexpr auto DEEP_SCAN_BUDGET_IN_INIT = std::chrono::milliseconds(150);
-    initData.deepScanBudget                 = DEEP_SCAN_BUDGET_IN_INIT;
-    // a big zone shows its first lines before the end of its code is read: the count continues in the frame updates (a frontend without
-    // frame updates ends it at the first key, as the deep scan)
-    constexpr auto LINE_COUNT_BUDGET_IN_INIT = std::chrono::milliseconds(100);
-    initData.lineCountBudget                 = LINE_COUNT_BUDGET_IN_INIT;
+    // a zone prepared while it is not drawn (the frame updates, a jump to it): nobody waits for its labels, the frame updates go on with
+    // its scan; a frame of the screen is not held for 150 + 100 ms (a key pressed then waits that long)
+    constexpr auto BUDGET_NOT_DRAWN = std::chrono::milliseconds(DEEP_SCAN_SLICE_MS);
+    initData.deepScanBudget         = dli != nullptr ? DEEP_SCAN_BUDGET_IN_INIT : BUDGET_NOT_DRAWN;
+    initData.lineCountBudget        = dli != nullptr ? LINE_COUNT_BUDGET_IN_INIT : BUDGET_NOT_DRAWN;
     PrepareCodeZoneInitData(settings.get(), obj, zone, initData);
 }
 
@@ -1846,12 +1927,57 @@ void Instance::EndDeepScan(DissasmCodeZone* zone, bool cancel)
         ForgetLinesReferringTo(zone);
         return;
     }
-    // until the scan ends the lines of the zone are its instructions: the cursor stays on the same instruction (the view moves with it)
+    // until the scan ends the lines of the zone are its instructions: the cursor stays on the same instruction (the view moves with it).
+    // By its address: the scan also changes which lines the instructions have (the padding between the functions becomes one line)
     const uint32 cursorLine = Cursor.startViewLine + Cursor.lineInView;
     const uint32 firstLine  = zone->startLineIndex + 2u; // +1 for the title, +1 for the columns header
-    std::optional<uint32> cursorInstruction;
-    if (cursorLine >= firstLine && cursorLine - firstLine < zone->asmLinesCount)
-        cursorInstruction = cursorLine - firstLine;
+    struct LineKeeper {
+        uint32 line = 0; // the line in the zone, after the title and the columns header
+        std::optional<DissasmCommentAnchor> anchor;
+    };
+    const auto keepLine = [zone](uint32 line) -> std::optional<LineKeeper> {
+        if (line >= zone->asmLinesCount)
+            return std::nullopt;
+        return LineKeeper{ line, zone->GetAnchorOfLine(line) };
+    };
+    // the line of a kept line once the scan ended: its instruction; the line that contains its address when no instruction starts there
+    // any more (a table that became data lines, the reached padding); the same line index when it has no address
+    const auto keptLine = [this, zone](const LineKeeper& kept, bool aboveLabels) -> uint32 {
+        std::optional<uint32> expandedLine;
+        if (kept.anchor.has_value())
+            expandedLine = zone->GetExpandedLineOfAnchor(kept.anchor.value());
+        if (!expandedLine.has_value() && kept.anchor.has_value() && kept.anchor->kind == DissasmCommentAnchor::Kind::Instruction &&
+            !zone->cachedCodeOffsets.empty()) {
+            uint32 instructionIndex = 0;
+            if (cs_insn* insn = GetCurrentInstructionByOffset(zone->cachedCodeOffsets[0].offset + kept.anchor->address, zone, obj, instructionIndex)) {
+                cs_free(insn, 1);
+                if (zone->asmLinesCount > 0)
+                    expandedLine = zone->InstructionIndexToExpanded(std::min(instructionIndex, zone->asmLinesCount - 1u));
+            }
+        }
+        const uint32 lastLine = zone->asmLinesCount > 0 ? zone->asmLinesCount - 1u : 0u;
+        uint32 expanded       = expandedLine.value_or(zone->InstructionIndexToExpanded(std::min(kept.line, lastLine)));
+        while (aboveLabels && expanded > 0 && zone->IsAnnotationLine(expanded - 1u))
+            expanded--; // the label / the local variables right above the instruction
+        return zone->ExpandedToDisplay(expanded);
+    };
+    std::optional<LineKeeper> cursorKept;
+    if (!zone->isCollapsed && cursorLine >= firstLine && cursorLine < zone->endingLineIndex) // the cursor is in this zone
+        cursorKept = keepLine(cursorLine - firstLine);
+    // a jump that landed here while the zone had no labels: the cursor goes to the label of its place, unless it moved meanwhile
+    const bool landOnLabel = landingAfterScan.has_value() && landingAfterScan->zone == zone && cursorLine >= zone->startLineIndex &&
+                             landingAfterScan->lineInZone == cursorLine - zone->startLineIndex;
+    if (landingAfterScan.has_value() && landingAfterScan->zone == zone)
+        landingAfterScan.reset();
+    // the locations of the jumps history in this zone (a jump during the scan): they keep their instructions too
+    uint32 zoneIndex = 0;
+    while (zoneIndex < settings->parseZones.size() && settings->parseZones[zoneIndex].get() != zone)
+        zoneIndex++;
+    std::vector<std::optional<LineKeeper>> historyKept;
+    jumps_holder.ForEach([&](CursorState& state) {
+        const bool inZone = state.zoneIndex == zoneIndex && state.lineInZone >= 2u;
+        historyKept.push_back(inZone ? keepLine(state.lineInZone - 2u) : std::nullopt);
+    });
 
     if (cancel)
         zone->CancelDeepScan();
@@ -1863,8 +1989,14 @@ void Instance::EndDeepScan(DissasmCodeZone* zone, bool cancel)
     if (zoneLinesChanged)
         AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u);
 
-    if (cursorInstruction.has_value()) {
-        const uint32 newLine = firstLine + zone->ExpandedToDisplay(zone->InstructionIndexToExpanded(cursorInstruction.value()));
+    size_t historyIndex = 0;
+    jumps_holder.ForEach([&](CursorState& state) {
+        if (const auto& kept = historyKept[historyIndex++]; kept.has_value())
+            state.lineInZone = 2u + keptLine(kept.value(), false);
+    });
+
+    if (cursorKept.has_value()) {
+        const uint32 newLine = firstLine + keptLine(cursorKept.value(), landOnLabel);
         if (newLine >= cursorLine)
             Cursor.startViewLine += newLine - cursorLine;
         else
@@ -1951,6 +2083,7 @@ void Instance::PrepareCodeZones()
 
 void Instance::FinishDeepScans()
 {
+    LoadTiming::WaitTimer waitTimer{ loadTiming }; // Config.TimingLog
     // the actions that need the labels also need the references from the zones never shown: the code zones, then the data zones (they
     // wait for the analysis of the code)
     for (uint32 round = 0; round < 2; round++) {
@@ -1967,6 +2100,17 @@ void Instance::FinishDeepScans()
     }
 }
 
+void Instance::FinishLineCountOf(DissasmCodeZone* zone)
+{
+    if (zone == nullptr || !zone->IsCountingLines())
+        return;
+    LoadTiming::WaitTimer waitTimer{ loadTiming }; // Config.TimingLog
+    if (zone->FinishLineCountNow())
+        EndDeepScan(zone, false); // no deep scan after the count
+    else
+        AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u); // +1 for the title
+}
+
 void Instance::CancelDeepScans()
 {
     for (const auto& zone : settings->parseZones)
@@ -1976,11 +2120,32 @@ void Instance::CancelDeepScans()
 
 bool Instance::OnFrameUpdate()
 {
+    // the work of the frame updates until the analysis of every zone is done (Config.TimingLog)
+    struct FrameTimer {
+        LoadTiming& timing;
+        const LoadTiming::Clock::time_point started = LoadTiming::Clock::now();
+        explicit FrameTimer(LoadTiming& t) : timing(t)
+        {
+            timing.inFrameUpdate = true;
+        }
+        ~FrameTimer()
+        {
+            timing.inFrameUpdate = false;
+            if (!timing.reported) {
+                const double ms = LoadTiming::Ms(started, LoadTiming::Clock::now());
+                timing.frameWorkMs += ms;
+                timing.maxFrameMs = std::max(timing.maxFrameMs, ms); // the longest the UI waited for one frame
+                timing.frames++;
+            }
+        }
+    } frameTimer{ loadTiming };
     frameUpdatesSeen   = true;
     bool repaintAsked  = repaintRequested;
     repaintRequested   = false;
     replay->Poll(); // a keyboard move that rested: a visit of the replay journal
     if (ApplyPendingWorkDocument()) // the work document the window was opened with, once its zones are analysed
+        repaintAsked = true;
+    if (ApplyPendingResumePlace()) // resume where the student left off: after the work document
         repaintAsked = true;
     if (aiNaming.zone && !HasPendingDeepScans()) { // the requests of the assistant (the labels must be known)
         const uint32 answered = aiNaming.answered;
@@ -1989,22 +2154,45 @@ bool Instance::OnFrameUpdate()
             repaintAsked = true;
         }
     }
-    if (!HasPendingDeepScans()) // the analysis of the shown zones ended: the next zone that was never shown (one per frame)
-        return PrepareNextCodeZone() || repaintAsked;
+    if (!HasPendingDeepScans()) { // the analysis of the shown zones ended: the next zone that was never shown (one per frame)
+        const auto prepareStarted = LoadTiming::Clock::now();
+        const bool prepared       = PrepareNextCodeZone();
+        loadTiming.maxPrepareMs   = std::max(loadTiming.maxPrepareMs, LoadTiming::Ms(prepareStarted, LoadTiming::Clock::now()));
+        if (prepared)
+            return true;
+        if (!loadTiming.reported && loadTiming.painted)
+            ReportLoadTiming(); // every zone is analysed
+        return repaintAsked;
+    }
     // a slice of every frame (~30 per second): the UI stays responsive while the scan runs
-    constexpr auto DEEP_SCAN_SLICE = std::chrono::milliseconds(12);
+    const bool userIdle = std::chrono::steady_clock::now() - lastUserInput >= std::chrono::milliseconds(USER_IDLE_MS);
+    const auto DEEP_SCAN_SLICE = std::chrono::milliseconds(userIdle ? DEEP_SCAN_IDLE_SLICE_MS : DEEP_SCAN_SLICE_MS);
     constexpr uint32 PROGRESS_REPAINT_FRAMES = 8; // the progress in the title of the zone
     bool repaint = repaintAsked || ++deepScanFrames % PROGRESS_REPAINT_FRAMES == 0;
-    for (const auto& zone : settings->parseZones) {
-        if (zone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
-            continue;
-        const auto codeZone = static_cast<DissasmCodeZone*>(zone.get());
-        if (!codeZone->IsDeepScanPending())
-            continue;
-        const bool counting = codeZone->IsCountingLines();
-        const bool ended    = codeZone->ContinueDeepScan(std::chrono::steady_clock::now() + DEEP_SCAN_SLICE);
+    // one slice for the frame, shared by the zones being analysed (several zones do not add up their slices); the zone of the cursor first:
+    // the labels the user looks at come first
+    const auto deadline = std::chrono::steady_clock::now() + DEEP_SCAN_SLICE;
+    std::vector<DissasmCodeZone*> pendingZones;
+    for (const auto& zone : settings->parseZones)
+        if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && static_cast<DissasmCodeZone*>(zone.get())->IsDeepScanPending())
+            pendingZones.push_back(static_cast<DissasmCodeZone*>(zone.get()));
+    if (const auto cursorZones = GetZonesIndexesFromLinePosition(Cursor.startViewLine + Cursor.lineInView); cursorZones.size() == 1) {
+        const auto* cursorZone = settings->parseZones[cursorZones[0].zoneIndex].get();
+        const auto it = std::find(pendingZones.begin(), pendingZones.end(), cursorZone);
+        if (it != pendingZones.end())
+            std::rotate(pendingZones.begin(), it, it + 1);
+    }
+    for (const auto codeZone : pendingZones) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            break; // the next zones go on in the next frame
+        const bool counting       = codeZone->IsCountingLines();
+        const auto stepStarted    = LoadTiming::Clock::now();
+        const bool ended          = codeZone->ContinueDeepScan(deadline);
+        loadTiming.maxScanStepMs  = std::max(loadTiming.maxScanStepMs, LoadTiming::Ms(stepStarted, LoadTiming::Clock::now()));
         if (ended) {
+            const auto commitStarted = LoadTiming::Clock::now();
             EndDeepScan(codeZone, false);
+            loadTiming.maxCommitMs = std::max(loadTiming.maxCommitMs, LoadTiming::Ms(commitStarted, LoadTiming::Clock::now()));
             repaint = true;
         } else if (counting) {
             AdjustZoneExtendedSize(codeZone, codeZone->GetDisplayLinesCount() + 1u); // the lines read in this frame (+1 for the title)
@@ -2329,8 +2517,57 @@ bool Instance::HasAnalysedCodeZones() const
 
 void Instance::QueueWorkDocument(std::string json)
 {
-    pendingWorkDocument = std::move(json);
+    pendingWorkDocument        = std::move(json);
+    pendingWorkDocumentIsDraft = false;
     workDocumentError.clear();
+}
+
+void Instance::QueueLocalDraft(std::string json)
+{
+    pendingWorkDocument        = std::move(json);
+    pendingWorkDocumentIsDraft = true;
+    workDocumentError.clear();
+}
+
+Instance::ResumePlace Instance::GetResumePlace() const
+{
+    // a place still waiting for the analysis is where the student is (the checkpoint must not take the start of the zone)
+    const auto state = pendingResumePlace.has_value() ? *pendingResumePlace : SaveCursorState();
+    return ResumePlace{ state.zoneIndex, state.lineInZone, state.lineInView };
+}
+
+void Instance::QueueResumePlace(const ResumePlace& place)
+{
+    CursorState state;
+    state.zoneIndex       = place.zone;
+    state.lineInZone      = place.lineInZone;
+    state.lineInView      = place.rowInView;
+    pendingResumePlace    = state;
+    resumePlaceZoneFrames = 0;
+}
+
+bool Instance::ApplyPendingResumePlace()
+{
+    if (!pendingResumePlace.has_value() || resumePlaceHeld || pendingWorkDocument.has_value())
+        return false;
+    // the zones are analysed when they are drawn: the place waits for the first paint (as the work document)
+    if (GetAnalysedCodeZones(settings.get()).empty())
+        return false;
+    const CursorState state = *pendingResumePlace;
+    // a code zone not analysed yet has only its first lines: the cursor goes to it (drawing it analyses it), then to the line
+    constexpr uint32 MAX_ZONE_WAIT_FRAMES = 100;
+    if (state.zoneIndex != CursorState::NO_ZONE && state.zoneIndex < settings->parseZones.size()) {
+        const auto& parseZone = settings->parseZones[state.zoneIndex];
+        if (parseZone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && !parseZone->isCollapsed &&
+            !static_cast<DissasmCodeZone*>(parseZone.get())->CanReachAsmLines() && resumePlaceZoneFrames < MAX_ZONE_WAIT_FRAMES) {
+            if (resumePlaceZoneFrames++ == 0)
+                RestoreCursorState(state); // its start: the zone is drawn
+            return resumePlaceZoneFrames == 1;
+        }
+    }
+    pendingResumePlace.reset();
+    RestoreCursorState(state); // clamped to the zone and the lines there are now
+    return true;
 }
 
 bool Instance::ApplyPendingWorkDocument()
@@ -2344,10 +2581,15 @@ bool Instance::ApplyPendingWorkDocument()
     pendingWorkDocument.reset();
     const bool solution = role == GView::Security::Learning::WorkspaceRole::Solution || role == GView::Security::Learning::WorkspaceRole::Replay;
     workDocumentError.clear();
+    const bool draft           = pendingWorkDocumentIsDraft;
+    pendingWorkDocumentIsDraft = false;
     if (!ApplyWorkDocument(text, solution ? DissasmReplayImportSource::ServerSolution : DissasmReplayImportSource::ServerWork, &workDocumentError))
         return false;
     workDocumentError.clear();
-    replay->ClearDirty(); // the window shows what the server has: nothing to save yet
+    if (draft)
+        replay->MarkDirty(); // a local draft is not on the course server: still to be saved
+    else
+        replay->ClearDirty(); // the window shows what the server has: nothing to save yet
     return true;
 }
 
@@ -2612,6 +2854,7 @@ void Instance::DissasmZoneProcessSpaceKey(DissasmCodeZone* zone, uint32 line, ui
             return;
     }
 
+    FinishLineCountOf(zone); // the place has a line
     if (!MoveCursorToZoneFileOffset(zone, computedValue, true))
         return;
     if (offsetToReach != nullptr)
@@ -2630,6 +2873,22 @@ uint64 Instance::GetDisplayAddressBase(DissasmCodeZone* zone)
     // inside the zone (one section) the addresses grow with the file offsets: the address of the first instruction is enough
     const auto address = settings->offsetTranslateCallback->TranslateFromFileOffset(codeStart, config.AddressMode);
     return address != static_cast<uint64>(-1) ? address : codeStart;
+}
+
+AsmColumns Instance::GetAsmColumns(DissasmCodeZone* zone)
+{
+    AsmColumns columns;
+    // the digits of the largest address of the zone: every line shows as many (0x401030, not 0x00401030)
+    const bool hasBase    = zone->zoneDetails.isUninitialized || !zone->cachedCodeOffsets.empty();
+    const uint64 base     = hasBase ? GetDisplayAddressBase(zone) : zone->zoneDetails.startingZonePoint;
+    columns.addressDigits = AsmAddressDigits(base + zone->zoneDetails.size);
+    columns.addressWidth  = config.AddressWidth != 0
+                                  ? std::clamp(config.AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH)
+                                  : AsmColumns::AutoAddressWidth(columns.addressDigits);
+    // "Show only the dissasm" (F3) hides the bytes, whatever their widths
+    columns.opCodeBytes = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
+    columns.textBytes   = config.ShowOnlyDissasm ? 0 : std::min(config.TextBytes, AsmColumns::MAX_BYTES);
+    return columns;
 }
 
 void Instance::ChangeAddressMode()
@@ -2674,17 +2933,24 @@ bool Instance::MoveCursorToZoneFileOffset(DissasmCodeZone* zone, uint64 fileOffs
     Cursor.startViewLine = zoneLine + zone->startLineIndex - Cursor.lineInView;
     Cursor.hasMovedView  = true;
     RecordJump(from);
+    // the zone has no labels yet: the cursor reaches the label of the place when its scan ends (EndDeepScan)
+    landingAfterScan.reset();
+    if (landOnLabels && zone->IsDeepScanPending() && !zone->pendingReanalysis)
+        landingAfterScan = LandingAfterScan{ zone, Cursor.startViewLine + Cursor.lineInView - zone->startLineIndex };
     return true;
 }
 
 void Instance::RefreshCursorLineNumbers()
 {
     const uint32 line = Cursor.startViewLine + Cursor.lineInView;
-    if (cursorLineNumbers.computed && cursorLineNumbers.line == line && cursorLineNumbers.generation == drawnLinesGeneration)
+    // the widths of the columns are shared by every view: a resize in another view moves the operands of this one too
+    if (cursorLineNumbers.computed && cursorLineNumbers.line == line && cursorLineNumbers.generation == drawnLinesGeneration &&
+        cursorLineNumbers.columnsVersion == Config::ColumnsVersion)
         return;
-    cursorLineNumbers.computed   = true;
-    cursorLineNumbers.line       = line;
-    cursorLineNumbers.generation = drawnLinesGeneration;
+    cursorLineNumbers.computed       = true;
+    cursorLineNumbers.line           = line;
+    cursorLineNumbers.generation     = drawnLinesGeneration;
+    cursorLineNumbers.columnsVersion = Config::ColumnsVersion;
     cursorLineNumbers.valid      = false;
     cursorLineNumbers.zone       = nullptr;
     cursorLineNumbers.numbers.clear();
@@ -2768,7 +3034,7 @@ void Instance::RefreshCursorLineNumbers()
 
     CharacterBuffer lineText; // drawn without the left margin: its columns have the same base as Cursor.offset
     std::vector<uint32> opStrColumns;
-    DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone), &opStrColumns);
+    DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, GetAsmColumns(zone), GetDisplayAddressBase(zone), &opStrColumns);
     if (opStrColumns.size() != asmLine.op_str_size)
         return;
 
@@ -2819,14 +3085,24 @@ bool Instance::TryGetCodeZoneSelectionText(uint32 index, std::string& text)
             continue;
         auto asmLine = zone->GetCurrentAsmLine(zoneLine - 2, obj, &params);
         CharacterBuffer lineText;
-        DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone));
+        DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, GetAsmColumns(zone), GetDisplayAddressBase(zone));
 
+        // the selection offset is a column of the drawn text: where it falls in lineString (a "..." takes 3 characters for 1 column)
+        const uint32 startColumn = (line == selectionStart.line || isColumnSelection) ? selectionStart.offset : 0;
+        size_t startOffset       = std::string::npos;
         std::string lineString;
         lineString.reserve(lineText.Len() + 32);
         for (uint32 i = 0; i < lineText.Len(); i++) {
+            if (i == startColumn)
+                startOffset = lineString.size();
             const auto code = lineText.GetBuffer()[i].Code;
-            lineString.push_back(code < 128 ? static_cast<char>(code) : '?');
+            if (code == ADDRESS_ELLIPSIS)
+                lineString += "..."; // a shortened address (a narrow address column)
+            else
+                lineString.push_back(code < 128 ? static_cast<char>(code) : '?');
         }
+        if (startOffset == std::string::npos) // after the instruction (in its comments)
+            startOffset = lineString.size() + (startColumn - std::min<uint32>(startColumn, lineText.Len()));
         const bool hasComment = !asmLine.isCollapsedLine && zone->GetComment(asmLine, comment);
         if (hasComment || !asmLine.autoComment.empty()) {
             lineString += "  ;";
@@ -2837,7 +3113,6 @@ bool Instance::TryGetCodeZoneSelectionText(uint32 index, std::string& text)
             if (!asmLine.autoComment.empty())
                 lineString += ' ' + asmLine.autoComment;
         }
-        const uint32 startOffset = (line == selectionStart.line || isColumnSelection) ? selectionStart.offset : 0;
         if (startOffset < lineString.size())
             text.append(lineString, startOffset, std::string::npos);
         text.push_back('\n');
@@ -3495,6 +3770,9 @@ bool Instance::ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAd
     if (!background) {
         initData.deepScanBudget.reset();
         initData.lineCountBudget.reset();
+    } else { // an edit of the user: the budgets of a zone drawn (its labels come back at once when they can)
+        initData.deepScanBudget  = DEEP_SCAN_BUDGET_IN_INIT;
+        initData.lineCountBudget = LINE_COUNT_BUDGET_IN_INIT;
     }
     auto state = std::make_unique<DissasmReanalysis>();
     if (!BeginCodeZoneReanalysis(*zone, initData, *state)) {
