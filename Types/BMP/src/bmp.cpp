@@ -57,7 +57,21 @@ GVIEW_PLUGIN_ENTRY_POINTS
         // add panels
         win->AddPanel(Pointer<TabPage>(new BMP::Panels::Information(bmp)), true);
 
+        // HDF: the type observation of Init_T(x) (the chapter's implicit CheckType)
+        if (auto hdf = win->GetHDF(); hdf.IsValid()) {
+            const std::string_view types[] = { "IsPicture", "IsBMP" };
+            hdf->DiscloseUnary(win->GetSubject(), types, "parsed the bitmap header");
+        }
+
         return true;
+    }
+
+    // static metadata: the HDF vocabulary the BMP plugin discloses (checked against HDF.json by "GView hdf validate")
+    PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
+    {
+        auto& v = registry->HDFVocabulary();
+        v.Predicate("IsPicture", { { "x", "Subject" } }, "{x} is a picture");
+        v.Predicate("IsBMP", { { "x", "Subject" } }, "{x} is a BMP image");
     }
 
     PLUGIN_EXPORT void UpdateSettings(IniSection sect)

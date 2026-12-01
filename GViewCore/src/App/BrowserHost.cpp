@@ -26,6 +26,7 @@
 // defaults, a settings dialog, the keyboard shortcuts window, the theme editor, ...).
 
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "Learning/BackgroundWorker.hpp"
 
 #include <emscripten/emscripten.h>
@@ -260,6 +261,10 @@ bool OnFrame(bool desktopHasFocus)
     // the jobs of Learning and Evaluation Mode that wait for the network (no threads in a page, BackgroundWorker.hpp)
     GView::Security::Learning::Cooperative::Pump();
     GView::Security::Learning::Hooks::OnBrowserFrame(hidden);
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    if (hidden)
+        GView::App::Resume::OnPageHidden(); // a reload may follow: the pending checkpoint / draft are written now
+#endif
     // launch link (#launch=<code>&server=<url>): handled once the page has the answer of the course server
     const bool launched = LaunchOnFrame(desktopHasFocus);
 

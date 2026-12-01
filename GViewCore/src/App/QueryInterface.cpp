@@ -1,6 +1,7 @@
 #include <cassert>
 
 #include "Internal.hpp"
+#include "../HDF/Engine.hpp"
 #include <nlohmann/json.hpp>
 
 using namespace GView::App;
@@ -16,14 +17,24 @@ constexpr int32 PROMPT_BUTTON_ID                = 1;
 constexpr int32 SHOW_LAST_PROMPT_BUTTON_ID      = 2;
 constexpr int32 OPEN_SELECTION_BUTTON_ID        = 3;
 
-GView::CommonInterfaces::QueryInterface* FileWindow::GetQueryInterface()
+Reference<GView::CommonInterfaces::QueryInterface> FileWindow::GetQueryInterface()
 {
     return &queryInterface;
 }
 
+Reference<GView::HDF::EngineInterface> FileWindow::GetHDF()
+{
+    return gviewApp.IsValid() ? Reference<GView::HDF::EngineInterface>(gviewApp->GetHDF().operator->()) : Reference<GView::HDF::EngineInterface>();
+}
+
+GView::HDF::Subject FileWindow::GetSubject() const
+{
+    return subject;
+}
+
 void TextHighlighAdvanced(Reference<Control>, Graphics::Character* chars, uint32 charsCount)
 {
-    Graphics::Character* end   = chars + charsCount;
+    Graphics::Character* end = chars + charsCount;
     while (chars < end) {
         if (chars->Code == '*') // Check for '**'
         {

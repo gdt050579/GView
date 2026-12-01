@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "Learning/SecureMemory.hpp"
 #ifdef GVIEW_ENABLE_REMOTE
 #    include "../Remote/RemoteConfig.hpp"
@@ -6,6 +7,7 @@
 #include "../Update/Stager.hpp"
 #include "../Update/UpdateService.hpp"
 #include <array>
+#include "../HDF/Engine.hpp"
 
 using namespace GView::App;
 using namespace GView::App::InstanceCommands;
@@ -55,6 +57,8 @@ constexpr GViewMenuCommand menuCourseList[] = {
     { "", 0, Key::None },
     { "&Course commands of this task", InstanceCommands::CMD_LEARNING_COURSE_MENU, Key::None },
     { "&Submit flag", InstanceCommands::CMD_LEARNING_SUBMIT_FLAG, Key::None },
+    { "", 0, Key::None },
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
 };
 #endif
 
@@ -84,6 +88,11 @@ constexpr GViewMenuCommand menuHelpList[] = {
     { "Check for &updates", MenuCommands::CHECK_FOR_UPDATES, Key::None },
 #endif
     { "&Keyboard shortcuts", MenuCommands::AVAILABLE_KEYS, Key::None, &INSTANCE_KEY_CONFIGURATOR },
+    { "&Tutorial", MenuCommands::SHOW_TUTORIAL, Key::None },
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
+#endif
+    { "", 0, Key::None },
     { "&About", MenuCommands::ABOUT, Key::None },
 };
 
@@ -140,14 +149,16 @@ void GView::App::SetHeadlessFrontend(AppCUI::Application::CustomFrontendInterfac
     headlessFrontend = frontend;
 }
 
-Instance::Instance()
+Instance::Instance() : hdf(new GView::HDF::Engine())
 {
     this->defaultCacheSize         = DEFAULT_CACHE_SIZE;
     this->mnuWindow                = nullptr;
     this->mnuHelp                  = nullptr;
     this->mnuFile                  = nullptr;
+    this->mnuOptions               = nullptr;
     this->lastOpenedFolderLocation = ".";
 }
+Instance::~Instance() = default;
 bool Instance::LoadSettings()
 {
     auto ini = AppCUI::Application::GetAppSettings();
@@ -329,6 +340,9 @@ bool Instance::Init(bool isTestingEnabled)
               "Found an invalid configuration, it will be renamed as \".ini.bak\". Will generated a new one! Please restart GView.");
     }
 
+    // before any window or theme dialog: the colors of the viewers belong to every theme from the start
+    GView::App::RegisterViewerThemeColors();
+
     if (showTutorial) {
         ShowTutorial();
     }
@@ -349,6 +363,9 @@ bool Instance::Init(bool isTestingEnabled)
     auto dsk                 = AppCUI::Application::GetDesktop();
     dsk->Handlers()->OnEvent = this;
     dsk->Handlers()->OnStart = this;
+
+    // Hybrid Disclosure Framework: HDF.json problems are logged, they never prevent GView from starting
+    hdf->Init();
     return true;
 }
 Reference<GView::Type::Plugin> Instance::IdentifyTypePlugin_WithSelectedType(
@@ -540,6 +557,15 @@ Reference<GView::Type::Plugin> Instance::IdentifyTypePlugin(
     // for other methods --> return the default plugin
     return &this->defaultPlugin;
 }
+namespace
+{
+std::chrono::steady_clock::time_point lastOpenStartedAt{};
+}
+std::chrono::steady_clock::time_point GView::App::LastOpenStartedAt()
+{
+    return lastOpenStartedAt;
+}
+
 bool Instance::Add(
       GView::Object::Type objType,
       std::unique_ptr<AppCUI::OS::DataObject> data,
@@ -551,6 +577,13 @@ bool Instance::Add(
       Reference<Window> parent,
       const ConstString& creationProcess)
 {
+    lastOpenStartedAt = std::chrono::steady_clock::now(); // the load times of the disassembly view count from here
+    // HDF provenance: a file opened from disk without an explicit parent (menu, command line, stored files) is a new input
+    // subject; buffers extracted by a plugin default to the current window as their parent (ExtractedFrom)
+    const bool hdfChild = parent != nullptr || objType != GView::Object::Type::File;
+    if (parent == nullptr)
+        parent = GetCurrentWindow();
+
     GView::Utils::DataCache cache;
     CHECK(cache.Init(std::move(data), this->defaultCacheSize), false, "Fail to instantiate cache object");
 
@@ -578,14 +611,18 @@ bool Instance::Add(
 
     // instantiate window
     while (true) {
-        CHECKBK(plg->PopulateWindow(win.get()), "Failed to populate file window!");
+        // Init_T(subject): everything PopulateWindow discloses is the initial extraction of the window's subject
+        win->AttachToHDF(hdfChild ? parent : Reference<Window>(), true);
+        const bool populated = plg->PopulateWindow(win.get());
+        win->EndHDFAttach();
+        CHECKBK(populated, "Failed to populate file window!");
         // LLM hints disabled by the course policy => no Smart Assistants tab (prompts are also gated centrally)
         if (!Security::RestrictedMode::IsFeatureDisabled(Security::RestrictedMode::Feature::LLMHints)) {
             CHECKBK(Type::InterfaceTabs::PopulateWindowSmartAssistantsTab(win.get()), "Failed to populate file window!");
         }
         win->Start(); // starts the window and set focus
 
-        auto res = AppCUI::Application::AddWindow(std::move(win), GetCurrentWindow(), creationProcess);
+        auto res = AppCUI::Application::AddWindow(std::move(win), parent, creationProcess);
         CHECKBK(res != InvalidItemHandle, "Fail to add newly created window to desktop");
 
         return true;
@@ -593,7 +630,7 @@ bool Instance::Add(
     // error case
     return false;
 }
-bool Instance::AddFolder(const std::filesystem::path& path, const ConstString& creationProcess)
+bool Instance::AddFolder(const std::filesystem::path& path, const ConstString& creationProcess, Reference<Window> parent)
 {
     auto contentType = GView::Type::FolderViewPlugin::CreateInstance(path);
     CHECK(contentType, false, "`CreateInstance` returned a null pointer to a type object !");
@@ -606,9 +643,12 @@ bool Instance::AddFolder(const std::filesystem::path& path, const ConstString& c
 
     // instantiate window
     while (true) {
+        win->AttachToHDF(parent, false); // a folder has no content
         GView::Type::FolderViewPlugin::PopulateWindow(win.get());
+        win->EndHDFAttach();
         win->Start(); // starts the window and set focus
-        auto res = AppCUI::Application::AddWindow(std::move(win), nullptr, creationProcess);
+
+        auto res = AppCUI::Application::AddWindow(std::move(win), parent, creationProcess);
         CHECKBK(res != InvalidItemHandle, "Fail to add newly created window to desktop");
 
         return true;
@@ -629,7 +669,7 @@ bool Instance::AddFileWindow(
 {
     try {
         if (std::filesystem::is_directory(path)) {
-            return AddFolder(path);
+            return AddFolder(path, creationProcess, parent);
         } else {
             auto f = std::make_unique<AppCUI::OS::File>();
             if (f->OpenRead(path) == false) {
@@ -675,9 +715,11 @@ void Instance::OpenFile()
 {
     auto res = Dialogs::FileDialog::ShowOpenFileWindow("", "", this->lastOpenedFolderLocation);
     if (res.has_value()) {
-        if (!AddFileWindow(res.value(), OpenMethod::BestMatch, "")) {
+        if (GView::App::FocusFileWindow(res.value())) {
+            this->lastOpenedFolderLocation = res.value().parent_path().u8string(); // already open: its window comes to the front
+        } else if (!AddFileWindow(res.value(), OpenMethod::BestMatch, "")) {
             ShowErrors();
-        }else {
+        } else {
             this->lastOpenedFolderLocation = res.value().parent_path().u8string();
         }
     }
@@ -686,7 +728,9 @@ void Instance::OpenFolder()
 {
     auto res = Dialogs::FileDialog::ShowOpenFileWindow("", "GVIEW:IGNORE-EVERYTHING", this->lastOpenedFolderLocation);
     if (res.has_value()) {
-        {
+        if (GView::App::FocusFileWindow(res.value())) {
+            this->lastOpenedFolderLocation = res.value().parent_path().u8string(); // already open: its window comes to the front
+        } else {
             if (!AddFileWindow(res.value(), OpenMethod::BestMatch, ""))
                 ShowErrors();
             else {
@@ -704,6 +748,29 @@ void Instance::UpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
             p.UpdateCommandBar(commandBar, idx);
         idx += GENERIC_PLUGINS_FRAME;
     }
+}
+
+bool GView::App::FocusFileWindow(const std::filesystem::path& path)
+{
+    auto dsk = AppCUI::Application::GetDesktop();
+    if (!dsk.IsValid() || path.empty())
+        return false;
+    const auto total = dsk->GetChildrenCount();
+    for (uint32 i = 0; i < total; i++) {
+        auto fw = dsk->GetChild(i).ToObjectRef<FileWindow>();
+        if (!fw.IsValid())
+            continue;
+        auto obj = fw->GetObject();
+        if (!obj.IsValid() || (obj->GetObjectType() != Object::Type::File && obj->GetObjectType() != Object::Type::Folder))
+            continue;
+        // the same file whatever the spelling of its path (case, "..", links): equivalent compares the files themselves
+        std::error_code ec;
+        if (!std::filesystem::equivalent(std::filesystem::path(std::u16string(obj->GetPath())), path, ec) || ec)
+            continue;
+        fw->SetFocus(); // brought to the front, as the Windows manager does
+        return true;
+    }
+    return false;
 }
 
 // Objects are the file windows of the desktop; other windows (e.g. remote screens) are skipped.
@@ -778,6 +845,9 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
             AppCUI::Dialogs::WindowManager::Show();
             return true;
         case MenuCommands::EXIT_GVIEW:
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+            GView::App::Resume::OnLeftOnPurpose(); // closed on purpose: nothing to resume
+#endif
             AppCUI::Application::Close();
             return true;
         case MenuCommands::OPEN_FILE:
@@ -800,8 +870,17 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         case MenuCommands::AVAILABLE_KEYS:
             ShowKeyboardShortcuts();
             return true;
+        case MenuCommands::SHOW_TUTORIAL:
+            ShowTutorial(); // the same steps as on the first start
+            return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+        case MenuCommands::COURSE_GUIDE:
+            GView::App::ShowCourseQuickGuide();
+            return true;
+#endif
         case MenuCommands::CHANGE_THEME:
-            ShowChangeThemeWindow();
+            // the theme picker previews each theme and can keep the choice after a restart ([AppCUI] Theme in GView.ini)
+            AppCUI::Dialogs::ThemePicker::Show();
             return true;
         case MenuCommands::OPEN_THEME_EDITOR:
             AppCUI::Dialogs::ThemeEditor::Show();

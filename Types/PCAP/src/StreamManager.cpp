@@ -248,3 +248,59 @@ void StreamManager::InitStreamManager(Reference<GView::View::WindowInterface> wi
 {
     window = windowParam;
 }
+
+std::vector<uint16> StreamManager::GetConnectionsWithJSScripts() const
+{
+    if (empty())
+        return {};
+
+    std::vector<uint16> result;
+    for (uint16 i = 0; i < (uint16) finalStreams.size(); i++) {
+        const auto& stream = finalStreams[i];
+        if (stream.summary.ends_with(".js"))
+            result.push_back(i);
+    }
+    return result;
+}
+
+std::vector<uint16> StreamManager::GetConnectionsWithExecutables() const
+{
+    if (empty())
+        return {};
+
+    std::vector<uint16> result;
+    for (uint16 i = 0; i < (uint16) finalStreams.size(); i++) {
+        const auto& stream = finalStreams[i];
+        if (stream.summary.ends_with(".exe"))
+            result.push_back(i);
+    }
+    return result;
+}
+
+std::string StreamManager::GetExecutableNameFromConnection(uint16 connection_id)
+{
+    // TODO: add better checks
+    if (connection_id >= finalStreams.size())
+        return {};
+    const auto& stream_summary = finalStreams[connection_id].summary;
+
+    const size_t pos = stream_summary.find_last_of('/');
+    if (pos == std::string::npos)
+        return stream_summary;
+
+    return stream_summary.substr(pos + 1);
+}
+
+std::string StreamManager::GetScriptNameFromConnection(uint16 connection_id)
+{
+    // TODO: add better checks
+    if (connection_id >= finalStreams.size())
+        return {};
+    const auto& stream_summary = finalStreams[connection_id].summary;
+
+    const size_t pos = stream_summary.find_last_of('/');
+    if (pos == std::string::npos)
+        return stream_summary;
+
+    return stream_summary.substr(pos + 1);
+}

@@ -1,4 +1,5 @@
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "BufferViewer.hpp"
 #include "ImageViewer.hpp"
 #include "GridViewer.hpp"
@@ -6,6 +7,7 @@
 #include "TextViewer.hpp"
 #include "ContainerViewer.hpp"
 #include "LexicalViewer.hpp"
+#include "../HDF/Engine.hpp"
 
 using namespace GView::App;
 using namespace GView::App::InstanceCommands;
@@ -101,6 +103,9 @@ void FileWindow::ApplyKeyBindings(const Keys::Registry& registry)
 }
 FileWindow::~FileWindow()
 {
+    // the subject stays in Gamma; the window reference and the executors of its plugin instance are dropped
+    if (this->gviewApp.IsValid() && this->gviewApp->GetHDF().IsValid())
+        this->gviewApp->GetHDF()->DetachWindow(subject);
     GView::Security::Learning::Hooks::OnFileWindowClosed(this->obj.get());
 }
 void FileWindow::RefreshTitle()
@@ -360,13 +365,17 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
     if (eventType == Event::WindowClose && GView::Security::Learning::Hooks::IsCourseWorkWindow(this->obj.get()) &&
         !GView::App::ConfirmCloseCourseWorkWindow(this))
         return true;
+#ifdef GVIEW_HAS_LEARNING_NETWORK
+    // the student closes the task window (its close button / Close): no reopening it after a reload (GView's own closes - Reset
+    // the task file, the exit - do not come here)
+    if (eventType == Event::WindowClose)
+        GView::App::Resume::OnTaskWindowClosedByUser(this->obj.get());
+#endif
     if (Window::OnEvent(ctrl, eventType, ID))
         return true;
-    switch (eventType)
-    {
+    switch (eventType) {
     case Event::Command:
-        switch (ID)
-        {
+        switch (ID) {
         case CMD_SHOW_VIEW_CONFIG_PANEL:
             ShowFilePropertiesDialog();
             return true;
@@ -380,12 +389,9 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
             ShowFindDialog();
             return true;
         case CMD_CHOSE_NEW_TYPE:
-            if (this->obj->GetObjectType() == Object::Type::File)
-            {
+            if (this->obj->GetObjectType() == Object::Type::File) {
                 GView::App::OpenFile(this->obj->GetPath(), OpenMethod::Select);
-            }
-            else
-            {
+            } else {
                 AppCUI::Dialogs::MessageBox::ShowError("Error", "Not implemented yet for this type of object (buffer/PID/Folder)");
             }
             return true;
@@ -396,6 +402,10 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
             // Learning mode: the course note of this task (kept by the course server); otherwise the local note
             if (!GView::Security::Learning::Hooks::OpenNoteForObject(this->obj.get()))
                 GView::App::ShowAddNoteDialog();
+            return true;
+        case CMD_HDF:
+            if (gviewApp->GetHDF().IsValid())
+                gviewApp->GetHDF()->ShowWindow();
             return true;
         // the keys reach these only in a window of the course (OnKeyEvent); the Course menu sends them to any window
         case CMD_LEARNING_SUBMIT_FLAG:
@@ -450,6 +460,7 @@ bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
     if (INSTANCE_KEY_CONFIGURATOR.Key != Key::None)
         commandBar.SetCommand(INSTANCE_KEY_CONFIGURATOR.Key, "Keys", CMD_SHOW_KEY_CONFIGURATOR);
     commandBar.SetCommand(INSTANCE_OPEN_ADD_NOTE, CMD_OPEN_ADD_NOTE);
+    commandBar.SetCommand(INSTANCE_HDF, CMD_HDF);
     // add commands from type plugin
     if (this->typePlugin.IsValid())
     {
@@ -471,6 +482,31 @@ bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
         commandBar.SetCommand(INSTANCE_LEARNING_COURSE.Key, "Course", CMD_LEARNING_COURSE_MENU);
     return true;
 }
+
+void FileWindow::AttachToHDF(Reference<Window> parent, bool hasContent)
+{
+    auto hdf = this->gviewApp.IsValid() ? this->gviewApp->GetHDF() : Reference<GView::HDF::Engine>();
+    if (!hdf.IsValid())
+        return;
+    GView::HDF::Subject parentSubject;
+    if (parent.IsValid()) {
+        auto parentWindow = parent.ToObjectRef<FileWindow>();
+        if (parentWindow.IsValid())
+            parentSubject = parentWindow->GetSubject();
+    }
+    std::string name;
+    UnicodeStringBuilder nameBuilder;
+    nameBuilder.Set(obj->GetName());
+    nameBuilder.ToString(name);
+    subject = hdf->AttachWindow(this, name, hasContent, parentSubject);
+}
+
+void FileWindow::EndHDFAttach()
+{
+    if (this->gviewApp.IsValid() && this->gviewApp->GetHDF().IsValid() && subject.IsValid())
+        this->gviewApp->GetHDF()->EndAttach(subject);
+}
+
 void FileWindow::Start()
 {
     this->view->SetCurrentTabPageByIndex(0);

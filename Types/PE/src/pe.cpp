@@ -1858,10 +1858,65 @@ UInt16 e_res[4];)");
     win->CreateViewer(settings);
 }
 
+// the PE vocabulary of HDF.json, resolved once per window (missing symbols are logged; their disclosures are skipped)
+void InitPePredicates(Reference<GView::View::WindowInterface> win, Reference<PE::PEFile> pe)
+{
+    auto hdf = win->GetHDF();
+    if (!hdf.IsValid())
+        return;
+    const std::string_view names[] = { "IsPE",
+                                       "HasOverlayData",
+                                       "IsSigned",
+                                       "HasValidSignature",
+                                       "IsLikelyPacked",
+                                       "HasRWXSection",
+                                       "HasTLSCallbacks",
+                                       "UsesDynamicApiResolution",
+                                       "ImportsProcessInjectionAPIs",
+                                       "ContainsDomain",
+                                       "UsesCryptoWallets",
+                                       "UsesNetworkAPIs" };
+    HDF::PredicateId ids[std::size(names)];
+    HDF::EngineInterface::Lookup report;
+    if (!hdf->LookupPredicates(names, ids, &report))
+        for ([[maybe_unused]] const auto& missing : report.missing)
+            LOG_ERROR("HDF: the PE predicate %s is not declared in HDF.json", missing.c_str());
+    auto& p                       = pe->predicates;
+    p.IsPE                        = ids[0];
+    p.HasOverlayData              = ids[1];
+    p.IsSigned                    = ids[2];
+    p.HasValidSignature           = ids[3];
+    p.IsLikelyPacked              = ids[4];
+    p.HasRWXSection               = ids[5];
+    p.HasTLSCallbacks             = ids[6];
+    p.UsesDynamicApiResolution    = ids[7];
+    p.ImportsProcessInjectionAPIs = ids[8];
+    p.ContainsDomain              = ids[9];
+    p.UsesCryptoWallets           = ids[10];
+    p.UsesNetworkAPIs             = ids[11];
+    p.CheckSuspicDetails          = hdf->Action("CheckSuspicDetails");
+    pe->hdf                       = hdf;
+}
+
 PLUGIN_EXPORT bool PopulateWindow(Reference<GView::View::WindowInterface> win)
 {
     auto pe = win->GetObject()->GetContentType<PE::PEFile>();
+    pe->win = win;
     pe->Update();
+    InitPePredicates(win, pe);
+    if (pe->hdf.IsValid()) {
+        // everything disclosed here is part of Init_T(x), the initial extraction the core opened for the window's subject
+        const auto subject = win->GetSubject();
+        if (HDF::EngineInterface::IsValid(pe->predicates.IsPE))
+            pe->hdf->Disclose(subject, pe->predicates.IsPE, { subject });
+        if (pe->hasOverlay && HDF::EngineInterface::IsValid(pe->predicates.HasOverlayData))
+            pe->hdf->Disclose(subject, pe->predicates.HasOverlayData, { subject, pe->overlaySize });
+        pe->EmitHDFStaticHeuristics(pe->hdf, subject);
+        // the PE plugin is the tool of <CheckSuspicDetails>(x) for this subject
+        pe->predicates.owner = subject;
+        if (pe->predicates.CheckSuspicDetails != HDF::INVALID_ACTION_ID)
+            pe->hdf->RegisterActionExecutor(pe->predicates.CheckSuspicDetails, subject, Reference<HDF::ActionExecutorInterface>(pe.operator->()));
+    }
 
 #ifdef DISSASM_DEV
     CreateDissasmView(win, pe);
@@ -1901,16 +1956,45 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<GView::View::WindowInterface> win)
     return true;
 }
 
+// static metadata: the HDF vocabulary the PE plugin discloses (checked against HDF.json by "GView hdf validate")
+PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
+{
+    auto& v = registry->HDFVocabulary();
+    v.Predicate("IsPE", { { "x", "Subject" } }, "{x} is a PE file");
+    v.Predicate("HasOverlayData", { { "x", "Subject" }, { "size", "Int" } }, "{x} has {size} bytes of overlay data");
+    v.Predicate("IsSigned", { { "x", "Subject" } }, "{x} has an Authenticode signature");
+    v.Predicate("HasValidSignature", { { "x", "Subject" } }, "the signature of {x} is valid");
+    v.Predicate(
+          "IsLikelyPacked",
+          { { "x", "Subject" }, { "hint", "String" }, { "section", "String" }, { "entropy", "Real" } },
+          "{x} is likely packed ({hint}): section {section} has entropy {entropy}");
+    v.Predicate("HasRWXSection", { { "x", "Subject" }, { "section", "String" }, { "size", "Int" } }, "section {section} of {x} is RWX (size {size})");
+    v.Predicate("HasTLSCallbacks", { { "x", "Subject" }, { "count", "Int" } }, "{x} defines {count} TLS callback(s)");
+    v.Predicate(
+          "UsesDynamicApiResolution",
+          { { "x", "Subject" }, { "count", "Int" }, { "sample", "String" } },
+          "{x} likely resolves APIs dynamically ({count} indicators, e.g. {sample})");
+    v.Predicate(
+          "ImportsProcessInjectionAPIs",
+          { { "x", "Subject" }, { "count", "Int" }, { "sample", "String" } },
+          "{x} imports {count} process-injection related APIs (e.g. {sample})");
+    // <CheckSuspicDetails>(x): what a stealer looks like in a PE (the running example of the HDF chapter)
+    v.Sort("Domain", "String");
+    v.Predicate("ContainsDomain", { { "x", "Subject" }, { "d", "Domain" } }, "{x} contains the domain {d}");
+    v.Predicate("UsesCryptoWallets", { { "x", "Subject" } }, "{x} accesses crypto wallets");
+    v.Predicate("UsesNetworkAPIs", { { "x", "Subject" } }, "{x} uses network APIs");
+    v.Action("CheckSuspicDetails", { { "x", "Subject" } }, "Look for suspicious details in {x}");
+}
+
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)
 {
-    sect["Pattern"]                  = "magic:4D 5A";
-    sect["Priority"]                 = 1;
-    sect["Description"]              = "Portable executable format for Windows OS binaries";
-    sect["OpCodes.Mask"]             = (uint32) GView::Dissasembly::Opcodes::All;
+    sect["Pattern"]      = "magic:4D 5A";
+    sect["Priority"]     = 1;
+    sect["Description"]  = "Portable executable format for Windows OS binaries";
+    sect["OpCodes.Mask"] = (uint32) GView::Dissasembly::Opcodes::All;
 
     LocalString<128> buffer;
     for (const auto& command : PE::PE_COMMANDS) {
-
         buffer.SetFormat("Command.%s", command.Caption);
         sect[buffer.GetText()] = command.DefaultKey;
     }

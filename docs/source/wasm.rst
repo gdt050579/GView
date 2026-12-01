@@ -49,10 +49,16 @@ What is different from the native GView
 * **Settings.** The settings file is ``/app.ini`` (AppCUI names it after the virtual executable ``/app.wasm``) and
   holds the same content as ``GView.ini``. GView keeps a copy in the ``localStorage`` of the site (key
   ``GView/GView.ini``). The copy is restored when the page loads and updated within about half a second of every
-  change, so settings, key bindings and the theme survive a reload. Clearing the site data of the page resets them,
+  change, so settings, key bindings and the theme survive a reload (*Options > Change theme* with *Keep this theme
+  after a restart*; colors edited in the theme editor are stored in the ``[AppCUI.Theme.Custom]`` section of the same
+  file, because files written to the ``Themes`` folder do not survive a reload). Clearing the site data of the page resets them,
   and the first-run tutorial is shown again. When the browser blocks ``localStorage`` (some private modes, blocked
   site data), the settings last only as long as the tab. With several tabs open, the last change wins. Secrets are
-  never written to it: the Learning connection string is kept encrypted by the persistent storage instead.
+  never written to it: the Learning connection string is kept encrypted by the persistent storage instead. So are the
+  records of *resume where I left off* (the task in use and the place in it, and for task files on disk the draft of the
+  annotations; see :doc:`learning_mode_protocol`): after a reload, reconnecting offers to reopen the task. A draft larger
+  than about 60 KiB is kept without its replay journal, or not at all when even that is too large (the task still
+  reopens at its place).
 * **Plugins** are linked into the executable (``GVIEW_STATIC_PLUGINS``) instead of being loaded from ``Types/`` and
   ``GenericPlugins/``. Not available in the browser build:
 
@@ -68,7 +74,10 @@ What is different from the native GView
 * **Other network features** are not built (``GVIEW_ENABLE_NETWORK=OFF``, no libcurl): the auto-updater (and
   ``GViewUpdater``), the Smart Assistant requests and FileDownloader. The remote TUI (``GVIEW_ENABLE_REMOTE``) is
   always off.
-* **Clipboard.** Copy / paste works inside GView, but it is not shared with the operating system yet.
+* **Clipboard.** Copy / paste is shared with the operating system. A copy in GView also writes the system clipboard
+  (the browser allows it only on ``https://`` or ``http://localhost`` pages). ``Ctrl+V`` / ``Shift+Insert`` (``Cmd+V``
+  on macOS) paste text copied in another tab or application. A paste started from a context menu inside GView uses
+  the last text copied or pasted in GView.
 * **Keyboard.** The browser keeps some shortcuts for itself (for example Ctrl+W, Ctrl+T, Ctrl+N). The ``Keyboard.Ctrl`` /
   ``Keyboard.Alt`` keys of the ``[AppCUI]`` section remap the modifiers if needed.
 * Closing the last window does not end GView: the desktop stays open so more files can be dropped on the page.

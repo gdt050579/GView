@@ -130,10 +130,85 @@ void Instance::MoveScrollTo(int32 offset, int32 lines)
     }*/
 }
 
+const Instance::ColumnSeparator* Instance::FindColumnSeparator(int x, int y) const
+{
+    for (const auto& separator : columnSeparators)
+        if (separator.x == x && separator.y == y)
+            return &separator;
+    return nullptr;
+}
+
+void Instance::ResizeColumn(AsmColumnKind kind, int x)
+{
+    // the separator follows the mouse: the width of the column is the distance from its start (left margin + the columns before it;
+    // dragAddressWidth: the width of the address column when the drag started, an automatic one included)
+    const int addressStart = static_cast<int>(Layout.startingTextLineOffset);
+    const uint32 opCodes   = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
+    switch (kind) {
+    case AsmColumnKind::Address:
+        config.AddressWidth = static_cast<uint32>(
+              std::clamp(x - addressStart, static_cast<int>(AsmColumns::MIN_ADDRESS_WIDTH), static_cast<int>(AsmColumns::MAX_ADDRESS_WIDTH)));
+        break;
+    case AsmColumnKind::OpCodes: {
+        // whole bytes ("xx "); dragging stops at one byte (OpCodeBytes = 0 in the properties hides the column)
+        const int start    = addressStart + static_cast<int>(dragAddressWidth) + 1;
+        config.OpCodeBytes = static_cast<uint32>(std::clamp((x - start + 1) / 3, 1, static_cast<int>(AsmColumns::MAX_BYTES)));
+        break;
+    }
+    case AsmColumnKind::Text: {
+        const int start  = addressStart + static_cast<int>(dragAddressWidth) + 1 + (opCodes > 0 ? static_cast<int>(opCodes * 3) + 1 : 0);
+        config.TextBytes = static_cast<uint32>(std::clamp(x - start - 1, 1, static_cast<int>(AsmColumns::MAX_BYTES)));
+        break;
+    }
+    }
+    RefreshDrawnLines();
+}
+
+void Instance::SaveColumnWidths()
+{
+    auto ini = AppCUI::Application::GetAppSettings();
+    if (!ini)
+        return;
+    auto sect = (*ini)["View.Dissasm"]; // created if the settings do not have it yet
+    sect.UpdateValue("Config.AddressWidth", config.AddressWidth, false);
+    sect.UpdateValue("Config.OpCodeBytes", config.OpCodeBytes, false);
+    sect.UpdateValue("Config.TextBytes", config.TextBytes, false);
+    AppCUI::Application::SaveAppSettings(); // the web version keeps the settings file in the browser (BrowserHost.cpp)
+}
+
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    NoteUserInput();
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))
         return;
+    // the separators of the columns header: a drag resizes the column, a double click gives it its default width
+    if ((static_cast<uint32>(button) & static_cast<uint32>(MouseButton::Left)) != 0) {
+        if (const auto* separator = FindColumnSeparator(x, y)) {
+            if ((static_cast<uint32>(button) & static_cast<uint32>(MouseButton::DoubleClicked)) != 0) {
+                draggedColumn.reset();
+                switch (separator->kind) {
+                case AsmColumnKind::Address:
+                    config.AddressWidth = 0; // automatic: the digits of the addresses
+                    break;
+                case AsmColumnKind::OpCodes:
+                    config.OpCodeBytes = AsmColumns::DEFAULT_BYTES;
+                    break;
+                case AsmColumnKind::Text:
+                    config.TextBytes = AsmColumns::DEFAULT_BYTES;
+                    break;
+                }
+                RefreshDrawnLines();
+                SaveColumnWidths();
+                return;
+            }
+            draggedColumn = separator->kind;
+            dragStartX    = x;
+            dragMoved     = false;
+            // the address column keeps its width while the columns after it are dragged (an automatic width included)
+            dragAddressWidth = config.AddressWidth != 0 ? config.AddressWidth : AsmColumns::AutoAddressWidth(separator->addressDigits);
+            return;
+        }
+    }
     MousePositionInfo mpInfo;
     AnalyzeMousePosition(x, y, mpInfo);
     // make sure that consecutive click on the same location will not scroll the view to that location
@@ -175,6 +250,15 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
 
 bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    NoteUserInput();
+    if (draggedColumn.has_value()) {
+        // a click without a move must not turn an automatic width into a fixed one
+        if (dragMoved || x != dragStartX) {
+            dragMoved = true;
+            ResizeColumn(draggedColumn.value(), x);
+        }
+        return true;
+    }
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, false))
         return true;
     MousePositionInfo mpInfo;
@@ -189,8 +273,21 @@ bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key k
     return false;
 }
 
+void Instance::OnMouseReleased(int x, int, Input::MouseButton, Input::Key)
+{
+    if (!draggedColumn.has_value())
+        return;
+    const auto kind = draggedColumn.value();
+    draggedColumn.reset();
+    if (!dragMoved && x == dragStartX)
+        return; // a click on the separator (or the first click of a double click): nothing changes
+    ResizeColumn(kind, x);
+    SaveColumnWidths(); // kept after a restart
+}
+
 bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
 {
+    NoteUserInput();
     switch (direction) {
     case MouseWheel::Up:
         return ExecuteNavigationCommand(COMMAND_NAV_SCROLL_UP, false);
@@ -203,6 +300,33 @@ bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
     }
 
     return false;
+}
+
+bool Instance::NeedsWholeAnalysis(uint32 commandId)
+{
+    // the moves, the jumps (they land on the instruction of a zone still analysed; EndDeepScan moves the cursor and the jumps history to
+    // the labels) and the settings of the view go on while the zones are analysed in the frame updates
+    if (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_SCROLL_RIGHT)
+        return false;
+    // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
+    // what they need themselves (GoTo: ResolveGoToText, Find: RunSearch, Save work: BuildWorkDocumentText)
+    const bool ownCommand = (commandId >= COMMAND_ADD_NEW_TYPE && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
+                            commandId <= static_cast<uint32>(RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE) ||
+                            (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_ADD_ZONE);
+    if (!ownCommand)
+        return false;
+    switch (commandId) {
+    case COMMAND_NAV_SPACE:
+    case COMMAND_DISSAM_GOTO_ENTRYPOINT:
+    case COMMAND_JUMP_BACK:
+    case COMMAND_JUMP_FORWARD:
+    case COMMAND_GOTO_ADDRESS:
+    case COMMAND_SHOW_ONLY_DISSASM:
+    case COMMAND_CHANGE_ADDRESS_MODE:
+        return false;
+    default:
+        return true;
+    }
 }
 
 bool Instance::IsAnnotationEditCommand(uint32 commandId)
@@ -399,6 +523,7 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
 
 bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
 {
+    NoteUserInput();
     ApplyPendingWorkDocument(); // the frontends without frame updates: the first key applies the document the window was opened with
     if (replayController) {
         // a window that plays a replay back: its keys (Alt+arrows by default, configurable) are handled here, by the view that has
@@ -446,8 +571,7 @@ bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
         }
         // the moves do not need the labels; the other actions do (rename, comments, zones); a frontend without frame updates (no FPS
         // mode) ends the scans at the first key
-        const bool isMove = action.commandId >= COMMAND_NAV_DOWN && action.commandId <= COMMAND_NAV_SCROLL_RIGHT;
-        if (!frameUpdatesSeen || (action.commandId != Input::KeyMap::NO_COMMAND && !isMove))
+        if (!frameUpdatesSeen || (action.commandId != Input::KeyMap::NO_COMMAND && NeedsWholeAnalysis(action.commandId)))
             FinishDeepScans();
     }
     if ((action.commandId != Input::KeyMap::NO_COMMAND) && (ExecuteNavigationCommand(action.commandId, action.extendSelection)))
@@ -531,6 +655,7 @@ void Instance::RunReplayCommand(uint32 commandId)
 bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
 {
     if (eventType == Event::Command) {
+        NoteUserInput();
         if (RefuseInReadOnly(static_cast<uint32>(ID))) // a teacher's solution: no edit, no import / export
             return true;
         switch (ID) { // the replay: no analysis to finish (the steps wait for it), the editor of the journal
@@ -546,7 +671,8 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         default:
             break;
         }
-        FinishDeepScans(); // every command uses the analysis (labels, cross references, the cache, the export)
+        if (!frameUpdatesSeen || NeedsWholeAnalysis(static_cast<uint32>(ID)))
+            FinishDeepScans(); // the commands that use the analysis (labels, cross references, the cache, the export)
         switch (ID) {
         case COMMAND_ADD_NEW_TYPE:
             Dialogs::MessageBox::ShowNotification("Info", "OK!");

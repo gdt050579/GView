@@ -1,5 +1,7 @@
 #include "PCAP.hpp"
 
+#include <algorithm>
+
 using namespace GView::Type::PCAP;
 
 PCAPFile::PCAPFile()
@@ -64,18 +66,16 @@ bool PCAPFile::BeginIteration(std::u16string_view path, AppCUI::Controls::TreeVi
 
     uint32 totalItems = (uint32) streamManager.size();
 
-    if (!path.empty())
-    {
+    if (!path.empty()) {
         uint32 value = 0;
         auto data    = path.data();
         auto dataEnd = data + path.size();
-        while (data < dataEnd)
-        {
+        while (data < dataEnd) {
             value = value * 10 + (int) *data - '0';
             data++;
         }
         const auto& stream = streamManager[value];
-        totalItems         = (uint32)stream->applicationLayers.size();
+        totalItems         = (uint32) stream->applicationLayers.size();
         parent.SetData(value);
     }
 
@@ -90,12 +90,9 @@ bool PCAPFile::PopulateItem(TreeViewItem item)
     uint32 streamIndex;
     const uint64 itemData = item.GetParent().GetData(ITEM_INVALID_VALUE);
     bool isTree           = false;
-    if (itemData != ITEM_INVALID_VALUE)
-    {
-        streamIndex = (uint32)itemData;
-    }
-    else
-    {
+    if (itemData != ITEM_INVALID_VALUE) {
+        streamIndex = (uint32) itemData;
+    } else {
         streamIndex = currentItemIndex;
         isTree      = true;
     }
@@ -109,8 +106,7 @@ bool PCAPFile::PopulateItem(TreeViewItem item)
     LocalString<128> tmp;
     NumericFormatter n;
 
-    if (isTree)
-    {
+    if (isTree) {
         const bool isExpandable = !stream->applicationLayers.empty();
         item.SetExpandable(isExpandable);
         item.SetData(currentItemIndex);
@@ -125,9 +121,7 @@ bool PCAPFile::PopulateItem(TreeViewItem item)
 
         if (isExpandable)
             item.SetType(TreeViewItem::Type::Highlighted);
-    }
-    else
-    {
+    } else {
         item.SetExpandable(false);
         item.SetData(currentItemIndex);
 
@@ -151,10 +145,9 @@ void PCAPFile::OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewIt
     // TODO: improve
     std::string streamText, applicationText;
     std::string* toAppend = &streamText;
-    for (const auto c : path)
-    {
+    for (const auto c : path) {
         if (c >= '0' && c <= '9')
-            toAppend->push_back((char)c);
+            toAppend->push_back((char) c);
         else
             toAppend = &applicationText;
     }
@@ -167,16 +160,42 @@ void PCAPFile::OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewIt
     if (!appLayerVar.has_value())
         return;
 
-    const auto& stream = streamManager[streamIdVar.value()];
+    OpenStreamPayload(streamIdVar.value(), appLayerVar.value());
+}
+
+std::optional<uint32> PCAPFile::FirstPayloadLayer(uint32 streamId) const
+{
+    const auto* stream = streamManager[streamId];
     if (!stream)
-        return;
+        return std::nullopt;
+    // the downloaded data: the first response ("HTTP/1.x ...") with a body; otherwise the first layer with a payload (e.g.
+    // the body of a request)
+    std::optional<uint32> anyPayload;
+    for (uint32 i = 0; i < stream->applicationLayers.size(); i++) {
+        const auto& layer = stream->applicationLayers[i];
+        if (layer.payload.size == 0 || !layer.payload.location)
+            continue;
+        const auto* name = reinterpret_cast<const char*>(layer.name.get());
+        if (name && std::string_view(name).starts_with("HTTP/"))
+            return i;
+        if (!anyPayload.has_value())
+            anyPayload = i;
+    }
+    return anyPayload;
+}
 
-    if (appLayerVar.value() >= stream->applicationLayers.size())
-        return;
+bool PCAPFile::OpenStreamPayload(uint32 streamId, uint32 layerIndex)
+{
+    const auto& stream = streamManager[streamId];
+    if (!stream)
+        return false;
 
-    const auto& layer = stream->applicationLayers[appLayerVar.value()];
+    if (layerIndex >= stream->applicationLayers.size())
+        return false;
+
+    const auto& layer = stream->applicationLayers[layerIndex];
     if (layer.payload.size == 0)
-        return;
+        return false;
 
     uint8* payload = new uint8[layer.payload.size];
     memcpy(payload, layer.payload.location, layer.payload.size);
@@ -189,7 +208,11 @@ void PCAPFile::OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewIt
 
     const Buffer buffer = { payload, layer.payload.size };
 
-    GView::App::OpenBuffer(buffer, extractionName, extractionName, GView::App::OpenMethod::BestMatch);
+    auto parent = AppCUI::Application::GetCurrentWindow();
+    LocalString<128> creation_method;
+    creation_method.SetFormat("Stream %u, layer %u", streamId, layerIndex);
+    GView::App::OpenBuffer(buffer, extractionName, extractionName, GView::App::OpenMethod::BestMatch, "", parent, creation_method.GetText());
+    return true;
 }
 
 std::vector<std::pair<std::string, std::string>> PCAPFile::GetPropertiesForContainerView()
@@ -217,4 +240,67 @@ GView::Utils::JsonBuilderInterface* PCAPFile::GetSmartAssistantContext(const std
     builder->AddUInt("TotalPackets", packetHeaders.size());
     builder->AddUInt("TotalStreams", streamManager.size());
     return builder;
+}
+
+GView::HDF::ActionStatus PCAPFile::Execute(const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput*, GView::HDF::DisclosureSink& out)
+{
+    using GView::HDF::ActionStatus;
+    if (action.action == actions.CheckConnections) {
+        // the connections whose transferred data the plugin recognized (an HTTP message body) and those that transfer an
+        // executable or a script become subjects extracted from the capture, with IsConnection(c) (the chapter's
+        // CheckConnections); the executable / script connections come first, so the cap never drops them
+        const auto self        = out.Self();
+        const auto executables = streamManager.GetConnectionsWithExecutables();
+        const auto scripts     = streamManager.GetConnectionsWithJSScripts();
+        std::vector<uint16> ids;
+        ids.insert(ids.end(), executables.begin(), executables.end());
+        ids.insert(ids.end(), scripts.begin(), scripts.end());
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        const auto notableCount = ids.size();
+        for (uint32 id = 0; id < streamManager.size() && id <= 0xFFFF; id++)
+            if (FirstPayloadLayer(id).has_value() && !std::binary_search(ids.begin(), ids.begin() + notableCount, static_cast<uint16>(id)))
+                ids.push_back(static_cast<uint16>(id));
+        if (streamManager.size() > 0x10000) {
+            LOG_WARNING("HDF: the capture has %zu streams, only the first 65536 are considered", static_cast<size_t>(streamManager.size()));
+        }
+        if (ids.size() > MAX_CONNECTION_SUBJECTS) {
+            LOG_WARNING("HDF: %zu connections, only %u become subjects", ids.size(), MAX_CONNECTION_SUBJECTS);
+            ids.resize(MAX_CONNECTION_SUBJECTS);
+        }
+        for (const uint32 id : ids) {
+            LocalString<64> name;
+            name.SetFormat("Connection %u", id);
+            // a connection has no byte content of its own (its data becomes a subject of ExtractConnectionData)
+            const auto connection = out.CreateSubject(name.ToStringView(), self, false);
+            if (!connection.IsValid())
+                continue;
+            const auto stream                  = static_cast<uint16>(id);
+            connectionOfSubject[connection.id] = stream;
+            out.Assert(predicates.IsConnection, { connection });
+            if (std::binary_search(executables.begin(), executables.end(), stream))
+                out.Assert(predicates.HasConnectionWithExecutable, { connection, streamManager.GetExecutableNameFromConnection(stream) });
+            if (std::binary_search(scripts.begin(), scripts.end(), stream))
+                out.Assert(predicates.HasConnectionWithScript, { connection, streamManager.GetScriptNameFromConnection(stream) });
+        }
+        return ActionStatus::Success;
+    }
+    if (action.action == actions.ExtractConnectionData) {
+        const auto connection = action.SubjectArg(0);
+        const auto it         = connectionOfSubject.find(connection.id);
+        if (it == connectionOfSubject.end())
+            return ActionStatus::Failed;
+        const auto* stream    = streamManager[it->second];
+        const auto layerIndex = FirstPayloadLayer(it->second);
+        if (!stream || !layerIndex.has_value())
+            return ActionStatus::Failed; // nothing transferred over this connection
+        const auto& layer = stream->applicationLayers[*layerIndex];
+        std::string name  = !layer.extractionName.empty() ? std::string(layer.extractionName.data(), layer.extractionName.size())
+                                                          : std::string((const char*) layer.name.get());
+        // the payload is a new subject; the window opened for it attaches to it (its PopulateWindow discloses into Gamma_beta)
+        if (!out.CreateSubject(name, connection).IsValid())
+            return ActionStatus::Failed;
+        return OpenStreamPayload(it->second, *layerIndex) ? ActionStatus::Success : ActionStatus::Failed;
+    }
+    return ActionStatus::Failed;
 }

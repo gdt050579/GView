@@ -77,8 +77,32 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<WindowInterface> win)
     CreateContainerView(win, doc);
     win->AddPanel(Pointer<TabPage>(new DOC::Panels::Information(doc)), true);
 
+    // HDF: the type observation of Init_T(x) (the chapter's implicit CheckType): a compound file with a WordDocument
+    // stream is a Word 97-2003 document (this plugin opens only compound files that contain a VBA project)
+    if (auto hdf = win->GetHDF(); hdf.IsValid()) {
+        if (doc->HasRootEntry(u"WordDocument")) {
+            const std::string_view types[] = { "IsWord" };
+            hdf->DiscloseUnary(win->GetSubject(), types, "the compound file has a WordDocument stream");
+            // the tool of a Word document with a VBA project: <CheckMacros>(x)
+            doc->hdfOwner       = win->GetSubject();
+            doc->hdfHasMacros   = hdf->Predicate("HasMacros");
+            doc->hdfCheckMacros = hdf->Action("CheckMacros");
+            if (doc->hdfCheckMacros != HDF::INVALID_ACTION_ID)
+                hdf->RegisterActionExecutor(doc->hdfCheckMacros, win->GetSubject(), Reference<HDF::ActionExecutorInterface>(doc.operator->()));
+        }
+    }
+
     return true;
 }
+// static metadata: the HDF vocabulary the DOC plugin discloses (checked against HDF.json by "GView hdf validate")
+PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
+{
+    auto& v = registry->HDFVocabulary();
+    v.Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
+    v.Predicate("HasMacros", { { "x", "Subject" } }, "{x} has macros");
+    v.Action("CheckMacros", { { "x", "Subject" } }, "Check {x} for macros");
+}
+
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)
 {
     sect["Pattern"]     = "magic:D0 CF 11 E0 A1 B1 1A E1";

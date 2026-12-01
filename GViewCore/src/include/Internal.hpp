@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <chrono>
 
 using namespace AppCUI::Controls;
 using namespace AppCUI::Graphics;
@@ -16,6 +17,10 @@ using namespace AppCUI::Utils;
 
 namespace GView
 {
+namespace HDF
+{
+    class Engine; // GViewCore/src/HDF/Engine.hpp
+}
 namespace Utils
 {
     class Selection
@@ -368,6 +373,7 @@ namespace Generic
         } Commands[MAX_PLUGINS_COMMANDS];
         uint32 CommandsCount;
         bool (*fnRun)(const string_view command, Reference<GView::Object> currentObject);
+        void (*fnRegisterPlugin)(Reference<GView::PluginRegistry> registry); // optional static metadata (HDF vocabulary)
 
       public:
         Plugin();
@@ -521,6 +527,7 @@ namespace Type
         bool (*fnValidate)(const AppCUI::Utils::BufferView& buf, const std::string_view& extension);
         TypeInterface* (*fnCreateInstance)();
         bool (*fnPopulateWindow)(Reference<GView::View::WindowInterface> win);
+        void (*fnRegisterPlugin)(Reference<GView::PluginRegistry> registry); // optional static metadata (HDF vocabulary)
 
         bool LoadPlugin();
 
@@ -582,6 +589,8 @@ namespace App
         constexpr int CHECK_FOR_UPDATES = 110000;
         constexpr int ABOUT             = 110001;
         constexpr int AVAILABLE_KEYS    = 110002;
+        constexpr int SHOW_TUTORIAL     = 110003;
+        constexpr int COURSE_GUIDE      = 110004; // the quick guide of Learning and Evaluation Mode
 
         constexpr int OPEN_FILE         = 120000;
         constexpr int OPEN_FOLDER       = 120001;
@@ -609,6 +618,7 @@ namespace App
         constexpr int CMD_OPEN_ADD_NOTE         = 30012352;
         constexpr int CMD_LEARNING_SUBMIT_FLAG  = 30012353;
         constexpr int CMD_LEARNING_COURSE_MENU  = 30012354;
+        constexpr int CMD_HDF                   = 30012355;
 
         using KF = GView::KeyboardControlFlags;
         // GView (window level) keys. `inline` -> one object shared by every translation unit (the key bindings
@@ -628,6 +638,7 @@ namespace App
         inline GView::KeyboardControl INSTANCE_PREVIOUS_WINDOW   = { Input::Key::Shift | Input::Key::Tab, "PreviousWindow", "Switch to the previous window (when the viewer has the focus)", 0 };
         inline GView::KeyboardControl INSTANCE_FOCUS_VIEWER      = { Input::Key::Escape, "FocusViewer", "Move the focus from a panel back to the viewer", 0 };
         inline GView::KeyboardControl INSTANCE_WINDOWS_MANAGER   = { Input::Key::Alt | Input::Key::N0, "WindowsManager", "Show the windows manager", MenuCommands::SHOW_WINDOW_MANAGER, KF::RequiresRestart };
+        inline GView::KeyboardControl INSTANCE_HDF = { Input::Key::Alt | Input::Key::F11, "HDF", "Show the Hybrid Disclosure Framework window", CMD_HDF };
         // the course keys: bare F-keys (a terminal shows only the keys without a modifier on the command bar), handled only by a window
         // of the course, before the command bar keys of its type plugin / panels (KeyBindings.cpp does not report those as conflicts; a
         // viewer handles its keys first: a conflict). F11 is not used: Windows Terminal, conhost, GNOME Terminal and macOS keep it
@@ -648,17 +659,37 @@ namespace App
             Input::Key::Ctrl | Input::Key::F12, "RemoteLocalKey", "Remote window: handle the next key in this GView (not in the remote one)", 0
         };
 
-        inline const std::array<GView::KeyboardControl*, 18> GViewKeys = {
-            &INSTANCE_KEY_CONFIGURATOR, &INSTANCE_CHANGE_VIEW,     &INSTANCE_SWITCH_TO_VIEW,  &INSTANCE_COMMAND_GOTO,  &FILE_WINDOW_COMMAND_GOTO,
-            &FILE_WINDOW_COMMAND_FIND,  &INSTANCE_COMMAND_FIND,    &FILE_WINDOW_COMMAND_COPY, &FILE_WINDOW_COMMAND_INSERT, &INSTANCE_CHOOSE_TYPE,
-            &INSTANCE_OPEN_ADD_NOTE,    &INSTANCE_NEXT_WINDOW,     &INSTANCE_PREVIOUS_WINDOW, &INSTANCE_FOCUS_VIEWER,  &INSTANCE_WINDOWS_MANAGER,
-            &INSTANCE_EXIT,             &INSTANCE_LEARNING_SUBMIT_FLAG, &INSTANCE_LEARNING_COURSE,
+        inline const std::array<GView::KeyboardControl*, 19> GViewKeys = {
+            &INSTANCE_KEY_CONFIGURATOR,
+            &INSTANCE_CHANGE_VIEW,
+            &INSTANCE_SWITCH_TO_VIEW,
+            &INSTANCE_COMMAND_GOTO,
+            &FILE_WINDOW_COMMAND_GOTO,
+            &FILE_WINDOW_COMMAND_FIND,
+            &INSTANCE_COMMAND_FIND,
+            &FILE_WINDOW_COMMAND_COPY,
+            &FILE_WINDOW_COMMAND_INSERT,
+            &INSTANCE_CHOOSE_TYPE,
+            &INSTANCE_OPEN_ADD_NOTE,
+            &INSTANCE_NEXT_WINDOW,
+            &INSTANCE_PREVIOUS_WINDOW,
+            &INSTANCE_FOCUS_VIEWER,
+            &INSTANCE_WINDOWS_MANAGER,
+            &INSTANCE_EXIT,
+            &INSTANCE_LEARNING_SUBMIT_FLAG,
+            &INSTANCE_LEARNING_COURSE,
+            &INSTANCE_HDF,
         };
         // registers the GView keys (section "GView")
         void RegisterGViewKeys(KeyboardControlsInterface* interface);
     } // namespace InstanceCommands
 
     class FileWindow;
+    // HDF (GViewCore/src/HDF): the engine of the running application (invalid in the unit tests and the CLI tooling)
+    Reference<GView::HDF::Engine> GetHDFEngine();
+    // <ReanalyzeSelection>(x) for the subject of the current file window: open() opens the selected range [offset, offset+size)
+    // as a new object whose window attaches to the subject created by the step (falls back to open() alone)
+    bool ReanalyzeSelection(uint64 offset, uint64 size, std::string_view name, const std::function<bool()>& open);
     // GView desktop (App/GViewDesktop.cpp): drives the auto-updater from OnFrameUpdate
     AppCUI::Controls::Desktop* CreateDesktop();
 
@@ -794,6 +825,7 @@ namespace App
         AppCUI::Controls::Menu* mnuOptions;
         std::vector<GView::Type::Plugin> typePlugins;
         std::vector<GView::Generic::Plugin> genericPlugins;
+        Pointer<GView::HDF::Engine> hdf;
         GView::Type::Plugin defaultPlugin;
         GView::Utils::ErrorList errList;
         uint32 defaultCacheSize;
@@ -807,7 +839,6 @@ namespace App
         void ShowErrors();
         void ShowTutorial();
         void ShowAboutWindow();
-        void ShowChangeThemeWindow();
         void ShowRestrictedModeWindow();
         void ShowKeyboardShortcuts();
 
@@ -859,11 +890,11 @@ namespace App
               std::string_view typeName,
               Reference<Window> parent = nullptr,
               const ConstString& creationProcess = "");
-        bool AddFolder(const std::filesystem::path& path, const ConstString& creationProcess = "");
+        bool AddFolder(const std::filesystem::path& path, const ConstString& creationProcess = "", Reference<Window> parent = nullptr);
 
       public:
         Instance();
-        virtual ~Instance() {}
+        virtual ~Instance();
         bool Init(bool isTestingEnabled);
         bool AddFileWindow(
               const std::filesystem::path& path,
@@ -941,6 +972,10 @@ namespace App
         uint32 GetTypePluginsCount();
         std::string_view GetTypePluginName(uint32 index);
         std::string_view GetTypePluginDescription(uint32 index);
+        Reference<GView::HDF::Engine> GetHDF() const
+        {
+            return hdf.get();
+        }
     };
 
     class SelectTypeDialog : public Window
@@ -1049,6 +1084,7 @@ namespace App
         unsigned int defaultHorizontalPanelsSize;
         int32 lastHorizontalPanelID;
         QueryInterfaceImpl::GViewQueryInterface queryInterface;
+        GView::HDF::Subject subject;
 
         void ShowFilePropertiesDialog();
         void ShowGoToDialog();
@@ -1057,7 +1093,10 @@ namespace App
 
       public:
         FileWindow(std::unique_ptr<GView::Object> obj, Reference<GView::App::Instance> gviewApp, Reference<Type::Plugin> typePlugin);
-
+        // the HDF subject of the window: attaches to the subject created by a running step, to a child of parent, or starts a new
+        // disclosure session; EndHDFAttach closes the initial extraction Init_T(subject) once PopulateWindow returned
+        void AttachToHDF(Reference<Window> parent, bool hasContent);
+        void EndHDFAttach();
         void Start();
 
         Reference<Object> GetObject() override;
@@ -1069,7 +1108,9 @@ namespace App
         bool CreateViewer(View::TextViewer::Settings& settings) override;
         bool CreateViewer(View::ContainerViewer::Settings& settings) override;
         bool CreateViewer(View::LexicalViewer::Settings& settings) override;
-        CommonInterfaces::QueryInterface* GetQueryInterface() override;
+        Reference<CommonInterfaces::QueryInterface> GetQueryInterface() override;
+        Reference<GView::HDF::EngineInterface> GetHDF() override;
+        GView::HDF::Subject GetSubject() const override;
 
         Reference<GView::Utils::SelectionZoneInterface> GetSelectionZoneInterfaceFromViewerCreation(View::BufferViewer::Settings& settings) override;
 
@@ -1109,9 +1150,25 @@ namespace App
         void ApplyKeyBindings(const Keys::Registry& registry);
     };
 
+    // registers the color categories of the viewers with the theme manager (BufferColors, LexicalColors, DissamColors), at
+    // start-up: the theme editor lists them, a kept theme saves them, and a built-in theme gives its own values for them
+    // whether or not such a view was opened yet (ViewerKeys.cpp)
+    void RegisterViewerThemeColors();
+
+    // A window of the desktop already shows this file or folder: it is brought to the front and gets the focus (true), instead of
+    // a second window of the same file over it. Used where the user opens a file (File > Open / Open folder, a folder view, the
+    // stored files of the web version); a file opened with an explicitly chosen type still gets its own window.
+    bool FocusFileWindow(const std::filesystem::path& path);
+
+    // when the last file, folder or buffer started to open (Instance::Add): the load times of the disassembly view count from it
+    // (Config.TimingLog)
+    std::chrono::steady_clock::time_point LastOpenStartedAt();
+
     // Learning and Evaluation Mode UI (LearningModeWindow.cpp / LearningSubmitDialog.cpp)
     // Course -> Course commands / Submit flag with no task window of the course focused: says how to open one
     void ShowNoCourseTaskWindowNotice();
+    // Help / Course -> Course quick guide: how to connect, find a problem, work on it, submit, and the keys that matter
+    void ShowCourseQuickGuide();
     // selectItem: the catalogue item to select once the catalogue is shown (the task window it was opened from); resetItem: then
     // reset its task file to the original (asks, closes its windows, downloads it again, replaces the local copy, reopens it)
     void ShowLearningModeWindow(std::string_view prefilledConnectionString, bool autoConnect, std::string_view selectItem = {}, bool resetItem = false);

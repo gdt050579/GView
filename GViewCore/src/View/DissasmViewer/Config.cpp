@@ -1,4 +1,5 @@
 #include "Config.hpp"
+#include <algorithm>
 #include <cassert>
 
 #include "DissasmViewer.hpp"
@@ -9,10 +10,11 @@ using namespace AppCUI::Controls;
 using AppCUI::Graphics::Color;
 using AppCUI::Graphics::CustomColor;
 
-void ColorManager::InitFromConfigColors(const DissasmColors& configColors, bool hasFocus)
+void ColorManager::InitFromConfigColors(const DissasmColors& configColors, bool hasFocus, uint32 themeVersion)
 {
-    this->Colors      = configColors;
-    this->SavedColors = configColors;
+    this->Colors       = configColors;
+    this->SavedColors  = configColors;
+    this->ThemeVersion = themeVersion;
     if (!hasFocus)
         OnLostFocus();
 }
@@ -46,6 +48,7 @@ void ColorManager::SetAllColorsInactive()
     this->Colors.AsmComment                    = this->Colors.Inactive;
     this->Colors.AsmLocalVariableColor         = this->Colors.Inactive;
     this->Colors.AsmDefaultColor               = this->Colors.Inactive;
+    this->Colors.AsmTokenHighlight             = this->Colors.Inactive;
     this->Colors.AsmTitleColumnColor           = this->Colors.Inactive;
 
     this->Colors.CursorNormal      = this->Colors.Inactive;
@@ -57,14 +60,8 @@ void ColorManager::SetAllColorsInactive()
 
 void ColorManager::OnGainedFocus()
 {
-    if (Instance::ConfigColorsHaveChanges()) {
-        auto& configColors = Instance::GetConfigColors();
-        InitFromConfigColors(configColors, true);
-        configColors.hasChanges = false;
-        return;
-    }
+    // a theme change is picked up when the view paints (Instance::RefreshColorsAfterThemeChange), focused or not
     Colors = SavedColors;
-    
 }
 
 void Config::Update(AppCUI::Utils::IniSection sect)
@@ -76,6 +73,18 @@ void Config::Update(AppCUI::Utils::IniSection sect)
     sect.UpdateValue("Config.AlignPadding", true, true);
     sect.UpdateValue("Config.CacheSameLocationAsAnalyzedFile", true, true);
     sect.UpdateValue("Config.KeyProfile", "default", true); // default | ida
+    // the columns of the code lines: 0 = automatic (address) / no column (bytes)
+    sect.UpdateValue("Config.AddressWidth", static_cast<uint32>(0), true);
+    sect.UpdateValue("Config.OpCodeBytes", static_cast<uint32>(AsmColumns::DEFAULT_BYTES), true);
+    sect.UpdateValue("Config.TextBytes", static_cast<uint32>(AsmColumns::DEFAULT_BYTES), true);
+}
+
+void Config::ClampColumnWidths()
+{
+    if (AddressWidth != 0)
+        AddressWidth = std::clamp(AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH);
+    OpCodeBytes = std::min(OpCodeBytes, AsmColumns::MAX_BYTES);
+    TextBytes   = std::min(TextBytes, AsmColumns::MAX_BYTES);
 }
 
 #define LOAD_COLOR_IF_EXISTS(name) \
@@ -88,6 +97,114 @@ void Config::Update(AppCUI::Utils::IniSection sect)
     }\
 }
 
+namespace
+{
+// The colors of the disassembly are drawn over the window background of the theme. They are registered with AppCUI
+// (the "DissamColors" category of the theme editor): the default set is made for the dark windows of most built-in
+// themes, and the Light, Retro Green and Amethyst themes get their own (RegisterCustomColorsForTheme).
+enum class AsmColorSet { Default, Light, RetroGreen, Amethyst };
+
+void SetAsmColors(DissasmColors& colors, AsmColorSet set)
+{
+    constexpr Color T = Color::Transparent;
+    switch (set) {
+    case AsmColorSet::Light:
+        // on Silver windows: no White, Silver, Yellow or Aqua text (invisible or faint there)
+        colors.StructureColor                = ColorPair{ Color::Magenta, T };
+        colors.AsmOffsetColor                = ColorPair{ Color::DarkBlue, T };
+        colors.AsmIrrelevantInstructionColor = ColorPair{ Color::Gray, T };
+        colors.AsmWorkRegisterColor          = ColorPair{ Color::Blue, T };
+        colors.AsmStackRegisterColor         = ColorPair{ Color::Magenta, T };
+        colors.AsmCompareInstructionColor    = ColorPair{ Color::DarkGreen, T };
+        colors.AsmFunctionColor              = ColorPair{ Color::Pink, T };
+        colors.AsmLocationInstruction        = ColorPair{ Color::Teal, T };
+        colors.AsmJumpInstruction            = ColorPair{ Color::DarkRed, T };
+        colors.AsmSystemInstructionColor     = ColorPair{ Color::Red, T };
+        colors.AsmComment                    = ColorPair{ Color::Gray, T };
+        colors.AsmLocalVariableColor         = ColorPair{ Color::Olive, T };
+        colors.AsmDefaultColor               = ColorPair{ Color::Black, T };
+        colors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Olive };
+        break;
+    case AsmColorSet::RetroGreen:
+        // shades of green, emphasis in silver / white, the highlight in inverse video (as the theme itself)
+        colors.StructureColor                = ColorPair{ Color::White, T };
+        colors.AsmOffsetColor                = ColorPair{ Color::White, T };
+        colors.AsmIrrelevantInstructionColor = ColorPair{ Color::DarkGreen, T };
+        colors.AsmWorkRegisterColor          = ColorPair{ Color::Silver, T };
+        colors.AsmStackRegisterColor         = ColorPair{ Color::Silver, T };
+        colors.AsmCompareInstructionColor    = ColorPair{ Color::Green, T };
+        colors.AsmFunctionColor              = ColorPair{ Color::White, T };
+        colors.AsmLocationInstruction        = ColorPair{ Color::Silver, T };
+        colors.AsmJumpInstruction            = ColorPair{ Color::White, T };
+        colors.AsmSystemInstructionColor     = ColorPair{ Color::White, T };
+        colors.AsmComment                    = ColorPair{ Color::DarkGreen, T };
+        colors.AsmLocalVariableColor         = ColorPair{ Color::Silver, T };
+        colors.AsmDefaultColor               = ColorPair{ Color::Green, T };
+        colors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Green };
+        break;
+    case AsmColorSet::Amethyst:
+        // made for teaching: control flow stands out (jumps yellow, call / ret pink), the two kinds of registers differ
+        // (work cyan, stack blue), memory operands red, compares teal, numbers green, locals white, comments gray,
+        // padding a faint purple, system / anti-debug instructions a red badge, the name under the cursor black on
+        // green (the caret on it is black on cyan: Cursor.OverSelection)
+        colors.StructureColor                = ColorPair{ Color::Pink, T };
+        colors.AsmOffsetColor                = ColorPair{ Color::Green, T };
+        colors.AsmIrrelevantInstructionColor = ColorPair{ Color::Magenta, T };
+        colors.AsmWorkRegisterColor          = ColorPair{ Color::Aqua, T };
+        colors.AsmStackRegisterColor         = ColorPair{ Color::Blue, T };
+        colors.AsmCompareInstructionColor    = ColorPair{ Color::Teal, T };
+        colors.AsmFunctionColor              = ColorPair{ Color::Pink, T };
+        colors.AsmLocationInstruction        = ColorPair{ Color::Red, T };
+        colors.AsmJumpInstruction            = ColorPair{ Color::Yellow, T };
+        colors.AsmSystemInstructionColor     = ColorPair{ Color::White, Color::DarkRed };
+        colors.AsmComment                    = ColorPair{ Color::Gray, T };
+        colors.AsmLocalVariableColor         = ColorPair{ Color::White, T };
+        colors.AsmDefaultColor               = ColorPair{ Color::Silver, T };
+        colors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Green };
+        break;
+    default:
+        colors.StructureColor                = ColorPair{ Color::Magenta, T };
+        colors.AsmOffsetColor                = ColorPair{ Color::White, T };
+        colors.AsmIrrelevantInstructionColor = ColorPair{ Color::Gray, T };
+        colors.AsmWorkRegisterColor          = ColorPair{ Color::Aqua, T };
+        colors.AsmStackRegisterColor         = ColorPair{ Color::Magenta, T };
+        colors.AsmCompareInstructionColor    = ColorPair{ Color::Olive, T };
+        colors.AsmFunctionColor              = ColorPair{ Color::Pink, T };
+        colors.AsmLocationInstruction        = ColorPair{ Color::Teal, T };
+        colors.AsmJumpInstruction            = ColorPair{ Color::Silver, T };
+        colors.AsmSystemInstructionColor     = ColorPair{ Color::Red, T };
+        colors.AsmComment                    = ColorPair{ Color::Silver, T };
+        colors.AsmLocalVariableColor         = ColorPair{ Color::Yellow, T };
+        colors.AsmDefaultColor               = ColorPair{ Color::Green, T };
+        // a background, not only a text color: a yellow foreground is hard to tell from white text on many terminals
+        colors.AsmTokenHighlight = ColorPair{ Color::Black, Color::Olive };
+        break;
+    }
+}
+
+Application::Config::CustomColorNameStorage AsmColorStorage(AsmColorSet set)
+{
+    DissasmColors colors{};
+    SetAsmColors(colors, set);
+    return {
+        { "StructureColor", CustomColor(colors.StructureColor) },
+        { "AsmOffsetColor", CustomColor(colors.AsmOffsetColor) },
+        { "AsmIrrelevantInstructionColor", CustomColor(colors.AsmIrrelevantInstructionColor) },
+        { "AsmWorkRegisterColor", CustomColor(colors.AsmWorkRegisterColor) },
+        { "AsmStackRegisterColor", CustomColor(colors.AsmStackRegisterColor) },
+        { "AsmCompareInstructionColor", CustomColor(colors.AsmCompareInstructionColor) },
+        { "AsmFunctionColor", CustomColor(colors.AsmFunctionColor) },
+        { "AsmLocationInstruction", CustomColor(colors.AsmLocationInstruction) },
+        { "AsmJumpInstruction", CustomColor(colors.AsmJumpInstruction) },
+        { "AsmComment", CustomColor(colors.AsmComment) },
+        { "AsmLocalVariableColor", CustomColor(colors.AsmLocalVariableColor) },
+        { "AsmSystemInstructionColor", CustomColor(colors.AsmSystemInstructionColor) },
+        { "AsmDefaultColor", CustomColor(colors.AsmDefaultColor) },
+        { "AsmTokenHighlight", CustomColor(colors.AsmTokenHighlight) },
+    };
+}
+} // namespace
+
 void Config::UpdateColors(const AppCUI::Application::Config& config)
 {
     this->ConfigColors.Inactive            = config.Text.Inactive;
@@ -98,20 +215,8 @@ void Config::UpdateColors(const AppCUI::Application::Config& config)
     this->ConfigColors.HighlightCursorLine = ColorPair{ Color::Teal, Color::Gray }; // Commented its use for now
     this->ConfigColors.Selection           = config.Cursor.OverSelection;
     // this->ConfigColors.OutsideZone                   = ColorPair{ Color::Gray, Color::DarkBlue };
-    this->ConfigColors.StructureColor                = ColorPair{ Color::Magenta, Color::Transparent };
     this->ConfigColors.DataTypeColor                 = config.Symbol.Arrows;
-    this->ConfigColors.AsmOffsetColor                = ColorPair{ Color::White, Color::Transparent };
-    this->ConfigColors.AsmIrrelevantInstructionColor = ColorPair{ Color::Gray, Color::Transparent };
-    this->ConfigColors.AsmWorkRegisterColor          = ColorPair{ Color::Aqua, Color::Transparent };
-    this->ConfigColors.AsmStackRegisterColor         = ColorPair{ Color::Magenta, Color::Transparent };
-    this->ConfigColors.AsmCompareInstructionColor    = ColorPair{ Color::Olive, Color::Transparent };
-    this->ConfigColors.AsmFunctionColor              = ColorPair{ Color::Pink, Color::Transparent };
-    this->ConfigColors.AsmLocationInstruction        = ColorPair{ Color::Teal, Color::Transparent };
-    this->ConfigColors.AsmJumpInstruction            = ColorPair{ Color::Silver, Color::Transparent };
-    this->ConfigColors.AsmSystemInstructionColor     = ColorPair{ Color::Red, Color::Transparent };
-    this->ConfigColors.AsmComment                    = ColorPair{ Color::Silver, Color::Transparent };
-    this->ConfigColors.AsmLocalVariableColor         = ColorPair{ Color::Yellow, Color::Transparent };
-    this->ConfigColors.AsmDefaultColor               = ColorPair{ Color::Green, Color::Transparent };
+    SetAsmColors(this->ConfigColors, AsmColorSet::Default); // the theme's values (below) replace them
     this->ConfigColors.AsmTitleColor                 = config.Header.Text.Focused;
     this->ConfigColors.AsmTitleColumnColor           = config.Border.Focused;
 
@@ -135,12 +240,12 @@ void Config::UpdateColors(const AppCUI::Application::Config& config)
         LOAD_COLOR_IF_EXISTS(AsmLocalVariableColor);
         LOAD_COLOR_IF_EXISTS(AsmSystemInstructionColor);
         LOAD_COLOR_IF_EXISTS(AsmDefaultColor);
+        LOAD_COLOR_IF_EXISTS(AsmTokenHighlight);
     }
 }
 
 void Config::Initialize(const AppCUI::Application::Config& config)
 {
-    UpdateColors(config);
     bool foundSettings = false;
     auto ini           = AppCUI::Application::GetAppSettings();
     if (ini) {
@@ -151,6 +256,10 @@ void Config::Initialize(const AppCUI::Application::Config& config)
             this->EnableDeepScanDissasmOnStart    = sect.GetValue("Config.DeepScanDissasmOnStart").ToBool(true);
             this->CacheSameLocationAsAnalyzedFile = sect.GetValue("Config.CacheSameLocationAsAnalyzedFile").ToBool(true);
             this->AlignPadding                    = sect.GetValue("Config.AlignPadding").ToBool(true);
+            this->AddressWidth                    = sect.GetValue("Config.AddressWidth").ToUInt32(0);
+            this->OpCodeBytes                     = sect.GetValue("Config.OpCodeBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
+            this->TextBytes                       = sect.GetValue("Config.TextBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
+            this->TimingLog                       = std::string(sect.GetValue("Config.TimingLog").ToStringView());
             foundSettings                         = true;
         }
     }
@@ -161,27 +270,20 @@ void Config::Initialize(const AppCUI::Application::Config& config)
         this->CacheSameLocationAsAnalyzedFile = true;
         this->AlignPadding                    = true;
     }
+    ClampColumnWidths(); // a hand-edited GView.ini
 
-    Application::Config::CustomColorNameStorage dissamColors = {
-        { "StructureColor", CustomColor(ConfigColors.StructureColor) },
-        { "AsmOffsetColor", CustomColor(ConfigColors.AsmOffsetColor) },
-        { "AsmIrrelevantInstructionColor", CustomColor(ConfigColors.AsmIrrelevantInstructionColor) },
-        { "AsmWorkRegisterColor", CustomColor(ConfigColors.AsmWorkRegisterColor) },
-        { "AsmStackRegisterColor", CustomColor(ConfigColors.AsmStackRegisterColor) },
-        { "AsmCompareInstructionColor", CustomColor(ConfigColors.AsmCompareInstructionColor) },
-        { "AsmFunctionColor", CustomColor(ConfigColors.AsmFunctionColor) },
-        { "AsmLocationInstruction", CustomColor(ConfigColors.AsmLocationInstruction) },
-        { "AsmJumpInstruction", CustomColor(ConfigColors.AsmJumpInstruction) },
-        { "AsmComment", CustomColor(ConfigColors.AsmComment) },
-        { "AsmLocalVariableColor", CustomColor(ConfigColors.AsmLocalVariableColor) },
-        { "AsmSystemInstructionColor", CustomColor(ConfigColors.AsmSystemInstructionColor) },
-        { "AsmDefaultColor", CustomColor(ConfigColors.AsmDefaultColor) },
-    };
-    if (!Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", dissamColors, this)) {
+    // the default set for every built-in theme, its own set for Light, Retro Green and Amethyst (a theme file wins)
+    if (Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", AsmColorStorage(AsmColorSet::Default), this)) {
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::Light, AsmColorStorage(AsmColorSet::Light));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::RetroGreen, AsmColorStorage(AsmColorSet::RetroGreen));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::Amethyst, AsmColorStorage(AsmColorSet::Amethyst));
+    } else {
         Dialogs::MessageBox::ShowError("Error", "Failed to register dissasm colors");
         assert(false);//abort on debug
     }
     Dialogs::ThemeEditor::RegisterOnThemeChangeCallback(this);
+    // after the registration: on Light / Retro Green / Amethyst the registration changed the current values
+    UpdateColors(config);
     this->Loaded = true;
 }
 
@@ -274,6 +376,14 @@ void Config::OnPreviewWindowDraw(
     if (AsmSystemInstructionColorTheme) {
         r.WriteSingleLineText(startingX + 1, startingY, "cpuid", *AsmSystemInstructionColorTheme);
         r.WriteSingleLineText(startingX + 20, startingY, "; AsmSystemInstructionColor", *AsmCommentTheme);
+        ++startingY;
+    }
+    // find, not at: a theme saved before this color existed does not have it
+    const auto tokenHighlight         = colors.find("AsmTokenHighlight");
+    const auto AsmTokenHighlightTheme = tokenHighlight != colors.end() ? tokenHighlight->second.TryGetColorPair() : nullptr;
+    if (AsmTokenHighlightTheme) {
+        r.WriteSingleLineText(startingX + 1, startingY, "sub_401000", *AsmTokenHighlightTheme);
+        r.WriteSingleLineText(startingX + 20, startingY, "; AsmTokenHighlight (the name under the cursor)", *AsmCommentTheme);
     }
 
     // ret + call -> AsmFunctionColor
@@ -284,7 +394,7 @@ void Config::OnPreviewWindowDraw(
 void Config::OnThemeChanged(const Application::Config& config)
 {
     UpdateColors(config);
-    ConfigColors.hasChanges = true;
+    ThemeVersion++; // every view takes the new colors when it paints: the picker's preview, Apply and Cancel
 }
 
 // The default keys of the active profile (the registry applies the keys of the user over them)
@@ -346,4 +456,9 @@ void GView::View::DissasmViewer::RegisterKeys(KeyboardControlsInterface* interfa
 void GView::View::DissasmViewer::OnKeysChanged()
 {
     Config::Map.Build(Config::KeyEventCommands);
+}
+
+void GView::View::DissasmViewer::RegisterHDFVocabulary([[maybe_unused]] GView::HDF::VocabularyBuilderInterface& builder)
+{
+    // the Dissasm viewer discloses no HDF assertions today
 }

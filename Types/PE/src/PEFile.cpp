@@ -1,7 +1,11 @@
 #include "pe.hpp"
 #include "DigitalSignature.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cctype>
+#include <sstream>
+#include <string>
 
 using namespace GView::Type::PE;
 
@@ -2016,6 +2020,7 @@ bool PEFile::Update()
     }
 
     hasOverlay = computedSize < obj->GetData().GetSize();
+    overlaySize = hasOverlay ? obj->GetData().GetSize() - computedSize : 0;
 
     for (auto i = 0U; i < nrSections; i++) {
         const auto& section = sect[i];
@@ -2434,9 +2439,436 @@ bool PEFile::GetColorForBuffer(uint64 offset, BufferView buf, GView::View::Buffe
     return false;
 }
 
+namespace
+{
+constexpr double ENTROPY_PACKED_THRESHOLD        = 7.2;
+constexpr uint32 MIN_SECTION_BYTES_FOR_ENTROPY   = 256;
+constexpr uint32 TINY_CODE_SECTION_VIRTUAL_LIMIT = 0x1000;
+constexpr uint32 SMALL_IAT_IMPORT_THRESHOLD      = 48;
+
+constexpr uint32 RWX_MASK = __IMAGE_SCN_MEM_READ | __IMAGE_SCN_MEM_WRITE | __IMAGE_SCN_MEM_EXECUTE;
+
+static bool ImportNameEqualsI(const char* a, const char* b)
+{
+    if (a == nullptr || b == nullptr)
+        return false;
+    while (*a && *b) {
+        if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b)))
+            return false;
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static bool SectionNameLooksLikePacker(std::string_view raw)
+{
+    std::string s(raw.begin(), raw.end());
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static constexpr std::string_view hints[] = { "upx",    ".aspack", "aspack",  ".petite", "petite", ".mpress", "mpress", "nsp0",   "nsp1",
+                                                  ".nsp",   ".packed", "themida", "vmp",     ".arch",  "enigma",  ".upx",   "packed", "aspack",
+                                                  "petite", "mpress",  "upack",   ".adata",  ".udata", "pec",     "pklite" };
+    for (auto h : hints) {
+        if (s.find(h) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+static uint32 CountTlsCallbacksForPe(PEFile& pe)
+{
+    auto& dir = pe.GetDirectory(DirectoryType::TLS);
+    if (dir.VirtualAddress == 0 || dir.Size == 0)
+        return 0;
+    const uint64 faddr = pe.RVAToFA(dir.VirtualAddress);
+    if (faddr == PE_INVALID_ADDRESS)
+        return 0;
+
+    uint64 callbacksVA = 0;
+    if (pe.hdr64) {
+        if (pe.obj->GetData().Copy<uint64>(faddr + 24u, callbacksVA) == false)
+            return 0;
+    } else {
+        uint32 cb = 0;
+        if (pe.obj->GetData().Copy<uint32>(faddr + 12u, cb) == false)
+            return 0;
+        callbacksVA = cb;
+    }
+    if (callbacksVA == 0)
+        return 0;
+
+    uint64 fa = pe.VAtoFA(callbacksVA);
+    if (fa == PE_INVALID_ADDRESS)
+        return 0;
+
+    uint32 count = 0;
+    if (pe.hdr64) {
+        while (true) {
+            uint64 p = 0;
+            if (pe.obj->GetData().Copy<uint64>(fa, p) == false)
+                break;
+            if (p == 0)
+                break;
+            count++;
+            fa += 8;
+        }
+    } else {
+        while (true) {
+            uint32 p = 0;
+            if (pe.obj->GetData().Copy<uint32>(fa, p) == false)
+                break;
+            if (p == 0)
+                break;
+            count++;
+            fa += 4;
+        }
+    }
+    return count;
+}
+
+static const char* DYNAMIC_RESOLUTION_APIS[] = { "LoadLibraryA",   "LoadLibraryW", "LoadLibraryExA",        "LoadLibraryExW",
+                                                 "GetProcAddress", "LdrLoadDll",   "LdrGetProcedureAddress" };
+
+static const char* PROCESS_INJECTION_APIS[] = { "OpenProcess",          "VirtualAllocEx",           "WriteProcessMemory",  "CreateRemoteThread",
+                                                "NtUnmapViewOfSection", "SetThreadContext",         "ResumeThread",        "QueueUserAPC",
+                                                "NtQueueApcThread",     "CreateToolhelp32Snapshot", "RtlCreateUserThread", "NtCreateThreadEx" };
+
+static void AppendCsvUnique(std::vector<std::string>& out, std::string_view add)
+{
+    for (const auto& e : out) {
+        if (e == add)
+            return;
+    }
+    out.emplace_back(std::string{ add });
+}
+
+// markers of the files and folders crypto wallets keep their keys in (stealers look for them by name)
+static constexpr std::string_view CRYPTO_WALLET_MARKERS[] = { "wallet.dat",
+                                                              "\\Electrum\\wallets",
+                                                              "\\Exodus\\exodus.wallet",
+                                                              "\\Ethereum\\keystore",
+                                                              "\\Bitcoin\\wallets",
+                                                              "\\Monero\\wallets",
+                                                              "\\Armory\\",
+                                                              "\\Coinomi\\",
+                                                              "\\atomic\\Local Storage",
+                                                              "MetaMask",
+                                                              "nkbihfbeogaeaoehlefnkodbefgpgknn" };
+// the libraries of the Windows network APIs (sockets, WinINet, WinHTTP, URL monikers)
+static constexpr std::string_view NETWORK_DLLS[] = { "ws2_32.dll", "wsock32.dll", "wininet.dll", "winhttp.dll", "urlmon.dll" };
+// the strings and the imports read by <CheckSuspicDetails>(x)
+static constexpr uint64 MAX_SUSPICIOUS_SCAN  = 64ULL * 1024 * 1024;
+static constexpr size_t MAX_SUSPICIOUS_ITEMS = 256;
+static constexpr size_t MIN_STRING_RUN       = 5;
+static constexpr size_t MAX_STRING_RUN       = 4096;
+
+static bool ContainsI(std::string_view text, std::string_view what, size_t& position, size_t from = 0)
+{
+    if (what.empty() || text.size() < what.size())
+        return false;
+    for (size_t i = from; i + what.size() <= text.size(); i++) {
+        size_t k = 0;
+        while (k < what.size() && std::tolower(static_cast<uint8>(text[i + k])) == std::tolower(static_cast<uint8>(what[k])))
+            k++;
+        if (k == what.size()) {
+            position = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+void GView::Type::PE::ForEachStringRun(GView::Utils::DataCache& data, uint64 maxBytes, const std::function<void(std::string_view)>& visit)
+{
+    // printable ASCII runs, and UTF-16LE runs (a printable byte followed by 0) for each of the two alignments
+    std::string ascii, wide[2];
+    auto flush = [&](std::string& run) {
+        if (run.size() >= MIN_STRING_RUN)
+            visit(run);
+        run.clear();
+    };
+    auto printable     = [](uint8 c) { return (c >= 0x20 && c < 0x7F) || c == '\t'; };
+    const uint64 size  = std::min<uint64>(data.GetSize(), maxBytes);
+    const uint32 chunk = std::max<uint32>(data.GetCacheSize(), 4096);
+    uint8 previous     = 0;
+    for (uint64 offset = 0; offset < size;) {
+        const auto view = data.Get(offset, static_cast<uint32>(std::min<uint64>(chunk, size - offset)), true);
+        if (!view.IsValid() || view.GetLength() == 0)
+            break;
+        for (size_t i = 0; i < view.GetLength(); i++) {
+            const uint64 position = offset + i;
+            const uint8 c         = view[i];
+            if (printable(c)) {
+                ascii.push_back(static_cast<char>(c));
+                if (ascii.size() >= MAX_STRING_RUN)
+                    flush(ascii);
+            } else {
+                flush(ascii);
+            }
+            if (position > 0) {
+                // the UTF-16LE character that starts at position - 1
+                auto& run = wide[(position - 1) & 1];
+                if (printable(previous) && c == 0) {
+                    run.push_back(static_cast<char>(previous));
+                    if (run.size() >= MAX_STRING_RUN)
+                        flush(run);
+                } else {
+                    flush(run);
+                }
+            }
+            previous = c;
+        }
+        offset += view.GetLength();
+    }
+    flush(ascii);
+    flush(wide[0]);
+    flush(wide[1]);
+}
+
+void GView::Type::PE::FindSuspiciousStrings(std::string_view text, SuspiciousDetails& out, size_t limit)
+{
+    auto addOnce = [limit](std::vector<std::string>& list, std::string value) {
+        if (list.size() < limit && std::find(list.begin(), list.end(), value) == list.end())
+            list.push_back(std::move(value));
+    };
+    // URLs: scheme://host (the host as written: letters, digits, '.', '-'; at least one '.')
+    for (const std::string_view scheme : { std::string_view("http://"), std::string_view("https://") }) {
+        size_t position = 0;
+        for (size_t from = 0; ContainsI(text, scheme, position, from); from = position + scheme.size()) {
+            size_t end = position + scheme.size();
+            while (end < text.size() && (std::isalnum(static_cast<uint8>(text[end])) || text[end] == '.' || text[end] == '-'))
+                end++;
+            auto host = text.substr(position + scheme.size(), end - position - scheme.size());
+            while (!host.empty() && (host.back() == '.' || host.back() == '-'))
+                host.remove_suffix(1); // "visit http://evil.net." ends a sentence, not the host
+            if (host.size() >= 3 && host.find('.') != std::string_view::npos && host.front() != '.') {
+                std::string url(scheme);
+                for (auto& ch : url)
+                    ch = static_cast<char>(std::tolower(static_cast<uint8>(ch)));
+                url.append(host);
+                addOnce(out.urls, std::move(url));
+            }
+        }
+    }
+    for (const auto marker : CRYPTO_WALLET_MARKERS) {
+        size_t position = 0;
+        if (ContainsI(text, marker, position))
+            addOnce(out.walletMarkers, std::string(marker));
+    }
+}
+
+SuspiciousDetails PEFile::FindSuspiciousDetails()
+{
+    SuspiciousDetails details;
+    ForEachStringRun(obj->GetData(), MAX_SUSPICIOUS_SCAN, [&](std::string_view text) { FindSuspiciousStrings(text, details, MAX_SUSPICIOUS_ITEMS); });
+    for (const auto& f : impFunc) {
+        if (f.dllIndex >= impDLL.size() || f.Name.GetText() == nullptr || f.Name.Len() == 0)
+            continue;
+        const std::string_view dll(impDLL[f.dllIndex].Name.GetText(), impDLL[f.dllIndex].Name.Len());
+        for (const auto network : NETWORK_DLLS)
+            if (dll.size() == network.size() && String::StartsWith(dll, network, true)) {
+                if (details.networkImports.size() < MAX_SUSPICIOUS_ITEMS)
+                    AppendCsvUnique(details.networkImports, f.Name.ToStringView());
+                break;
+            }
+    }
+    return details;
+}
+
+GView::HDF::ActionStatus PEFile::Execute(const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput*, GView::HDF::DisclosureSink& out)
+{
+    using GView::HDF::ActionStatus;
+    if (action.action != predicates.CheckSuspicDetails || out.Self().id != predicates.owner.id)
+        return ActionStatus::Failed; // this tool reads this file only
+    const auto self    = out.Self();
+    const auto details = FindSuspiciousDetails();
+    auto list          = [](const std::vector<std::string>& items) {
+        std::string text;
+        for (size_t i = 0; i < items.size() && i < 6; i++)
+            text += (i ? ", " : "") + items[i];
+        return text;
+    };
+    for (const auto& url : details.urls)
+        out.Assert(predicates.ContainsDomain, { self, url }, "a string of the file names this host");
+    if (!details.walletMarkers.empty())
+        out.Assert(predicates.UsesCryptoWallets, { self }, "strings name crypto wallet files: " + list(details.walletMarkers));
+    if (!details.networkImports.empty())
+        out.Assert(predicates.UsesNetworkAPIs, { self }, "imports network APIs: " + list(details.networkImports));
+    return ActionStatus::Success; // nothing found is a result too: no negative assertion
+}
+
+void PEFile::EmitHDFStaticHeuristics(Reference<GView::HDF::EngineInterface> engine, GView::HDF::Subject subject)
+{
+    if (!engine.IsValid() || !subject.IsValid())
+        return;
+
+    auto disclose = [&](GView::HDF::PredicateId p, std::initializer_list<GView::HDF::ArgValue> args, std::string_view explanation) {
+        if (GView::HDF::EngineInterface::IsValid(p))
+            engine->Disclose(subject, p, args, explanation);
+    };
+
+    // --- RWX: every RWX section (set semantics: one assertion per (section, size))
+    std::string firstRwxName;
+    for (uint32 i = 0; i < nrSections; i++) {
+        if ((sect[i].Characteristics & RWX_MASK) == RWX_MASK) {
+            String sn;
+            CopySectionName(i, sn);
+            std::string sectionName = sn.GetText() != nullptr ? sn.GetText() : "";
+            if (sectionName.empty())
+                sectionName = "(unnamed)";
+            if (firstRwxName.empty())
+                firstRwxName = sectionName;
+            disclose(predicates.HasRWXSection, { subject, sectionName, static_cast<uint64>(sect[i].Misc.VirtualSize) }, "Section has RWX characteristics");
+        }
+    }
+
+    // --- TLS callbacks
+    const uint32 tlsCb = CountTlsCallbacksForPe(*this);
+    if (tlsCb > 0)
+        disclose(predicates.HasTLSCallbacks, { subject, tlsCb }, "TLS callback array present");
+
+    // --- Imports: dynamic resolution & injection
+    std::vector<std::string> dynHits;
+    std::vector<std::string> injHits;
+
+    for (const auto& f : impFunc) {
+        const char* n = f.Name.GetText();
+        if (n == nullptr || n[0] == '\0')
+            continue;
+
+        for (auto* api : DYNAMIC_RESOLUTION_APIS) {
+            if (ImportNameEqualsI(n, api))
+                AppendCsvUnique(dynHits, api);
+        }
+        for (auto* api : PROCESS_INJECTION_APIS) {
+            if (ImportNameEqualsI(n, api))
+                AppendCsvUnique(injHits, api);
+        }
+    }
+
+    std::ostringstream dynSample;
+    for (size_t i = 0; i < dynHits.size() && i < 6; i++) {
+        if (i)
+            dynSample << ", ";
+        dynSample << dynHits[i];
+    }
+    if (!dynHits.empty())
+        disclose(
+              predicates.UsesDynamicApiResolution, { subject, static_cast<uint64>(dynHits.size()), dynSample.str() }, "Imports suggest dynamic API resolution");
+
+    std::ostringstream injSample;
+    for (size_t i = 0; i < injHits.size() && i < 8; i++) {
+        if (i)
+            injSample << ", ";
+        injSample << injHits[i];
+    }
+    if (!injHits.empty())
+        disclose(
+              predicates.ImportsProcessInjectionAPIs,
+              { subject, static_cast<uint64>(injHits.size()), injSample.str() },
+              "Imports process-injection-related APIs");
+
+    // --- Packing heuristics: entropy, section names, small IAT + dynamic load, tiny EP code section
+    double maxEntropy       = 0.0;
+    uint32 maxEntropySect   = 0;
+    bool highEntropy        = false;
+    bool nameHint           = false;
+    std::string hintSection = ".text";
+
+    for (uint32 i = 0; i < nrSections; i++) {
+        String sn;
+        CopySectionName(i, sn);
+        const char* st = sn.GetText();
+        if (st != nullptr && SectionNameLooksLikePacker(st))
+            nameHint = true;
+
+        if (sect[i].SizeOfRawData < MIN_SECTION_BYTES_FOR_ENTROPY || sect[i].PointerToRawData == 0)
+            continue;
+
+        auto buf = obj->GetData().Get(sect[i].PointerToRawData, sect[i].SizeOfRawData, false);
+        if (!buf.IsValid() || buf.Empty())
+            continue;
+
+        const double e = GView::Entropy::ShannonEntropy(buf);
+        if (e > maxEntropy) {
+            maxEntropy     = e;
+            maxEntropySect = i;
+        }
+        if (e >= ENTROPY_PACKED_THRESHOLD)
+            highEntropy = true;
+    }
+
+    if (maxEntropy > 0.0) {
+        String maxSn;
+        CopySectionName(maxEntropySect, maxSn);
+        if (maxSn.GetText() != nullptr && maxSn.GetText()[0] != '\0')
+            hintSection = maxSn.GetText();
+    }
+
+    const bool hasLoadLib      = std::any_of(impFunc.begin(), impFunc.end(), [](const ImportFunctionInformation& f) {
+        const char* n = f.Name.GetText();
+        return n && (ImportNameEqualsI(n, "LoadLibraryA") || ImportNameEqualsI(n, "LoadLibraryW") || ImportNameEqualsI(n, "LoadLibraryExA") ||
+                     ImportNameEqualsI(n, "LoadLibraryExW"));
+    });
+    const bool hasGPA          = std::any_of(impFunc.begin(), impFunc.end(), [](const ImportFunctionInformation& f) {
+        const char* n = f.Name.GetText();
+        return n && ImportNameEqualsI(n, "GetProcAddress");
+    });
+    const bool smallIatDynamic = impFunc.size() < SMALL_IAT_IMPORT_THRESHOLD && hasLoadLib && hasGPA;
+
+    bool tinyTextEp = false;
+    const int epIdx = RVAToSectionIndex(static_cast<uint32>(rvaEntryPoint));
+    if (epIdx >= 0) {
+        String epSn;
+        CopySectionName(static_cast<uint32>(epIdx), epSn);
+        const char* es     = epSn.GetText();
+        std::string epName = es ? es : "";
+        std::transform(epName.begin(), epName.end(), epName.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (epName.find("text") != std::string::npos && sect[static_cast<uint32>(epIdx)].Misc.VirtualSize < TINY_CODE_SECTION_VIRTUAL_LIMIT)
+            tinyTextEp = true;
+    }
+
+    const bool likelyPacked = highEntropy || nameHint || smallIatDynamic || tinyTextEp;
+
+    if (!likelyPacked || !GView::HDF::EngineInterface::IsValid(predicates.IsLikelyPacked))
+        return;
+
+    std::ostringstream ph;
+    if (highEntropy)
+        ph << "high_entropy>=" << ENTROPY_PACKED_THRESHOLD;
+    if (nameHint) {
+        if (ph.tellp() > 0)
+            ph << '+';
+        ph << "packer_section_name";
+    }
+    if (smallIatDynamic) {
+        if (ph.tellp() > 0)
+            ph << '+';
+        ph << "small_IAT+dynamic_load";
+    }
+    if (tinyTextEp) {
+        if (ph.tellp() > 0)
+            ph << '+';
+        ph << "tiny_code_EP";
+    }
+
+    std::string sectionReport = hintSection;
+    if (!firstRwxName.empty())
+        sectionReport = firstRwxName;
+
+    disclose(predicates.IsLikelyPacked, { subject, ph.str(), sectionReport, maxEntropy }, "Heuristic packing/protection signals");
+}
+
 void PEFile::RunCommand(std::string_view commandName)
 {
-    if (commandName == "DigitalSignature") {
+    if (commandName == "DigitalSignature" || commandName == "DigitalSignatureCmd") {
+        // a tool operation that is not an HDF action: its disclosures form one observation transition
+        const auto subject = win.IsValid() ? win->GetSubject() : GView::HDF::Subject{};
+        GView::HDF::ObservationScope observation;
+        if (hdf.IsValid() && subject.IsValid())
+            observation = hdf->BeginObservation(subject, "DigitalSignature");
         while (!signatureChecked) {
             data.winTrust.errorMessage = "Digital signature not found!";
 
@@ -2445,6 +2877,9 @@ void PEFile::RunCommand(std::string_view commandName)
             WinCertificate cert{};
             CHECKBK(obj->GetData().Copy<WinCertificate>(securityDirectory.VirtualAddress, cert), "");
             CHECKBK(cert.wCertificateType == __WIN_CERT_TYPE_PKCS_SIGNED_DATA, "");
+
+            if (hdf.IsValid() && GView::HDF::EngineInterface::IsValid(predicates.IsSigned))
+                hdf->Disclose(subject, predicates.IsSigned, { subject }, "Has digital signature");
 
             CHECKBK(GView::DigitalSignature::VerifyEmbeddedSignature(data, obj->GetData()), "");
 #ifdef BUILD_FOR_WINDOWS
@@ -2481,10 +2916,14 @@ void PEFile::RunCommand(std::string_view commandName)
 
                 break;
             }
-        };
+        }
 
         if (signatureChecked) {
-            PE::Commands::DigitalSignature(this).Show();
+            if (commandName != "DigitalSignatureCmd") {
+                PE::Commands::DigitalSignature(this).Show();
+            }
+            if (hdf.IsValid() && GView::HDF::EngineInterface::IsValid(predicates.HasValidSignature))
+                hdf->Disclose(subject, predicates.HasValidSignature, { subject }, "the embedded signature verifies");
         } else {
             AppCUI::Dialogs::MessageBox::ShowError("Error", data.winTrust.errorMessage);
         }

@@ -132,7 +132,10 @@ struct MODULE_Record {
 
 enum SysKind { Win16Bit = 0, Win32Bit, Macintosh, Win64Bit };
 
-class DOCFile : public TypeInterface, public View::ContainerViewer::EnumerateInterface, public View::ContainerViewer::OpenItemInterface
+class DOCFile : public TypeInterface,
+                public View::ContainerViewer::EnumerateInterface,
+                public View::ContainerViewer::OpenItemInterface,
+                public GView::HDF::ActionExecutorInterface
 {
   private:
     constexpr static uint8 CF_HEADER_SIGNATURE[]  = { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 };
@@ -201,6 +204,19 @@ class DOCFile : public TypeInterface, public View::ContainerViewer::EnumerateInt
 
   public:
     bool ProcessData();
+    // the root storage of the compound file has a stream or storage with this name (e.g. WordDocument)
+    bool HasRootEntry(std::u16string_view name) const;
+    // the modules of the VBA project (parsed by ProcessData)
+    inline size_t GetModulesCount() const
+    {
+        return moduleRecords.size();
+    }
+    // HDF: <CheckMacros>(x) for a Word 97-2003 document with a VBA project
+    GView::HDF::Subject hdfOwner; // the subject of this window: the executor answers only for it
+    GView::HDF::PredicateId hdfHasMacros{ GView::HDF::INVALID_PREDICATE_ID };
+    GView::HDF::ActionId hdfCheckMacros{ GView::HDF::INVALID_ACTION_ID };
+    GView::HDF::ActionStatus Execute(
+          const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput* input, GView::HDF::DisclosureSink& out) override;
     Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
 
     uint32 GetSelectionZonesCount() override

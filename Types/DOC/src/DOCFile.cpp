@@ -627,6 +627,29 @@ bool DOCFile::ParseVBAProject()
     return true;
 }
 
+GView::HDF::ActionStatus DOCFile::Execute(const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput*, GView::HDF::DisclosureSink& out)
+{
+    if (action.action != hdfCheckMacros || out.Self().id != hdfOwner.id)
+        return GView::HDF::ActionStatus::Failed; // this tool reads this compound file only
+    if (GetModulesCount() > 0) {
+        LocalString<64> why;
+        why.SetFormat("the VBA project has %u module(s)", static_cast<uint32>(GetModulesCount()));
+        out.Assert(hdfHasMacros, { out.Self() }, why.ToStringView());
+    }
+    return GView::HDF::ActionStatus::Success;
+}
+
+bool DOCFile::HasRootEntry(std::u16string_view name) const
+{
+    for (const auto& child : root.children) {
+        const size_t length = child.data.nameLength / 2; // bytes, including the terminating 0
+        if (length > 1 && length <= sizeof(child.data.nameUnicode) / 2 &&
+            std::u16string_view(reinterpret_cast<const char16_t*>(child.data.nameUnicode), length - 1) == name)
+            return true;
+    }
+    return false;
+}
+
 bool DOCFile::ProcessData()
 {
     vbaProjectBuffer = obj->GetData().GetEntireFile();

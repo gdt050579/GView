@@ -12,6 +12,64 @@ The following section should be seen in a ``GView.ini`` file:
 * ``[View.<xxx>]`` - various section for each smart view
 * ``[SmartAssistants]`` - the API keys and the settings of the smart assistants (see `Smart assistants`_ below)
 
+Themes
+------
+
+*Options > Change theme* opens the theme picker. It lists the 9 built-in themes (*Default*, *Dark*, *Light*, *High
+Contrast*, *Midnight*, *Ocean*, *Forest*, *Retro Green*, *Amethyst*), then the themes stored in ``GView.ini`` and the ``*.theme``
+files of the ``Themes`` folder next to the executable. Moving through the list previews the theme on the whole window.
+**Apply** (or ``Enter``) keeps it, and **Cancel** (or ``Escape``) restores the previous one. **Edit...** opens the
+theme editor (also *Options > Open Theme Editor*) on the selected theme. *High Contrast* draws bright text on black, with
+every highlight (focus, selection, cursor) on a solid background. *Amethyst* is a dark purple theme made for reading
+disassembly for hours: black windows in purple surroundings, and a disassembly color scheme for teaching - jumps
+yellow, ``call`` / ``ret`` pink, ``cmp`` / ``test`` teal, work registers cyan, stack registers blue, memory operands
+red, numbers green, local variables white, comments gray, padding (``int3`` / ``nop``) faint purple, system and
+anti-debug instructions on a red badge, every use of the name under the cursor black on green.
+
+After **Apply**, GView asks *Keep this theme after a restart?*. **Yes** writes the name to ``GView.ini``; **No** keeps
+the theme for this session only. Colors changed in the theme editor are saved as ``Custom.theme`` in the ``Themes``
+folder, and GView writes ``Theme = Custom`` (the web version stores them in an ``[AppCUI.Theme.Custom]`` section of the
+settings file instead, see :doc:`wasm`).
+
+..  code-block:: ini
+
+    [AppCUI]
+    Theme = HighContrast
+
+The value can also be edited by hand: a built-in name (spaces, ``-`` and ``_`` are ignored, so ``High Contrast`` works
+too), the name of an ``[AppCUI.Theme.<name>]`` section or of a ``<name>.theme`` file. ``GView reset`` writes
+``Theme = Default`` and removes the ``[AppCUI.Theme.<name>]`` sections.
+
+The colors of the disassembly view, of the script viewer (the token colors) and of the strings found by the buffer view
+are part of the theme too: the ``DissamColors``, ``LexicalColors`` and ``BufferColors`` categories of the theme editor.
+The *Light* (light windows), *Retro Green* (shades of green) and *Amethyst* themes have their own values for them, and
+*High Contrast* has its own string colors; the other built-in themes share the default ones. The
+theme editor shows and previews the values of the theme it starts from, and they can be changed and saved like any
+other color.
+
+Disassembly view columns
+------------------------
+
+Each code line of the disassembly view starts with three columns: the address, the bytes of the instruction (*Op
+Codes*) and the same bytes as text (printable ASCII characters, ``.`` for the others). Their widths are settings of the
+``[View.Dissasm]`` section:
+
+* ``Config.AddressWidth`` - characters of the address column. ``0`` (default) fits the addresses of each zone: as many
+  hex digits as its largest address (at least 4), without leading zeros (``0x401030``). A narrower column shows the end of the
+  address after ``…`` (``…1030``); the status bar keeps the full address of the cursor.
+* ``Config.OpCodeBytes`` - bytes shown in the *Op Codes* column (default ``8``, at most ``16``; ``0`` hides the column).
+  A longer instruction ends with ``..``.
+* ``Config.TextBytes`` - bytes shown in the *Text* column (default ``8``, at most ``16``; ``0`` hides the column).
+
+Three ways to change them:
+
+* drag a separator of the columns header with the mouse (the width is saved to ``GView.ini`` when the button is
+  released); a double click on a separator gives the column its default width back;
+* the view's properties panel (the ``≡`` button of the window, page *Dissasm View*, *Config* group), then **Save**;
+* edit ``GView.ini``. ``GView reset`` writes the defaults.
+
+*Show only the dissasm* (``F3``) still hides both byte columns, whatever their widths.
+
 Temporary folder
 ----------------
 

@@ -2,6 +2,7 @@
 // Retries of an unchanged answer reuse the same clientSubmissionId (idempotency); editing the answer creates a new one.
 
 #include "Internal.hpp"
+#include "LearningResume.hpp"
 #include "Learning/LearningSession.hpp"
 
 #undef MessageBox
@@ -151,6 +152,8 @@ class LearningSubmitDialog : public Window
             tmp.SetFormat("CORRECT! +%lld points (attempt %u)%s %s", (long long) r.points, r.attempts, r.duplicate ? " [duplicate]" : "", r.details.c_str());
         else
             tmp.SetFormat("Incorrect (attempt %u). %s", r.attempts, r.details.c_str());
+        if (r.correct || r.alreadySolved)
+            GView::App::Resume::OnFlagCorrect(problem); // solved: nothing to resume after a reload
         if (r.hasTotalScore)
             tmp.AddFormat("\nTotal score: %lld", (long long) r.totalScore);
         resultLabel->SetText(tmp);

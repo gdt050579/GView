@@ -62,6 +62,15 @@ window) downloads it again, replaces the local copy and reopens it. The work sav
 stays (unsaved work is offered to be saved first); the local names and comments stay too when the
 policy allows the local cache and the change to the file did not touch the code.
 
+**Resume where you left off.** When the page reloads or GView crashes, the next connection
+offers to reopen the task the student was in (after a lost connection the task window simply stays
+open): "Continue <problem> where you
+left off?" (*Continue*, *Continue always* to reopen without asking next time, *Not now*). It
+opens in the same viewer at the same place; for task files on disk, the names and comments not yet
+saved to the course come back too (for a task kept in memory only, just the place: nothing derived
+from its content is kept). Closing the task window, leaving GView or ending the session on purpose,
+and solving the task, forget it. :doc:`learning_mode_protocol` has the details.
+
 **Step 4: Perform the analysis.**
 
 The student follows the usual process used in laboratories. First, the student

@@ -556,6 +556,9 @@ struct DissasmCodeZone : public ParseZone {
     }
     // continues the deep scan until the deadline; true when it has ended (CommitDeepScan gives its results to the zone)
     bool ContinueDeepScan(std::chrono::steady_clock::time_point deadline);
+    // ends the line count now (a jump needs the line of its place), the deep scan goes on later; true when the whole scan has ended (no
+    // deep scan after the count: EndDeepScan as for ContinueDeepScan)
+    bool FinishLineCountNow();
     // the results of the ended deep scan become the labels, cross references and local variables of the zone: the lines change
     void CommitDeepScan();
     void CancelDeepScan(); // the zone keeps the instructions without labels

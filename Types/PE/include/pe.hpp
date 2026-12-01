@@ -574,6 +574,29 @@ namespace Type
             VA         = 2
         };
 
+        // HDF vocabulary disclosed by the PE plugin (declared in RegisterPlugin, pe.cpp)
+        struct PEPredicates {
+            GView::HDF::PredicateId IsPE{ GView::HDF::INVALID_PREDICATE_ID }, HasOverlayData{ GView::HDF::INVALID_PREDICATE_ID },
+                  IsSigned{ GView::HDF::INVALID_PREDICATE_ID }, HasValidSignature{ GView::HDF::INVALID_PREDICATE_ID },
+                  IsLikelyPacked{ GView::HDF::INVALID_PREDICATE_ID }, HasRWXSection{ GView::HDF::INVALID_PREDICATE_ID },
+                  HasTLSCallbacks{ GView::HDF::INVALID_PREDICATE_ID }, UsesDynamicApiResolution{ GView::HDF::INVALID_PREDICATE_ID },
+                  ImportsProcessInjectionAPIs{ GView::HDF::INVALID_PREDICATE_ID }, ContainsDomain{ GView::HDF::INVALID_PREDICATE_ID },
+                  UsesCryptoWallets{ GView::HDF::INVALID_PREDICATE_ID }, UsesNetworkAPIs{ GView::HDF::INVALID_PREDICATE_ID };
+            GView::HDF::ActionId CheckSuspicDetails{ GView::HDF::INVALID_ACTION_ID };
+            GView::HDF::Subject owner; // the subject of this window: the executor answers only for it
+        };
+
+        // what <CheckSuspicDetails>(x) found: URLs (scheme://host), crypto wallet markers, network imports
+        struct SuspiciousDetails {
+            std::vector<std::string> urls;
+            std::vector<std::string> walletMarkers;
+            std::vector<std::string> networkImports;
+        };
+        // the strings of data (printable ASCII and UTF-16LE runs of at least 5 characters) in its first maxBytes bytes
+        void ForEachStringRun(GView::Utils::DataCache& data, uint64 maxBytes, const std::function<void(std::string_view)>& visit);
+        // the URLs and the wallet markers of one string (appended once each, at most `limit` of each)
+        void FindSuspiciousStrings(std::string_view text, SuspiciousDetails& out, size_t limit);
+
         enum class MachineType : uint16
         {
             Unknown   = 0,
@@ -691,7 +714,8 @@ namespace Type
 
         class PEFile : public TypeInterface,
                        public GView::View::BufferViewer::OffsetTranslateInterface,
-                       public GView::View::BufferViewer::PositionToColorInterface
+                       public GView::View::BufferViewer::PositionToColorInterface,
+                       public GView::HDF::ActionExecutorInterface
         {
           public:
             struct ExportedFunction
@@ -762,7 +786,6 @@ namespace Type
                 ImageSymbol is;
             };
 
-          public:
             // PE informations
             ImageDOSHeader dos;
             union
@@ -807,6 +830,7 @@ namespace Type
             bool isMetroApp;
             bool hasTLS;
             bool hasOverlay;
+            uint64 overlaySize;
 
             std::string_view ReadString(uint32 RVA, uint32 maxSize);
             bool ReadUnicodeLengthString(uint32 FileAddress, char* text, uint32 maxSize);
@@ -821,8 +845,10 @@ namespace Type
             // digital signature
             bool signatureChecked{ false };
             DigitalSignature::AuthenticodeMS data{};
+            PEPredicates predicates;
+            Reference<GView::HDF::EngineInterface> hdf;
+            Reference<GView::View::WindowInterface> win;
 
-          public:
             PEFile();
             ~PEFile() override = default;
 
@@ -855,6 +881,13 @@ namespace Type
             bool BuildImport();
             bool BuildTLS();
             bool BuildDebugData();
+
+            // static heuristics disclosed during the initial extraction (HasRWXSection, HasTLSCallbacks, imports, packing)
+            void EmitHDFStaticHeuristics(Reference<GView::HDF::EngineInterface> engine, GView::HDF::Subject subject);
+            // <CheckSuspicDetails>(x): the URLs and the crypto wallet markers of the strings, the network imports
+            SuspiciousDetails FindSuspiciousDetails();
+            GView::HDF::ActionStatus Execute(
+                  const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput* input, GView::HDF::DisclosureSink& out) override;
             bool BuildSymbols();
             bool BuildRichHeader();
 
@@ -889,7 +922,6 @@ namespace Type
             static void TimeDateStampToString(uint32 timeDateStamp, String& output);
             bool IsReproducibleBuild() const;
 
-          public:
             Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
 
             uint32 GetSelectionZonesCount() override

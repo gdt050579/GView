@@ -171,18 +171,19 @@ namespace View
             Graphics::ColorPair AsmComment;                    // comments added by user
             Graphics::ColorPair AsmLocalVariableColor;         // var_8, arg_0
             Graphics::ColorPair AsmDefaultColor;               // rest of things
+            Graphics::ColorPair AsmTokenHighlight;             // every occurrence of the name under the cursor (with a background)
             Graphics::ColorPair AsmTitleColor;
             Graphics::ColorPair AsmTitleColumnColor;
 
             Graphics::ColorPair CursorNormal, CursorLine, CursorHighlighted;
-            bool hasChanges = false;
         };
 
         struct ColorManager {
             DissasmColors Colors;
             DissasmColors SavedColors;
+            uint32 ThemeVersion = 0; // Config::ThemeVersion of the colors above
 
-            void InitFromConfigColors(const DissasmColors& configColors, bool hasFocus);
+            void InitFromConfigColors(const DissasmColors& configColors, bool hasFocus, uint32 themeVersion);
             void OnLostFocus();
             void SetAllColorsInactive();
             void OnGainedFocus();
@@ -190,6 +191,7 @@ namespace View
 
         struct Config : public Dialogs::OnThemePreviewWindowDrawInterface, public Dialogs::OnThemeChangedInterface {
             DissasmColors ConfigColors;
+            uint32 ThemeVersion = 0; // incremented on every theme switch (OnThemeChanged): the views compare it when they paint
 
             // TODO: reenable when the functionality is implemented
             //  Command Bar keys
@@ -527,6 +529,16 @@ namespace View
             bool EnableDeepScanDissasmOnStart;
             bool CacheSameLocationAsAnalyzedFile;
             bool AlignPadding = true; // the padding between the functions (int3, nop) is one line: align 0x10
+            // the columns of the code lines ([View.Dissasm] Config.*; properties panel; the separators of the header can be dragged)
+            uint32 AddressWidth                 = 0; // characters of the address column; 0: as many as the addresses of the zone need
+            uint32 OpCodeBytes                  = 8; // bytes in the op codes column; 0: no column
+            uint32 TextBytes                    = 8; // bytes in the text column; 0: no column
+            inline static uint32 ColumnsVersion = 0; // changes with the widths above (every view rebuilds its cached columns)
+            // [View.Dissasm] Config.TimingLog (hidden; empty: off): the load times of every disassembly view (open, first paint,
+            // analysis done) are appended to this file; the web build writes them to the console of the browser (any value)
+            std::string TimingLog;
+            // keeps the widths above in their ranges (AsmColumns)
+            void ClampColumnWidths();
             static void Update(AppCUI::Utils::IniSection sect);
             void UpdateColors(const AppCUI::Application::Config& config);
             void Initialize(const AppCUI::Application::Config& config);

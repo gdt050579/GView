@@ -11,11 +11,11 @@ target_sources(GViewCore PRIVATE
     KeyBindings.cpp
     ViewerKeys.cpp
     QueryInterface.cpp
-    OptionsWindow.cpp
     LearningModeWindow.cpp
     LearningSubmitDialog.cpp
     LearningNotesWindow.cpp
     LearningCourseDialogs.cpp
+    LearningResume.cpp
     UpdateDialog.cpp
     GViewDesktop.cpp
     TemporaryFolder.cpp

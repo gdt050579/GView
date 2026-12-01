@@ -79,9 +79,18 @@ class HeadlessWindow : public WindowInterface
     {
         return false;
     }
-    GView::CommonInterfaces::QueryInterface* GetQueryInterface() override
+    Reference<GView::CommonInterfaces::QueryInterface> GetQueryInterface() override
     {
         return nullptr;
+    }
+    // a headless analysis is not a disclosure session: the plugins skip their HDF disclosures
+    Reference<GView::HDF::EngineInterface> GetHDF() override
+    {
+        return nullptr;
+    }
+    GView::HDF::Subject GetSubject() const override
+    {
+        return {};
     }
     Reference<GView::Utils::SelectionZoneInterface> GetSelectionZoneInterfaceFromViewerCreation(BufferViewer::Settings&) override
     {
