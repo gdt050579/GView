@@ -47,6 +47,29 @@ The *Light* (light windows), *Retro Green* (shades of green) and *Amethyst* them
 theme editor shows and previews the values of the theme it starts from, and they can be changed and saved like any
 other color.
 
+Disassembly view columns
+------------------------
+
+Each code line of the disassembly view starts with three columns: the address, the bytes of the instruction (*Op
+Codes*) and the same bytes as text (printable ASCII characters, ``.`` for the others). Their widths are settings of the
+``[View.Dissasm]`` section:
+
+* ``Config.AddressWidth`` - characters of the address column. ``0`` (default) fits the addresses of each zone: as many
+  hex digits as its largest address (at least 4), without leading zeros (``0x401030``). A narrower column shows the end of the
+  address after ``…`` (``…1030``); the status bar keeps the full address of the cursor.
+* ``Config.OpCodeBytes`` - bytes shown in the *Op Codes* column (default ``8``, at most ``16``; ``0`` hides the column).
+  A longer instruction ends with ``..``.
+* ``Config.TextBytes`` - bytes shown in the *Text* column (default ``8``, at most ``16``; ``0`` hides the column).
+
+Three ways to change them:
+
+* drag a separator of the columns header with the mouse (the width is saved to ``GView.ini`` when the button is
+  released); a double click on a separator gives the column its default width back;
+* the view's properties panel (the ``≡`` button of the window, page *Dissasm View*, *Config* group), then **Save**;
+* edit ``GView.ini``. ``GView reset`` writes the defaults.
+
+*Show only the dissasm* (``F3``) still hides both byte columns, whatever their widths.
+
 Temporary folder
 ----------------
 

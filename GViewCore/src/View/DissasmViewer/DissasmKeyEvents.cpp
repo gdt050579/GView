@@ -130,10 +130,84 @@ void Instance::MoveScrollTo(int32 offset, int32 lines)
     }*/
 }
 
+const Instance::ColumnSeparator* Instance::FindColumnSeparator(int x, int y) const
+{
+    for (const auto& separator : columnSeparators)
+        if (separator.x == x && separator.y == y)
+            return &separator;
+    return nullptr;
+}
+
+void Instance::ResizeColumn(AsmColumnKind kind, int x)
+{
+    // the separator follows the mouse: the width of the column is the distance from its start (left margin + the columns before it;
+    // dragAddressWidth: the width of the address column when the drag started, an automatic one included)
+    const int addressStart = static_cast<int>(Layout.startingTextLineOffset);
+    const uint32 opCodes   = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
+    switch (kind) {
+    case AsmColumnKind::Address:
+        config.AddressWidth =
+              static_cast<uint32>(std::clamp(x - addressStart, static_cast<int>(AsmColumns::MIN_ADDRESS_WIDTH), static_cast<int>(AsmColumns::MAX_ADDRESS_WIDTH)));
+        break;
+    case AsmColumnKind::OpCodes: {
+        // whole bytes ("xx "); dragging stops at one byte (OpCodeBytes = 0 in the properties hides the column)
+        const int start     = addressStart + static_cast<int>(dragAddressWidth) + 1;
+        config.OpCodeBytes = static_cast<uint32>(std::clamp((x - start + 1) / 3, 1, static_cast<int>(AsmColumns::MAX_BYTES)));
+        break;
+    }
+    case AsmColumnKind::Text: {
+        const int start  = addressStart + static_cast<int>(dragAddressWidth) + 1 + (opCodes > 0 ? static_cast<int>(opCodes * 3) + 1 : 0);
+        config.TextBytes = static_cast<uint32>(std::clamp(x - start - 1, 1, static_cast<int>(AsmColumns::MAX_BYTES)));
+        break;
+    }
+    }
+    RefreshDrawnLines();
+}
+
+void Instance::SaveColumnWidths()
+{
+    auto ini = AppCUI::Application::GetAppSettings();
+    if (!ini)
+        return;
+    auto sect = (*ini)["View.Dissasm"]; // created if the settings do not have it yet
+    sect.UpdateValue("Config.AddressWidth", config.AddressWidth, false);
+    sect.UpdateValue("Config.OpCodeBytes", config.OpCodeBytes, false);
+    sect.UpdateValue("Config.TextBytes", config.TextBytes, false);
+    AppCUI::Application::SaveAppSettings(); // the web version keeps the settings file in the browser (BrowserHost.cpp)
+}
+
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))
         return;
+    // the separators of the columns header: a drag resizes the column, a double click gives it its default width
+    if ((static_cast<uint32>(button) & static_cast<uint32>(MouseButton::Left)) != 0) {
+        if (const auto* separator = FindColumnSeparator(x, y)) {
+            if ((static_cast<uint32>(button) & static_cast<uint32>(MouseButton::DoubleClicked)) != 0) {
+                draggedColumn.reset();
+                switch (separator->kind) {
+                case AsmColumnKind::Address:
+                    config.AddressWidth = 0; // automatic: the digits of the addresses
+                    break;
+                case AsmColumnKind::OpCodes:
+                    config.OpCodeBytes = AsmColumns::DEFAULT_BYTES;
+                    break;
+                case AsmColumnKind::Text:
+                    config.TextBytes = AsmColumns::DEFAULT_BYTES;
+                    break;
+                }
+                RefreshDrawnLines();
+                SaveColumnWidths();
+                return;
+            }
+            draggedColumn = separator->kind;
+            dragStartX    = x;
+            dragMoved     = false;
+            // the address column keeps its width while the columns after it are dragged (an automatic width included)
+            dragAddressWidth = config.AddressWidth != 0 ? config.AddressWidth : AsmColumns::AutoAddressWidth(separator->addressDigits);
+            return;
+        }
+    }
     MousePositionInfo mpInfo;
     AnalyzeMousePosition(x, y, mpInfo);
     // make sure that consecutive click on the same location will not scroll the view to that location
@@ -175,6 +249,14 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
 
 bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    if (draggedColumn.has_value()) {
+        // a click without a move must not turn an automatic width into a fixed one
+        if (dragMoved || x != dragStartX) {
+            dragMoved = true;
+            ResizeColumn(draggedColumn.value(), x);
+        }
+        return true;
+    }
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, false))
         return true;
     MousePositionInfo mpInfo;
@@ -187,6 +269,18 @@ bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key k
         return true;
     }
     return false;
+}
+
+void Instance::OnMouseReleased(int x, int, Input::MouseButton, Input::Key)
+{
+    if (!draggedColumn.has_value())
+        return;
+    const auto kind = draggedColumn.value();
+    draggedColumn.reset();
+    if (!dragMoved && x == dragStartX)
+        return; // a click on the separator (or the first click of a double click): nothing changes
+    ResizeColumn(kind, x);
+    SaveColumnWidths(); // kept after a restart
 }
 
 bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)

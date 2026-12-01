@@ -1473,6 +1473,7 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
         MyLine.buttons.clear();
     if (!MyLine.bullets.empty())
         MyLine.bullets.clear();
+    columnSeparators.clear(); // the headers drawn below add theirs
     // if (HasFocus())
     //     renderer.Clear(' ', config.Colors.Normal);
     // else
@@ -1509,6 +1510,7 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
             zone->asmPreCacheData.Clear();
         MyLine.buttons.clear();
         MyLine.bullets.clear();
+        columnSeparators.clear();
         renderer.Clear(' ', ColorMan.Colors.Normal);
     }
 
@@ -1808,6 +1810,7 @@ void Instance::RefreshDrawnLines()
     for (const auto& codeZone : asmData.zonesToClear)
         codeZone->asmPreCacheData.Clear();
     drawnLinesGeneration++; // the columns of the numbers under the cursor moved
+    Config::ColumnsVersion++; // the options are shared: the other views compute their cursor columns again too
 }
 
 Instance::~Instance()

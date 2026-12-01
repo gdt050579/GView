@@ -36,19 +36,71 @@ using namespace AppCUI::Input;
 // TODO: performance improvements
 //  consider using the same cs_insn and cs handle for all instructions that are on the same thread instead of creating new ones
 
-// Dissasm menu configuration
-constexpr uint32 addressTotalLength                 = 16;
-constexpr uint32 opCodesGroupsShown                 = 8;
-constexpr uint32 opCodesTotalLength                 = opCodesGroupsShown * 3 + 1;
-constexpr uint32 textColumnTextLength               = opCodesGroupsShown;
-constexpr uint32 textColumnSpacesLength             = 4;
-constexpr uint32 textColumnTotalLength              = textColumnTextLength + textColumnSpacesLength;
+// Dissasm menu configuration (the widths of the address / op codes / text columns: AsmColumns, Instance::GetAsmColumns)
 constexpr uint32 textColumnIndicatorArrowLinesSpace = DissasmAsmPreCacheLine::ARROW_COLUMNS;
-constexpr uint32 textAndOpCodesTotalLength          = opCodesTotalLength + textColumnTotalLength;
-constexpr uint32 textTotalColumnLength =
-      addressTotalLength + textColumnTextLength + opCodesTotalLength + textColumnTotalLength + textColumnIndicatorArrowLinesSpace;
-constexpr uint32 commentPaddingLength   = 10;
-constexpr uint32 textPaddingLabelsSpace = 3;
+constexpr uint32 commentPaddingLength               = 10;
+constexpr uint32 textPaddingLabelsSpace             = 3;
+constexpr char16 ADDRESS_ELLIPSIS                   = 0x2026; // "...": the start of an address that does not fit its column
+
+uint32 GView::View::DissasmViewer::AsmAddressDigits(uint64 largestAddress)
+{
+    uint32 digits = 1;
+    for (uint64 value = largestAddress >> 4; value != 0; value >>= 4)
+        digits++;
+    return std::max<uint32>(digits, 4);
+}
+
+std::u16string GView::View::DissasmViewer::FormatAsmColumnAddress(uint64 address, uint32 digits, uint32 width)
+{
+    char hex[24];
+    std::snprintf(hex, sizeof(hex), "%0*" PRIX64, static_cast<int>(std::clamp<uint32>(digits, 1, 16)), address);
+    const std::string_view digitsText = hex;
+    std::u16string text;
+    const uint32 available = width > 0 ? width - 1 : 0; // a space before the separator
+    if (available >= digitsText.size() + 2) {
+        text = u"0x";
+        text.append(digitsText.begin(), digitsText.end());
+    } else if (available >= 2) {
+        // the end of the address: the part that changes from one line to the next
+        text.push_back(ADDRESS_ELLIPSIS);
+        const auto shown = digitsText.substr(digitsText.size() - std::min<size_t>(digitsText.size(), available - 1));
+        text.append(shown.begin(), shown.end());
+    }
+    text.resize(width, u' ');
+    return text;
+}
+
+namespace
+{
+// the columns of the separators of a code line ('|' in the text: the screen shows box characters there)
+struct AsmLineSeparators {
+    uint32 columns[3] = {};
+    uint32 count      = 0;
+    void Add(uint32 column)
+    {
+        if (count < 3)
+            columns[count++] = column;
+    }
+};
+// the printable ASCII characters (the text column of hex editors): the other bytes would draw lines or symbols
+char16 AsmTextColumnCharacter(uint8 byte)
+{
+    return (byte >= 0x20 && byte < 0x7F) ? static_cast<char16>(byte) : u'.';
+}
+// a title in a column of `width` characters (the last one stays empty, before the separator): the first of `titles` (longest
+// first) that fits, else the last one cut
+std::string_view FitColumnTitle(std::initializer_list<std::string_view> titles, uint32 width)
+{
+    const size_t room = width > 0 ? width - 1 : 0;
+    std::string_view last;
+    for (const auto title : titles) {
+        if (title.size() <= room)
+            return title;
+        last = title;
+    }
+    return last.substr(0, std::min(last.size(), room));
+}
+} // namespace
 
 ColorPair GView::View::DissasmViewer::GetX86MnemonicColor(X86InstructionKind kind, const DissasmColors& colors)
 {
@@ -129,16 +181,18 @@ inline ArrowCellCharacter GetArrowCellCharacter(uint8 cell)
 // `opStrColumns` (optional) receives the column (inside `cb`) where every character of insn.op_str is drawn
 // (UINT32_MAX for the separators that are not drawn at a fixed place)
 // `arrowsColumn` (optional) receives the column (inside `cb`) of the first arrow cell
+// `columns`: the widths of the address / op codes / text columns; `separators` (optional) receives the columns of their separators
 inline void DissasmAddColorsToInstruction(
       DissasmAsmPreCacheLine& insn,
       CharacterBuffer& cb,
       Config& cfg,
       DissasmColors& colors,
       AsmData& data,
-      const CodePage& codePage,
-      uint64 addressPadding             = 0,
+      const AsmColumns& columns,
+      uint64 addressPadding,
       std::vector<uint32>* opStrColumns = nullptr,
-      uint32* arrowsColumn              = nullptr)
+      uint32* arrowsColumn              = nullptr,
+      AsmLineSeparators* separators     = nullptr)
 {
     // TODO: replace CharacterBuffer with Canvas;
 
@@ -149,55 +203,46 @@ inline void DissasmAddColorsToInstruction(
     // AppCUI::Graphics:: GetCharacterCode
     // TODO: in loc de label jmp_address:
     LocalString<128> string;
-    // the address column: VA / RVA / file offset (addressPadding is the address of the first decoded instruction)
-    string.SetFormat("0x%08" PRIx64, insn.address + addressPadding);
-    string.AddChars(' ', string.Len() + 1u < addressTotalLength ? addressTotalLength - 1u - string.Len() : 1u);
-    cb.Add(string, colors.AsmOffsetColor);
-
-    if (!cfg.ShowOnlyDissasm) {
+    const auto addSeparator = [&cb, &colors, separators]() {
+        if (separators)
+            separators->Add(cb.Len());
         cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
+    };
+    // the address column: VA / RVA / file offset (addressPadding is the address of the first decoded instruction), with as many digits
+    // as the largest address of the zone; a narrower column shows its end
+    {
+        const auto address = FormatAsmColumnAddress(insn.address + addressPadding, columns.addressDigits, columns.addressWidth);
+        for (const auto ch : address)
+            cb.InsertChar(ch, cb.Len(), colors.AsmOffsetColor);
+    }
+    addSeparator();
 
-        const uint32 shownBytes = insn.hasNoBytes ? 0u : static_cast<uint32>(insn.size); // an uninitialized zone has no bytes
-        for (uint32 i = 0; i < opCodesGroupsShown; i++) {
+    const uint32 shownBytes = insn.hasNoBytes ? 0u : static_cast<uint32>(insn.size); // an uninitialized zone has no bytes
+    if (columns.opCodeBytes > 0) {
+        for (uint32 i = 0; i < columns.opCodeBytes; i++) {
             if (i >= shownBytes) {
-                string.Clear();
-                const uint32 remaining = opCodesGroupsShown - i;
-                // const uint32 spaces    = remaining >= 2 ? remaining - 2 : 0;
-                string.SetChars(' ', remaining * 3);
+                string.Clear(); // SetChars adds to what the string holds
+                string.SetChars(' ', (columns.opCodeBytes - i) * 3);
                 cb.Add(string, colors.AsmDefaultColor);
                 break;
             }
-            if (i == opCodesGroupsShown - 1 && insn.size > opCodesGroupsShown) {
+            if (i == columns.opCodeBytes - 1 && insn.size > columns.opCodeBytes) {
                 cb.Add(".. ", colors.AsmDefaultColor); // the instruction is longer than the column: the last bytes are not shown
                 continue;
             }
-            const uint8 byte = insn.bytes[i];
-            string.SetFormat("%02x ", byte);
+            string.SetFormat("%02x ", insn.bytes[i]);
             cb.Add(string, colors.AsmDefaultColor);
         }
-
-        cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
-
-        for (uint32 i = 0; i < textColumnTextLength; i++) {
-            if (i >= shownBytes) {
-                string.Clear();
-                const uint32 remaining = textColumnTextLength - i - 1;
-                string.SetChars(' ', remaining);
-                cb.Add(string, colors.AsmDefaultColor);
-                break;
-            }
-            if (i != textColumnTextLength - 1) {
-                const uint8 byte = insn.bytes[i];
-                cb.InsertChar(codePage[byte], cb.Len(), colors.AsmDefaultColor);
-            }
-        }
-
-        string.Clear();
-        string.SetChars(' ', textColumnSpacesLength);
-        cb.Add(string, colors.AsmDefaultColor);
+        addSeparator();
     }
 
-    cb.InsertChar('|', cb.Len(), colors.AsmTitleColumnColor);
+    if (columns.textBytes > 0) {
+        // the bytes as text: the printable ASCII characters, '.' for the others
+        for (uint32 i = 0; i < columns.textBytes; i++)
+            cb.InsertChar(i < shownBytes ? AsmTextColumnCharacter(insn.bytes[i]) : u' ', cb.Len(), colors.AsmDefaultColor);
+        cb.InsertChar(' ', cb.Len(), colors.AsmDefaultColor);
+        addSeparator();
+    }
 
     string.Clear();
     string.SetChars(' ', textColumnIndicatorArrowLinesSpace);
@@ -240,6 +285,7 @@ inline void DissasmAddColorsToInstruction(
     } else {
         cb.Add(insn.label, color); // a label: its whole name
         if (insn.label.size() < 6) {
+            string.Clear(); // SetChars adds to what the string holds (the arrows)
             string.SetChars(' ', static_cast<uint32>(6 - insn.label.size()));
             cb.Add(string, color);
         }
@@ -1505,35 +1551,42 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
 
     const bool firstLineToDraw = dli.screenLineToDraw == 0;
     if (dli.textLineToDraw == 1 || firstLineToDraw) {
+        // the header of a zone scrolled into directly (its title was not drawn): the zone is prepared first, the width of its addresses
+        // depends on it (VA / RVA of its first instruction)
+        if (!zone->isInit && !InitDissasmCodeZone(&dli, zone))
+            return false;
         const ColorPair titleColumnColor = { ColorMan.Colors.AsmTitleColumnColor.Foreground, ColorMan.Colors.AsmTitleColor.Background };
-
-        const std::string_view address = !settings->offsetTranslateCallback.IsValid() || config.AddressMode == static_cast<uint8>(DissasmPEConversionType::FileOffset)
-                                               ? "File offset"
-                                               : (config.AddressMode == static_cast<uint8>(DissasmPEConversionType::RVA) ? "Address (RVA)" : "Address (VA)");
-        chars.Add(address, ColorMan.Colors.AsmTitleColor);
-
-        spaces.Clear();
-        spaces.SetChars(' ', addressTotalLength - static_cast<uint32>(address.size()) - 1u);
-        chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
-
-        chars.InsertChar('|', chars.Len(), titleColumnColor);
-
-        if (!config.ShowOnlyDissasm) {
-            constexpr std::string_view opCodes = "Op Codes";
-            chars.Add(opCodes.data(), ColorMan.Colors.AsmTitleColor);
-            spaces.Clear();
-            spaces.SetChars(' ', opCodesTotalLength - static_cast<uint32>(opCodes.size()) - 1u);
-            chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
-
+        const AsmColumns columns         = GetAsmColumns(zone);
+        AsmLineSeparators separators;
+        // a separator of the header: drawn as a box line, and the mouse can drag it (columnSeparators)
+        const auto addSeparator = [&](AsmColumnKind kind) {
+            separators.Add(chars.Len());
+            columnSeparators.push_back({ static_cast<int32>(chars.Len()), static_cast<int32>(dli.screenLineToDraw + 1), kind, columns.addressDigits });
             chars.InsertChar('|', chars.Len(), titleColumnColor);
-
-            constexpr std::string_view textTitle = "Text";
-            chars.Add(textTitle.data(), ColorMan.Colors.AsmTitleColor);
+        };
+        const auto addTitle = [&](std::string_view title, uint32 width) {
+            chars.Add(title, ColorMan.Colors.AsmTitleColor);
             spaces.Clear();
-            spaces.SetChars(' ', textColumnTotalLength - static_cast<uint32>(textTitle.size()) - 1u);
+            spaces.SetChars(' ', width > title.size() ? width - static_cast<uint32>(title.size()) : 0u);
             chars.Add(spaces, ColorMan.Colors.AsmTitleColor);
+        };
 
-            chars.InsertChar('|', chars.Len(), titleColumnColor);
+        const bool fileOffsets = !settings->offsetTranslateCallback.IsValid() || config.AddressMode == static_cast<uint8>(DissasmPEConversionType::FileOffset);
+        const bool rva         = !fileOffsets && config.AddressMode == static_cast<uint8>(DissasmPEConversionType::RVA);
+        // the longest title that fits the column; the kind of address (VA / RVA / file offset) stays as long as possible
+        const std::string_view addressTitle =
+              fileOffsets ? FitColumnTitle({ "File offset", "Offset" }, columns.addressWidth)
+              : rva       ? FitColumnTitle({ "Address (RVA)", "Addr (RVA)", "Addr(RVA)", "RVA" }, columns.addressWidth)
+                          : FitColumnTitle({ "Address (VA)", "Addr (VA)", "Addr(VA)", "VA" }, columns.addressWidth);
+        addTitle(addressTitle, columns.addressWidth);
+        addSeparator(AsmColumnKind::Address);
+        if (columns.opCodeBytes > 0) {
+            addTitle(FitColumnTitle({ "Op Codes", "Bytes" }, columns.OpCodesWidth()), columns.OpCodesWidth());
+            addSeparator(AsmColumnKind::OpCodes);
+        }
+        if (columns.textBytes > 0) {
+            addTitle(FitColumnTitle({ "Text" }, columns.TextWidth()), columns.TextWidth());
+            addSeparator(AsmColumnKind::Text);
         }
 
         constexpr std::string_view dissasmTitle = "Dissasm";
@@ -1549,6 +1602,10 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         HighlightSelectionAndDrawCursorText(dli, chars.Len() - Layout.startingTextLineOffset, chars.Len());
 
         dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
+        for (uint32 i = 0; i < separators.count; i++)
+            dli.renderer.WriteSpecialCharacter(
+                  static_cast<int>(separators.columns[i]), static_cast<int>(dli.screenLineToDraw) + 1, SpecialChars::BoxVerticalSingleLine,
+                  chars.GetBuffer()[separators.columns[i]].Color);
         return true;
     }
 
@@ -1600,7 +1657,10 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
               dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, zone, true);
     }
     uint32 arrowsColumn = UINT32_MAX;
-    DissasmAddColorsToInstruction(*asmCacheLine, chars, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone), nullptr, &arrowsColumn);
+    const AsmColumns columns = GetAsmColumns(zone);
+    AsmLineSeparators separators;
+    DissasmAddColorsToInstruction(
+          *asmCacheLine, chars, config, ColorMan.Colors, asmData, columns, GetDisplayAddressBase(zone), nullptr, &arrowsColumn, &separators);
     std::string comment, aiComment;
     const bool showComments   = !asmCacheLine->isCollapsedLine;
     bool hasUserComment = showComments && zone->GetComment(*asmCacheLine, comment);
@@ -1623,9 +1683,8 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
         // the comments are aligned after the longest line, up to a limit: a long operand (a demangled import name) would push the comments
         // of all the drawn lines out of the screen; a longer line has its comment right after it
         constexpr uint32 MAX_ALIGNED_LINE_SIZE = 64;
-        uint32 diffLine = std::min(zone->asmPreCacheData.maxLineSize, MAX_ALIGNED_LINE_SIZE) + textTotalColumnLength + commentPaddingLength;
-        if (config.ShowOnlyDissasm)
-            diffLine -= textAndOpCodesTotalLength;
+        uint32 diffLine = std::min(zone->asmPreCacheData.maxLineSize, MAX_ALIGNED_LINE_SIZE) + Layout.startingTextLineOffset + columns.Width() +
+                          textColumnIndicatorArrowLinesSpace + textPaddingLabelsSpace + commentPaddingLength;
         if (chars.Len() > diffLine)
             diffLine = commentPaddingLength;
         else
@@ -1685,11 +1744,25 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
                                  asmCacheLine->localVariableKind != DissasmAsmPreCacheLine::LocalVariableKind::Definition &&
                                  std::binary_search(zone->functionStarts.begin(), zone->functionStarts.end(), asmCacheLine->address);
     if (isFunctionLabel && arrowsColumn != UINT32_MAX) {
-        const uint32 columnsStart = Layout.startingTextLineOffset + addressTotalLength;
+        const uint32 columnsStart = Layout.startingTextLineOffset + columns.addressWidth;
         for (uint32 column = columnsStart; column < arrowsColumn && column < bufferToDraw.length(); column++)
             if (bufferToDraw[column].Code == ' ')
                 dli.renderer.WriteSpecialCharacter(
                       static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, SpecialChars::BoxHorizontalSingleLine, ColorMan.Colors.AsmTitleColumnColor);
+    }
+    // the separators of the columns: lines that join from one row to the next, crossed by the line of a function label
+    for (uint32 i = 0; i < separators.count; i++) {
+        const uint32 column = separators.columns[i];
+        if (column >= bufferToDraw.length())
+            continue;
+        // the line of a function label starts at the first separator and ends at the last one (before the arrows)
+        SpecialChars character = SpecialChars::BoxVerticalSingleLine;
+        if (isFunctionLabel && separators.count > 1)
+            character = i == 0                     ? SpecialChars::BoxMidleLeft
+                        : i + 1 == separators.count ? SpecialChars::BoxMidleRight
+                                                    : SpecialChars::BoxCrossSingleLine;
+        dli.renderer.WriteSpecialCharacter(
+              static_cast<int>(column), static_cast<int>(dli.screenLineToDraw) + 1, character, bufferToDraw[column].Color);
     }
     // poolBuffer.lineToDrawOnScreen = dli.screenLineToDraw + 1;
     bool foundZone = false;
@@ -2688,6 +2761,22 @@ uint64 Instance::GetDisplayAddressBase(DissasmCodeZone* zone)
     return address != static_cast<uint64>(-1) ? address : codeStart;
 }
 
+AsmColumns Instance::GetAsmColumns(DissasmCodeZone* zone)
+{
+    AsmColumns columns;
+    // the digits of the largest address of the zone: every line shows as many (0x401030, not 0x00401030)
+    const bool hasBase    = zone->zoneDetails.isUninitialized || !zone->cachedCodeOffsets.empty();
+    const uint64 base     = hasBase ? GetDisplayAddressBase(zone) : zone->zoneDetails.startingZonePoint;
+    columns.addressDigits = AsmAddressDigits(base + zone->zoneDetails.size);
+    columns.addressWidth  = config.AddressWidth != 0
+                                  ? std::clamp(config.AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH)
+                                  : AsmColumns::AutoAddressWidth(columns.addressDigits);
+    // "Show only the dissasm" (F3) hides the bytes, whatever their widths
+    columns.opCodeBytes = config.ShowOnlyDissasm ? 0 : std::min(config.OpCodeBytes, AsmColumns::MAX_BYTES);
+    columns.textBytes   = config.ShowOnlyDissasm ? 0 : std::min(config.TextBytes, AsmColumns::MAX_BYTES);
+    return columns;
+}
+
 void Instance::ChangeAddressMode()
 {
     if (!settings->offsetTranslateCallback.IsValid()) {
@@ -2736,11 +2825,14 @@ bool Instance::MoveCursorToZoneFileOffset(DissasmCodeZone* zone, uint64 fileOffs
 void Instance::RefreshCursorLineNumbers()
 {
     const uint32 line = Cursor.startViewLine + Cursor.lineInView;
-    if (cursorLineNumbers.computed && cursorLineNumbers.line == line && cursorLineNumbers.generation == drawnLinesGeneration)
+    // the widths of the columns are shared by every view: a resize in another view moves the operands of this one too
+    if (cursorLineNumbers.computed && cursorLineNumbers.line == line && cursorLineNumbers.generation == drawnLinesGeneration &&
+        cursorLineNumbers.columnsVersion == Config::ColumnsVersion)
         return;
-    cursorLineNumbers.computed   = true;
-    cursorLineNumbers.line       = line;
-    cursorLineNumbers.generation = drawnLinesGeneration;
+    cursorLineNumbers.computed       = true;
+    cursorLineNumbers.line           = line;
+    cursorLineNumbers.generation     = drawnLinesGeneration;
+    cursorLineNumbers.columnsVersion = Config::ColumnsVersion;
     cursorLineNumbers.valid      = false;
     cursorLineNumbers.zone       = nullptr;
     cursorLineNumbers.numbers.clear();
@@ -2824,7 +2916,7 @@ void Instance::RefreshCursorLineNumbers()
 
     CharacterBuffer lineText; // drawn without the left margin: its columns have the same base as Cursor.offset
     std::vector<uint32> opStrColumns;
-    DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone), &opStrColumns);
+    DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, GetAsmColumns(zone), GetDisplayAddressBase(zone), &opStrColumns);
     if (opStrColumns.size() != asmLine.op_str_size)
         return;
 
@@ -2875,14 +2967,24 @@ bool Instance::TryGetCodeZoneSelectionText(uint32 index, std::string& text)
             continue;
         auto asmLine = zone->GetCurrentAsmLine(zoneLine - 2, obj, &params);
         CharacterBuffer lineText;
-        DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, codePage, GetDisplayAddressBase(zone));
+        DissasmAddColorsToInstruction(asmLine, lineText, config, ColorMan.Colors, asmData, GetAsmColumns(zone), GetDisplayAddressBase(zone));
 
+        // the selection offset is a column of the drawn text: where it falls in lineString (a "..." takes 3 characters for 1 column)
+        const uint32 startColumn = (line == selectionStart.line || isColumnSelection) ? selectionStart.offset : 0;
+        size_t startOffset       = std::string::npos;
         std::string lineString;
         lineString.reserve(lineText.Len() + 32);
         for (uint32 i = 0; i < lineText.Len(); i++) {
+            if (i == startColumn)
+                startOffset = lineString.size();
             const auto code = lineText.GetBuffer()[i].Code;
-            lineString.push_back(code < 128 ? static_cast<char>(code) : '?');
+            if (code == ADDRESS_ELLIPSIS)
+                lineString += "..."; // a shortened address (a narrow address column)
+            else
+                lineString.push_back(code < 128 ? static_cast<char>(code) : '?');
         }
+        if (startOffset == std::string::npos) // after the instruction (in its comments)
+            startOffset = lineString.size() + (startColumn - std::min<uint32>(startColumn, lineText.Len()));
         const bool hasComment = !asmLine.isCollapsedLine && zone->GetComment(asmLine, comment);
         if (hasComment || !asmLine.autoComment.empty()) {
             lineString += "  ;";
@@ -2893,7 +2995,6 @@ bool Instance::TryGetCodeZoneSelectionText(uint32 index, std::string& text)
             if (!asmLine.autoComment.empty())
                 lineString += ' ' + asmLine.autoComment;
         }
-        const uint32 startOffset = (line == selectionStart.line || isColumnSelection) ? selectionStart.offset : 0;
         if (startOffset < lineString.size())
             text.append(lineString, startOffset, std::string::npos);
         text.push_back('\n');

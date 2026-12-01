@@ -954,6 +954,46 @@ namespace View
         struct DissasmWorkMeta;
         enum class DissasmReplayImportSource : uint8;
 
+        // The columns before the disassembly of a code line: the address, the bytes (op codes) and their text. The widths come from the
+        // configuration (Config.AddressWidth / OpCodeBytes / TextBytes, the mouse can drag the separators of the header) and from the zone
+        // (the hex digits of its largest address).
+        enum class AsmColumnKind : uint8 { Address, OpCodes, Text };
+        struct AsmColumns {
+            static constexpr uint32 MIN_ADDRESS_WIDTH = 5;  // "..." + 3 digits + a space
+            static constexpr uint32 MAX_ADDRESS_WIDTH = 24;
+            static constexpr uint32 MAX_BYTES         = 16; // the longest instruction (x86: 15 bytes)
+            static constexpr uint32 DEFAULT_BYTES     = 8;
+
+            uint32 addressDigits = 8;  // hex digits shown for an address (the largest address of the zone: no leading zeros)
+            uint32 addressWidth  = 11; // characters of the address column, without its separator
+            uint32 opCodeBytes   = DEFAULT_BYTES; // 0: no op codes column
+            uint32 textBytes     = DEFAULT_BYTES; // 0: no text column
+
+            // "0x" + the digits + a space
+            static uint32 AutoAddressWidth(uint32 digits)
+            {
+                return digits + 3;
+            }
+            uint32 OpCodesWidth() const
+            {
+                return opCodeBytes * 3; // "xx " for every byte
+            }
+            uint32 TextWidth() const
+            {
+                return textBytes + 1; // the characters and a space
+            }
+            // the characters before the arrows: every column with its separator
+            uint32 Width() const
+            {
+                return addressWidth + 1 + (opCodeBytes > 0 ? OpCodesWidth() + 1 : 0) + (textBytes > 0 ? TextWidth() + 1 : 0);
+            }
+        };
+        // the address as the address column shows it, `width` characters (spaces after it): "0x" + `digits` hex digits, or, in a column
+        // too narrow for it, "..." (U+2026) and its last digits (the part that changes from line to line)
+        std::u16string FormatAsmColumnAddress(uint64 address, uint32 digits, uint32 width);
+        // the hex digits of the largest address of a zone (at least 4)
+        uint32 AsmAddressDigits(uint64 largestAddress);
+
         // DissasmReplayHost: the playback of a replay journal in this view (CreateReplayController)
         class Instance : public View::ViewControl, private DissasmReplayHost
         {
@@ -1027,6 +1067,7 @@ namespace View
                 bool computed         = false;
                 uint32 line           = 0;
                 uint64 generation     = 0;
+                uint32 columnsVersion = 0;     // Config::ColumnsVersion of the operand columns below
                 bool valid            = false; // the cursor line is an instruction
                 DissasmCodeZone* zone = nullptr;
                 uint64 address        = 0;
@@ -1127,6 +1168,25 @@ namespace View
             void RefreshDrawnLines();
             // the address of the first decoded instruction of the zone as it is shown (config.AddressMode: VA, RVA or file offset)
             uint64 GetDisplayAddressBase(DissasmCodeZone* zone);
+            // the columns of the code lines of a zone (configuration + the digits of its addresses)
+            AsmColumns GetAsmColumns(DissasmCodeZone* zone);
+
+            // the separators of the columns header, where the mouse can drag them (filled while the header rows are drawn)
+            struct ColumnSeparator {
+                int32 x, y;
+                AsmColumnKind kind;
+                uint32 addressDigits; // of the zone of that header (a double click gives the address column its automatic width)
+            };
+            std::vector<ColumnSeparator> columnSeparators;
+            std::optional<AsmColumnKind> draggedColumn; // a separator being dragged (saved to GView.ini when released)
+            uint32 dragAddressWidth = 0;                // the width of the address column while a separator is dragged
+            int32 dragStartX        = 0;                // where the drag started (a click without a move changes nothing)
+            bool dragMoved          = false;
+            const ColumnSeparator* FindColumnSeparator(int x, int y) const;
+            // the width of a column from the position of its separator (x, a column of the view)
+            void ResizeColumn(AsmColumnKind kind, int x);
+            // the widths of the columns to the settings file ([View.Dissasm] Config.AddressWidth / OpCodeBytes / TextBytes)
+            void SaveColumnWidths();
             // VA -> RVA -> file offset -> VA (only file offsets without the offset translation of a plugin)
             void ChangeAddressMode();
             // the cross references to the label / target of the cursor line, Enter jumps to one
@@ -1389,6 +1449,7 @@ namespace View
             // Mouse events
             virtual void OnMousePressed(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual bool OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key) override;
+            virtual void OnMouseReleased(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual bool OnMouseWheel(int x, int y, Input::MouseWheel direction, Input::Key) override;
 
             // Events

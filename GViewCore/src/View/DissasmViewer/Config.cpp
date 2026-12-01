@@ -1,4 +1,5 @@
 #include "Config.hpp"
+#include <algorithm>
 #include <cassert>
 
 #include "DissasmViewer.hpp"
@@ -72,6 +73,18 @@ void Config::Update(AppCUI::Utils::IniSection sect)
     sect.UpdateValue("Config.AlignPadding", true, true);
     sect.UpdateValue("Config.CacheSameLocationAsAnalyzedFile", true, true);
     sect.UpdateValue("Config.KeyProfile", "default", true); // default | ida
+    // the columns of the code lines: 0 = automatic (address) / no column (bytes)
+    sect.UpdateValue("Config.AddressWidth", static_cast<uint32>(0), true);
+    sect.UpdateValue("Config.OpCodeBytes", static_cast<uint32>(AsmColumns::DEFAULT_BYTES), true);
+    sect.UpdateValue("Config.TextBytes", static_cast<uint32>(AsmColumns::DEFAULT_BYTES), true);
+}
+
+void Config::ClampColumnWidths()
+{
+    if (AddressWidth != 0)
+        AddressWidth = std::clamp(AddressWidth, AsmColumns::MIN_ADDRESS_WIDTH, AsmColumns::MAX_ADDRESS_WIDTH);
+    OpCodeBytes = std::min(OpCodeBytes, AsmColumns::MAX_BYTES);
+    TextBytes   = std::min(TextBytes, AsmColumns::MAX_BYTES);
 }
 
 #define LOAD_COLOR_IF_EXISTS(name) \
@@ -243,6 +256,9 @@ void Config::Initialize(const AppCUI::Application::Config& config)
             this->EnableDeepScanDissasmOnStart    = sect.GetValue("Config.DeepScanDissasmOnStart").ToBool(true);
             this->CacheSameLocationAsAnalyzedFile = sect.GetValue("Config.CacheSameLocationAsAnalyzedFile").ToBool(true);
             this->AlignPadding                    = sect.GetValue("Config.AlignPadding").ToBool(true);
+            this->AddressWidth                    = sect.GetValue("Config.AddressWidth").ToUInt32(0);
+            this->OpCodeBytes                     = sect.GetValue("Config.OpCodeBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
+            this->TextBytes                       = sect.GetValue("Config.TextBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
             foundSettings                         = true;
         }
     }
@@ -253,6 +269,7 @@ void Config::Initialize(const AppCUI::Application::Config& config)
         this->CacheSameLocationAsAnalyzedFile = true;
         this->AlignPadding                    = true;
     }
+    ClampColumnWidths(); // a hand-edited GView.ini
 
     // the default set for every built-in theme, its own set for Light, Retro Green and Amethyst (a theme file wins)
     if (Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", AsmColorStorage(AsmColorSet::Default), this)) {
