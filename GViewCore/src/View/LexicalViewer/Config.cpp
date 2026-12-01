@@ -34,6 +34,14 @@ constexpr ColorPair RETRO_GREEN_COLORS[LEXICAL_COLORS_COUNT] = {
     { Color::DarkGreen, T }, { Color::White, T },  { Color::Black, Color::Red }, { Color::Black, Color::DarkGreen },
 };
 
+// Amethyst (black windows, purple surroundings): keywords in its pink, strings yellow, numbers green, constants red,
+// data types olive; no two neighbouring kinds share the blue / cyan family
+constexpr ColorPair AMETHYST_COLORS[LEXICAL_COLORS_COUNT] = {
+    { Color::Gray, T },  { Color::Green, T }, { Color::Yellow, T }, { Color::White, T },
+    { Color::Pink, T },  { Color::Aqua, T },  { Color::Red, T },    { Color::Silver, T },
+    { Color::Blue, T },  { Color::Olive, T }, { Color::White, Color::DarkRed }, { Color::Black, Color::Silver },
+};
+
 AppCUI::Application::Config::CustomColorNameStorage ToStorage(const ColorPair (&colors)[LEXICAL_COLORS_COUNT])
 {
     AppCUI::Application::Config::CustomColorNameStorage storage;
@@ -61,6 +69,7 @@ void Config::Initialize()
     if (Dialogs::ThemeEditor::RegisterCustomColors(std::string(LEXICAL_COLORS_CATEGORY), ToStorage(DEFAULT_COLORS), this)) {
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(LEXICAL_COLORS_CATEGORY, ThemeType::Light, ToStorage(LIGHT_COLORS));
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(LEXICAL_COLORS_CATEGORY, ThemeType::RetroGreen, ToStorage(RETRO_GREEN_COLORS));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(LEXICAL_COLORS_CATEGORY, ThemeType::Amethyst, ToStorage(AMETHYST_COLORS));
     }
     this->Loaded = true;
 }

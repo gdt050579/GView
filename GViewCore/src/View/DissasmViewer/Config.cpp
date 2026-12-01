@@ -88,8 +88,8 @@ namespace
 {
 // The colors of the disassembly are drawn over the window background of the theme. They are registered with AppCUI
 // (the "DissamColors" category of the theme editor): the default set is made for the dark windows of most built-in
-// themes, and the Light and Retro Green themes get their own (RegisterCustomColorsForTheme).
-enum class AsmColorSet { Default, Light, RetroGreen };
+// themes, and the Light, Retro Green and Amethyst themes get their own (RegisterCustomColorsForTheme).
+enum class AsmColorSet { Default, Light, RetroGreen, Amethyst };
 
 void SetAsmColors(DissasmColors& colors, AsmColorSet set)
 {
@@ -127,6 +127,26 @@ void SetAsmColors(DissasmColors& colors, AsmColorSet set)
         colors.AsmComment                    = ColorPair{ Color::DarkGreen, T };
         colors.AsmLocalVariableColor         = ColorPair{ Color::Silver, T };
         colors.AsmDefaultColor               = ColorPair{ Color::Green, T };
+        colors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Green };
+        break;
+    case AsmColorSet::Amethyst:
+        // made for teaching: control flow stands out (jumps yellow, call / ret pink), the two kinds of registers differ
+        // (work cyan, stack blue), memory operands red, compares teal, numbers green, locals white, comments gray,
+        // padding a faint purple, system / anti-debug instructions a red badge, the name under the cursor black on
+        // green (the caret on it is black on cyan: Cursor.OverSelection)
+        colors.StructureColor                = ColorPair{ Color::Pink, T };
+        colors.AsmOffsetColor                = ColorPair{ Color::Green, T };
+        colors.AsmIrrelevantInstructionColor = ColorPair{ Color::Magenta, T };
+        colors.AsmWorkRegisterColor          = ColorPair{ Color::Aqua, T };
+        colors.AsmStackRegisterColor         = ColorPair{ Color::Blue, T };
+        colors.AsmCompareInstructionColor    = ColorPair{ Color::Teal, T };
+        colors.AsmFunctionColor              = ColorPair{ Color::Pink, T };
+        colors.AsmLocationInstruction        = ColorPair{ Color::Red, T };
+        colors.AsmJumpInstruction            = ColorPair{ Color::Yellow, T };
+        colors.AsmSystemInstructionColor     = ColorPair{ Color::White, Color::DarkRed };
+        colors.AsmComment                    = ColorPair{ Color::Gray, T };
+        colors.AsmLocalVariableColor         = ColorPair{ Color::White, T };
+        colors.AsmDefaultColor               = ColorPair{ Color::Silver, T };
         colors.AsmTokenHighlight             = ColorPair{ Color::Black, Color::Green };
         break;
     default:
@@ -234,17 +254,19 @@ void Config::Initialize(const AppCUI::Application::Config& config)
         this->AlignPadding                    = true;
     }
 
-    // the default set for every built-in theme, its own set for Light and Retro Green (a theme file wins)
+    // the default set for every built-in theme, its own set for Light, Retro Green and Amethyst (a theme file wins)
     if (Dialogs::ThemeEditor::RegisterCustomColors("DissamColors", AsmColorStorage(AsmColorSet::Default), this)) {
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme("DissamColors", Application::ThemeType::Light, AsmColorStorage(AsmColorSet::Light));
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(
               "DissamColors", Application::ThemeType::RetroGreen, AsmColorStorage(AsmColorSet::RetroGreen));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(
+              "DissamColors", Application::ThemeType::Amethyst, AsmColorStorage(AsmColorSet::Amethyst));
     } else {
         Dialogs::MessageBox::ShowError("Error", "Failed to register dissasm colors");
         assert(false);//abort on debug
     }
     Dialogs::ThemeEditor::RegisterOnThemeChangeCallback(this);
-    // after the registration: on Light / Retro Green the registration changed the current values
+    // after the registration: on Light / Retro Green / Amethyst the registration changed the current values
     UpdateColors(config);
     this->Loaded = true;
 }

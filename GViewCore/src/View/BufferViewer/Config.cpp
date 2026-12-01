@@ -18,6 +18,7 @@ constexpr ColorPair DEFAULT_STRING_COLORS[2]     = { { Color::Red, Color::DarkBl
 // Light (Silver windows) and High Contrast (every highlight a solid background): black on aqua / yellow
 constexpr ColorPair LIGHT_STRING_COLORS[2]       = { { Color::Black, Color::Aqua }, { Color::Black, Color::Yellow } };
 constexpr ColorPair RETRO_GREEN_STRING_COLORS[2] = { { Color::Black, Color::DarkGreen }, { Color::Black, Color::Green } };
+constexpr ColorPair AMETHYST_STRING_COLORS[2]    = { { Color::White, Color::Magenta }, { Color::Black, Color::Aqua } };
 
 AppCUI::Application::Config::CustomColorNameStorage StringColors(const ColorPair (&colors)[2])
 {
@@ -38,11 +39,12 @@ void Config::Initialize()
     using AppCUI::Application::ThemeType;
     this->Colors.Ascii   = DEFAULT_STRING_COLORS[0];
     this->Colors.Unicode = DEFAULT_STRING_COLORS[1];
-    // the default colors for every built-in theme, their own for Light, High Contrast and Retro Green (a theme file wins)
+    // the default colors for every built-in theme, their own for Light, High Contrast, Retro Green and Amethyst (a theme file wins)
     if (Dialogs::ThemeEditor::RegisterCustomColors(std::string(BUFFER_COLORS_CATEGORY), StringColors(DEFAULT_STRING_COLORS), this)) {
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::Light, StringColors(LIGHT_STRING_COLORS));
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::HighContrast, StringColors(LIGHT_STRING_COLORS));
         Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::RetroGreen, StringColors(RETRO_GREEN_STRING_COLORS));
+        Dialogs::ThemeEditor::RegisterCustomColorsForTheme(BUFFER_COLORS_CATEGORY, ThemeType::Amethyst, StringColors(AMETHYST_STRING_COLORS));
     }
     this->Loaded = true;
 }
