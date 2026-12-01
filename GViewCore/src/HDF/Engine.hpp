@@ -11,6 +11,7 @@
 namespace GView::HDF
 {
 class HDFWindow;
+class ContentActions;
 
 // [HDF] section of gview.ini
 struct EngineConfig {
@@ -42,6 +43,7 @@ class Engine final : public EngineInterface, public SessionHost, public ActionEx
     std::vector<uint8> rejectedActions;
     std::vector<std::string> checkedModules;
     std::unique_ptr<HDFWindow> window;
+    std::unique_ptr<ContentActions> contentActions; // <CheckBase64>, <DecodeBase64> on any subject with content
     DisclosureSession* steppingSession{ nullptr };
     uint64 generation{ 0 };
     // ReanalyzeSelection (the engine is its executor): the open-selection code of the viewer that asked for it

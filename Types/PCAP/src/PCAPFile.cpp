@@ -271,7 +271,8 @@ GView::HDF::ActionStatus PCAPFile::Execute(const GView::HDF::GroundActionView& a
         for (const uint32 id : ids) {
             LocalString<64> name;
             name.SetFormat("Connection %u", id);
-            const auto connection = out.CreateSubject(name.ToStringView(), self);
+            // a connection has no byte content of its own (its data becomes a subject of ExtractConnectionData)
+            const auto connection = out.CreateSubject(name.ToStringView(), self, false);
             if (!connection.IsValid())
                 continue;
             const auto stream                  = static_cast<uint16>(id);

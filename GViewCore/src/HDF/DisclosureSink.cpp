@@ -38,9 +38,14 @@ bool DisclosureSink::Assert(PredicateId p, std::span<const ArgValue> args, doubl
 
 Subject DisclosureSink::CreateSubject(std::string_view name, Subject parent)
 {
+    return CreateSubject(name, parent, true);
+}
+
+Subject DisclosureSink::CreateSubject(std::string_view name, Subject parent, bool hasContent)
+{
     if (!session)
         return {};
-    return { session->CreateSubject(name, parent.id, true, true) };
+    return { session->CreateSubject(name, parent.id, hasContent, true) };
 }
 
 Subject DisclosureSink::Self() const

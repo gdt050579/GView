@@ -2,6 +2,7 @@
 // through their RegisterPlugin export; the core modules are listed here because they are not loaded dynamically.
 
 #include "VocabularyRegistry.hpp"
+#include "ContentActions.hpp"
 
 #include "BufferViewer.hpp"
 #include "ContainerViewer.hpp"
@@ -17,6 +18,7 @@ namespace
 {
     const CoreModule CORE_MODULES[] = {
         { "Core:HDF", &DeclareBuiltins },
+        { "Core:Content", &DeclareContentActions },
         { "SmartViewer:Buffer", &GView::View::BufferViewer::RegisterHDFVocabulary },
         { "SmartViewer:Container", &GView::View::ContainerViewer::RegisterHDFVocabulary },
         { "SmartViewer:Dissasm", &GView::View::DissasmViewer::RegisterHDFVocabulary },

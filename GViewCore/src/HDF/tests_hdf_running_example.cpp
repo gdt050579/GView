@@ -104,6 +104,7 @@ struct Fact {
 struct Artifact {
     std::string name;
     std::vector<Fact> initial; // Init_T(artifact): what opening it discloses (the implicit CheckType)
+    bool hasContent{ true };   // false: no byte content of its own (a network connection), so no HasContent
 };
 struct Effect {
     std::vector<Fact> self;        // assertions about the subject beta was selected on
@@ -121,7 +122,7 @@ class FakeTool : public SessionHost, public ActionExecutorInterface
     explicit FakeTool(LoadedSpecification& s) : spec(s)
     {
         auto add = [&](std::string action, std::string_view subject, Effect e) { behaviour[{ std::move(action), NameOf(subject) }] = std::move(e); };
-        add("CheckConnections", "s0", { {}, { { NameOf("c1"), { { "IsConnection", {} } } }, { NameOf("c2"), { { "IsConnection", {} } } } } });
+        add("CheckConnections", "s0", { {}, { { NameOf("c1"), { { "IsConnection", {} } }, false }, { NameOf("c2"), { { "IsConnection", {} } }, false } } });
         add("ExtractConnectionData", "c1", { {}, { { NameOf("s1"), { { "IsPicture", {} }, { "IsBMP", {} } } } } });
         add("ExtractConnectionData", "c2", { {}, { { NameOf("s2"), { { "IsArchive", {} }, { "IsWord", {} } } } } });
         add("CheckMacros", "s2", { { { "HasMacros", {} } }, {} });
@@ -163,7 +164,7 @@ class FakeTool : public SessionHost, public ActionExecutorInterface
         for (const auto& fact : it->second.self)
             REQUIRE(AssertFact(out, self, fact));
         for (const auto& artifact : it->second.created) {
-            const auto child = out.CreateSubject(artifact.name, self);
+            const auto child = out.CreateSubject(artifact.name, self, artifact.hasContent);
             REQUIRE(child.IsValid());
             // opening the new subject: its initial extraction belongs to Gamma_beta (implicit CheckType)
             for (const auto& fact : artifact.initial)
@@ -352,7 +353,7 @@ TEST_CASE("hdf: running example (chapter table steps 0-10)", "[hdf][running-exam
     const auto verdictId       = s.Gamma().Find(spec->signature.predicates.Find("HasMaliciousness"), verdict);
     REQUIRE(verdictId != INVALID_ASSERTION_ID);
     REQUIRE(s.Gamma().Certainty(verdictId) == 0.75);
-    REQUIRE(s.Gamma().Size() == 46);            // |Gamma_10|
+    REQUIRE(s.Gamma().Size() == 44);            // |Gamma_10|
     REQUIRE(s.Gamma().CertaintyLogSize() == 0); // every assertion was disclosed at certainty 1 and derived once
     for (AssertionId a = 0; a < s.Gamma().Size(); a++)
         REQUIRE((a == verdictId ? s.Gamma().Certainty(a) == 0.75 : s.Gamma().Certainty(a) == 1.0));

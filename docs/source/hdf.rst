@@ -88,7 +88,9 @@ Verdicts and interpretation
      *candidate outcome*.
    * Every label declares when the candidate outcome is *settled*: ``"settle": "immediate"`` (default) or ``"exhaustion"``.
      An ``exhaustion`` label is settled only once the exploration is *exhausted*: no non-repeatable action is selectable
-     (the repeatable ones, such as ``ReanalyzeSelection``, do not count, since they stay selectable for ever). Absence
+     that a tool can execute (the repeatable ones, such as ``ReanalyzeSelection``, do not count, since they stay selectable
+     for ever; nor do the actions no executor can run, shown as "no tool can execute it", e.g. an action no plugin
+     implements or one that needs the window of a subject that was closed: they could never complete). Absence
      clauses read the current knowledge, so a non-repeatable action may still disclose the evidence they exclude:
      ``Benign`` (``no HasMaliciousness > 0.30``) settles at exhaustion, ``Malicious`` immediately.
    * The outcome is the candidate when it is settled and ``Inconclusive`` otherwise: a candidate that is not settled is
@@ -160,6 +162,7 @@ Every ``predicates``/``actions`` entry has a ``generator`` list naming who produ
 ``GenericPlugin:<Name>``  a generic plugin (``GenericPlugins/<Name>``)
 ``SmartViewer:<Name>``    a core viewer (``Buffer``, ``Text``, ``Dissasm``, ...)
 ``Core:HDF``              the engine (built-ins and ``Done_a``)
+``Core:Content``          the engine's content actions (``CheckBase64``, ``DecodeBase64``, ``IsBase64``)
 ``Rule:<RuleName>``       a derived predicate: the head of that assertion rule (its arity is inferred from the body)
 ``Manual``                hand-written; never modified or removed by ``hdf augment``
 ========================  ==================================================================================
@@ -283,12 +286,40 @@ the actions it owns through ``GView::HDF::ActionExecutorInterface``. A PCAP-size
 * ``CheckConnections(x)`` (PCAP) creates one subject, with ``IsConnection(c)``, per connection whose data the plugin
   recognizes (today an HTTP message body with a ``Content-Length``) and per connection that transfers an executable or a
   script (also ``HasConnectionWithExecutable`` / ``HasConnectionWithScript``); at most 4 096, the executable and script
-  connections first. Other traffic (TLS, DNS, chunked HTTP) gets no subject. ``ExtractConnectionData(c)`` opens the
-  transferred data (the first HTTP response body) as a child of ``c``.
+  connections first. Other traffic (TLS, DNS, chunked HTTP) gets no subject. A connection has no byte content of its
+  own (no ``HasContent``). ``ExtractConnectionData(c)`` opens the transferred data (the first HTTP response body) as a
+  child of ``c``.
+* The other shipped actions and their tools:
+
+  ========================  ===============================  ======================================================================
+  Action                    Tool                             Discloses
+  ========================  ===============================  ======================================================================
+  ``CheckMacros(x)``        ZIP (.docx/.docm), DOC           ``HasMacros(x)`` when the document has a VBA project
+                                                             (``word/vbaProject.bin`` or a part declared as a VBA project in
+                                                             ``[Content_Types].xml``; the modules of the compound file)
+  ``CheckScripts(x)``       ZIP (.docx/.docm)                ``HasScript(x)`` when the package stores a script file (``.js``,
+                                                             ``.vbs``, ``.ps1``, ``.bat``, ``.hta``, ...) or an embedded OLE
+                                                             object (``word/embeddings/*.bin``) packages one; no tool yet for a
+                                                             Word 97-2003 document
+  ``CheckBase64(x)``        the engine (any subject with     ``IsBase64(x)`` when the content is base64 text (read as a
+                            an open window)                  stream; hex-only or letter-only text is not taken for base64)
+  ``DecodeBase64(x)``       the engine                       a new subject ``x (base64 decoded)`` extracted from ``x``, opened in its
+                                                             own window (its type plugin discloses into the same step); at most
+                                                             64 MiB of base64 text; fails when no window opens
+  ``CheckSuspicDetails(x)`` PE                               ``ContainsDomain(x, "http://host")`` (or ``https://``, the host as
+                                                             written) for the URLs of its strings,
+                                                             ``UsesCryptoWallets(x)`` (wallet files and folders named in its
+                                                             strings), ``UsesNetworkAPIs(x)`` (imports from ws2_32, wsock32,
+                                                             wininet, winhttp, urlmon); the first 64 MiB are scanned
+  ========================  ===============================  ======================================================================
+
+  An action that finds nothing still succeeds (``Done_a`` is added; no negative assertion).
 * A window that an executor opens after ``CreateSubject`` (``GView::App::OpenBuffer`` ...) is attached to that subject and
-  its ``PopulateWindow`` disclosures belong to the same step.
+  its ``PopulateWindow`` disclosures belong to the same step. ``CreateSubject(name, parent, false)`` creates a subject
+  without byte content of its own (no ``HasContent``, so the content actions are not offered for it).
 * Disclosures made outside ``PopulateWindow`` and outside a step (a plugin command) should be grouped with
   ``auto scope = hdf->BeginObservation(subject, "CommandName");``: everything disclosed until ``scope`` is destroyed is one
   observation transition (the closure runs once).
-* Executors are owned by a subject: a ground action is executed by the executor registered by the closest ancestor of its
-  first ``Subject`` argument; executors are dropped when the window of their subject closes.
+* Executors are owned by a subject: a ground action is executed by the executor registered for its first ``Subject``
+  argument; a subject without content of its own (a connection) uses the executor of its closest ancestor. Executors are
+  dropped when the window of their subject closes, and an executor answers only for the subject it was registered for.

@@ -3,6 +3,7 @@
 
 #include "SpecificationLoader.hpp"
 #include "Explanation.hpp"
+#include "ContentActions.hpp"
 
 #include <catch.hpp>
 
@@ -1165,6 +1166,44 @@ TEST_CASE("hdf: DiscloseUnary discloses p(s) for every declared unary predicate 
     REQUIRE(engine.explanation == "parsed the bitmap header");
 }
 
+TEST_CASE("hdf: CheckBase64 recognizes base64 text (the content action of Core:Content)", "[hdf]")
+{
+    auto looks = [](std::string_view text) { return LooksLikeBase64(BufferView(text.data(), text.size())); };
+    // base64 of "hello world, this is HDF" (24 bytes: no padding), of "hello world!" with padding, in lines, with blanks around
+    REQUIRE(looks("aGVsbG8gd29ybGQsIHRoaXMgaXMgSERG"));
+    REQUIRE(looks("aGVsbG8gd29ybGQh"));
+    REQUIRE(looks("aGVsbG8gd29y\r\nbGQsIHRoaXMg\naXMgSERG"));
+    REQUIRE(looks("  \taGVsbG8gd29ybGQsIHRoaXMgaXMgSERG\r\n"));
+    REQUIRE(looks("aGVsbG8gd29ybGQsIGhpIQ=="));
+    // not base64: too short, a sentence (blanks inside), characters outside the alphabet, data after the padding, a
+    // length that is not a whole number of quanta, too much padding
+    REQUIRE_FALSE(looks("aGVsbG8="));
+    REQUIRE_FALSE(looks("This is a plain sentence of text"));
+    REQUIRE_FALSE(looks("<payload>aGVsbG8gd29ybGQh</payload>"));
+    REQUIRE_FALSE(looks("aGVsbG8gd29ybGQh==aGVsbG8gd29ybGQh"));
+    REQUIRE_FALSE(looks("aGVsbG8gd29ybGQsIHRoaXMgaXMgSER"));
+    REQUIRE_FALSE(looks("aGVsbG8gd29ybGQsIGhp==="));
+    REQUIRE_FALSE(looks(""));
+    // a hash or a GUID (hex digits only) and a long word (letters only) are not taken for base64
+    REQUIRE_FALSE(looks("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    REQUIRE_FALSE(looks("ThisIsALongIdentifierName"));
+    // a UTF-8 byte order mark and blanks at the end of a line are allowed
+    REQUIRE(looks("\xEF\xBB\xBF"
+                  "aGVsbG8gd29ybGQh"));
+    REQUIRE(looks("aGVsbG8gd29y  \r\nbGQsIHRoaXMg\t\naXMgSERG"));
+    // the scanner streams: the verdict does not depend on how the content is split
+    Base64Scanner split;
+    REQUIRE(split.Feed(BufferView("aGVsbG8gd2", 10)));
+    REQUIRE(split.Feed(BufferView("9ybGQh", 6)));
+    REQUIRE(split.Result());
+    Base64Scanner stops;
+    REQUIRE_FALSE(stops.Feed(BufferView("MZ\x90\x00", 4))); // a PE: the rest need not be read
+    REQUIRE_FALSE(stops.Result());
+    // the decoder input: the characters without the line breaks and the surrounding blanks
+    const std::string_view lines = "  aGVsbG8gd29y\r\nbGQh\n";
+    REQUIRE(CompactBase64(BufferView(lines.data(), lines.size())) == "aGVsbG8gd29ybGQh");
+}
+
 TEST_CASE("hdf: nested scopes join the open transition", "[hdf]")
 {
     Fixture f;
@@ -1877,6 +1916,39 @@ TEST_CASE("hdf: stopping policy", "[hdf]")
               "Benign (conclusive, settled: the exploration is exhausted)");
         const auto settled = ExplanationFormatter::ToMarkdown(Explanation::Build(s, f.spec->interpretation, x), f.spec->interpretation);
         REQUIRE(Contains(settled, "settled: the exploration is exhausted, no non-repeatable action is selectable (Benign settles at exhaustion)"));
+    }
+    SECTION("an action that no tool can execute does not keep the exploration open")
+    {
+        // Unpack(signed.zip) is selectable but no executor can run it: it could never complete, so it is not pending and
+        // Benign settles at once (GView's Exhausted counts the actions a tool can execute)
+        Fixture f;
+        auto& s      = f.NewSession(ManualPolicy());
+        const auto x = s.BeginRoot("signed.zip", true);
+        s.Disclose(f.P("IsArchive"), { Subject{ x } });
+        s.Disclose(f.P("IsSigned"), { Subject{ x } });
+        s.Disclose(f.P("HasValidSignature"), { Subject{ x } });
+        s.EndInitialExtraction();
+        REQUIRE(s.Selectable().size() == 2); // Unpack(signed.zip) and the repeatable ReanalyzeSelection(signed.zip)
+        REQUIRE(s.PendingCount() == 0);
+        REQUIRE(s.IsExhausted());
+        REQUIRE(s.LastDecision().outcome.index == BENIGN);
+        REQUIRE(s.LastDecision().settled);
+        // a tool appears (a window registers the executor) or goes away: RefreshExecutability recounts outside a transition
+        LambdaExecutor unpack;
+        unpack.fn                  = [&](const GroundActionView&, const ActionInput*, DisclosureSink&) { return ActionStatus::Success; };
+        f.executors[f.A("Unpack")] = &unpack;
+        s.RefreshExecutability();
+        REQUIRE(s.PendingCount() == 1);
+        REQUIRE(s.LastDecision().reason == InconclusiveReason::Provisional);
+        f.executors.erase(f.A("Unpack"));
+        s.RefreshExecutability();
+        REQUIRE(s.IsExhausted());
+        REQUIRE(s.LastDecision().outcome.index == BENIGN);
+        // a finished session is frozen: its decision no longer follows the executors
+        s.Finish(StopReason::ManualStop);
+        f.executors[f.A("Unpack")] = &unpack;
+        s.RefreshExecutability();
+        REQUIRE(s.IsExhausted());
     }
     SECTION("HasBenignity alone with no selectable action stops at once with Benign; Malicious settles immediately")
     {

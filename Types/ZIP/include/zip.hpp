@@ -6,9 +6,20 @@ namespace GView::Type::ZIP
 {
 // keys of the panels (configurable from the "Keyboard shortcuts" window)
 inline GView::StandardPanelKeys PANEL_KEYS;
-class ZIPFile : public TypeInterface, public View::ContainerViewer::EnumerateInterface, public View::ContainerViewer::OpenItemInterface
+// the HDF symbols of an Office Open XML Word document (resolved when the window discloses IsWord)
+struct WordDocumentHDF {
+    GView::HDF::Subject owner; // the subject of this window: the executor answers only for it
+    GView::HDF::PredicateId HasMacros{ GView::HDF::INVALID_PREDICATE_ID }, HasScript{ GView::HDF::INVALID_PREDICATE_ID };
+    GView::HDF::ActionId CheckMacros{ GView::HDF::INVALID_ACTION_ID }, CheckScripts{ GView::HDF::INVALID_ACTION_ID };
+};
+
+class ZIPFile : public TypeInterface,
+                public View::ContainerViewer::EnumerateInterface,
+                public View::ContainerViewer::OpenItemInterface,
+                public GView::HDF::ActionExecutorInterface
 {
   public:
+    WordDocumentHDF word;
     uint32 currentItemIndex{ 0 };
     // declared before 'info': the minizip-ng reader (in 'info') closes the copy before the copy is deleted
     GView::App::TemporaryFile tempCopy{};
@@ -26,6 +37,15 @@ class ZIPFile : public TypeInterface, public View::ContainerViewer::EnumerateInt
     bool Update();
     // an entry with exactly this path exists (paths use '/', as stored in the archive)
     bool HasEntry(std::u8string_view path) const;
+    // the path of the first file entry whose name ends with one of the extensions (case-insensitive, e.g. ".js")
+    std::optional<std::string> FindEntryWithExtension(std::initializer_list<std::string_view> extensions) const;
+    // the decompressed content of a (not encrypted) entry of at most maxSize bytes
+    bool ReadEntry(uint32 index, Buffer& output, uint64 maxSize);
+    // a script packaged in an embedded OLE object of a Word document (word/embeddings/*.bin): "entry (name.ext)"
+    std::optional<std::string> FindEmbeddedScript(std::initializer_list<std::string_view> extensions);
+    // <CheckMacros>(x) and <CheckScripts>(x) for a Word document (.docx / .docm)
+    GView::HDF::ActionStatus Execute(
+          const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput* input, GView::HDF::DisclosureSink& out) override;
 
     std::string_view GetTypeName() override
     {

@@ -1872,7 +1872,10 @@ void InitPePredicates(Reference<GView::View::WindowInterface> win, Reference<PE:
                                        "HasRWXSection",
                                        "HasTLSCallbacks",
                                        "UsesDynamicApiResolution",
-                                       "ImportsProcessInjectionAPIs" };
+                                       "ImportsProcessInjectionAPIs",
+                                       "ContainsDomain",
+                                       "UsesCryptoWallets",
+                                       "UsesNetworkAPIs" };
     HDF::PredicateId ids[std::size(names)];
     HDF::EngineInterface::Lookup report;
     if (!hdf->LookupPredicates(names, ids, &report))
@@ -1888,6 +1891,10 @@ void InitPePredicates(Reference<GView::View::WindowInterface> win, Reference<PE:
     p.HasTLSCallbacks             = ids[6];
     p.UsesDynamicApiResolution    = ids[7];
     p.ImportsProcessInjectionAPIs = ids[8];
+    p.ContainsDomain              = ids[9];
+    p.UsesCryptoWallets           = ids[10];
+    p.UsesNetworkAPIs             = ids[11];
+    p.CheckSuspicDetails          = hdf->Action("CheckSuspicDetails");
     pe->hdf                       = hdf;
 }
 
@@ -1905,6 +1912,10 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<GView::View::WindowInterface> win)
         if (pe->hasOverlay && HDF::EngineInterface::IsValid(pe->predicates.HasOverlayData))
             pe->hdf->Disclose(subject, pe->predicates.HasOverlayData, { subject, pe->overlaySize });
         pe->EmitHDFStaticHeuristics(pe->hdf, subject);
+        // the PE plugin is the tool of <CheckSuspicDetails>(x) for this subject
+        pe->predicates.owner = subject;
+        if (pe->predicates.CheckSuspicDetails != HDF::INVALID_ACTION_ID)
+            pe->hdf->RegisterActionExecutor(pe->predicates.CheckSuspicDetails, subject, Reference<HDF::ActionExecutorInterface>(pe.operator->()));
     }
 
 #ifdef DISSASM_DEV
@@ -1967,6 +1978,12 @@ PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
           "ImportsProcessInjectionAPIs",
           { { "x", "Subject" }, { "count", "Int" }, { "sample", "String" } },
           "{x} imports {count} process-injection related APIs (e.g. {sample})");
+    // <CheckSuspicDetails>(x): what a stealer looks like in a PE (the running example of the HDF chapter)
+    v.Sort("Domain", "String");
+    v.Predicate("ContainsDomain", { { "x", "Subject" }, { "d", "Domain" } }, "{x} contains the domain {d}");
+    v.Predicate("UsesCryptoWallets", { { "x", "Subject" } }, "{x} accesses crypto wallets");
+    v.Predicate("UsesNetworkAPIs", { { "x", "Subject" } }, "{x} uses network APIs");
+    v.Action("CheckSuspicDetails", { { "x", "Subject" } }, "Look for suspicious details in {x}");
 }
 
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)

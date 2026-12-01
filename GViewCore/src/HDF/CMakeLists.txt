@@ -31,6 +31,8 @@ set(HDF_SOURCES
     CoreVocabulary.cpp
     Tooling.hpp
     Tooling.cpp
+    ContentActions.hpp
+    ContentActions.cpp
     Engine.hpp
     Engine.cpp
     HDFWindow.hpp

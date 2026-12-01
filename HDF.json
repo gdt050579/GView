@@ -107,7 +107,9 @@
       ],
       "denotation": "{x} has macros",
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:DOC",
+        "Plugin:ZIP"
       ]
     },
     {
@@ -134,7 +136,8 @@
       ],
       "denotation": "{x} is base64 encoded",
       "generator": [
-        "Manual"
+        "Manual",
+        "Core:Content"
       ]
     },
     {
@@ -151,7 +154,8 @@
       ],
       "denotation": "{x} contains the domain {d}",
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:PE"
       ]
     },
     {
@@ -164,7 +168,8 @@
       ],
       "denotation": "{x} accesses crypto wallets",
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:PE"
       ]
     },
     {
@@ -177,7 +182,8 @@
       ],
       "denotation": "{x} uses network APIs",
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:PE"
       ]
     },
     {
@@ -629,6 +635,19 @@
       "generator": [
         "Plugin:PCAP"
       ]
+    },
+    {
+      "name": "HasScript",
+      "arity": [
+        {
+          "name": "x",
+          "sort": "Subject"
+        }
+      ],
+      "denotation": "{x} contains a script",
+      "generator": [
+        "Plugin:ZIP"
+      ]
     }
   ],
   "actions": [
@@ -643,7 +662,9 @@
       "denotation": "Check {x} for macros",
       "repeatable": false,
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:DOC",
+        "Plugin:ZIP"
       ]
     },
     {
@@ -657,7 +678,8 @@
       "denotation": "Check {x} for scripts",
       "repeatable": false,
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:ZIP"
       ]
     },
     {
@@ -671,7 +693,8 @@
       "denotation": "Check whether {x} is base64 encoded",
       "repeatable": false,
       "generator": [
-        "Manual"
+        "Manual",
+        "Core:Content"
       ]
     },
     {
@@ -685,7 +708,8 @@
       "denotation": "Decode the base64 content of {x}",
       "repeatable": false,
       "generator": [
-        "Manual"
+        "Manual",
+        "Core:Content"
       ]
     },
     {
@@ -699,7 +723,8 @@
       "denotation": "Look for suspicious details in {x}",
       "repeatable": false,
       "generator": [
-        "Manual"
+        "Manual",
+        "Plugin:PE"
       ]
     },
     {
@@ -862,6 +887,22 @@
         "IsBase64(x)"
       ],
       "head": "DecodeBase64(x)"
+    },
+    {
+      "name": "Base64OfContent",
+      "body": [
+        "HasContent(x)"
+      ],
+      "head": "CheckBase64(x)",
+      "explanation": "a subject with content: check whether it is base64 text"
+    },
+    {
+      "name": "SuspiciousDetailsOfPE",
+      "body": [
+        "IsPE(x)"
+      ],
+      "head": "CheckSuspicDetails(x)",
+      "explanation": "a PE file: look for the details of a stealer (domains, crypto wallets, network APIs)"
     }
   ],
   "interpretation": {

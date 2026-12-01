@@ -580,8 +580,22 @@ namespace Type
                   IsSigned{ GView::HDF::INVALID_PREDICATE_ID }, HasValidSignature{ GView::HDF::INVALID_PREDICATE_ID },
                   IsLikelyPacked{ GView::HDF::INVALID_PREDICATE_ID }, HasRWXSection{ GView::HDF::INVALID_PREDICATE_ID },
                   HasTLSCallbacks{ GView::HDF::INVALID_PREDICATE_ID }, UsesDynamicApiResolution{ GView::HDF::INVALID_PREDICATE_ID },
-                  ImportsProcessInjectionAPIs{ GView::HDF::INVALID_PREDICATE_ID };
+                  ImportsProcessInjectionAPIs{ GView::HDF::INVALID_PREDICATE_ID }, ContainsDomain{ GView::HDF::INVALID_PREDICATE_ID },
+                  UsesCryptoWallets{ GView::HDF::INVALID_PREDICATE_ID }, UsesNetworkAPIs{ GView::HDF::INVALID_PREDICATE_ID };
+            GView::HDF::ActionId CheckSuspicDetails{ GView::HDF::INVALID_ACTION_ID };
+            GView::HDF::Subject owner; // the subject of this window: the executor answers only for it
         };
+
+        // what <CheckSuspicDetails>(x) found: URLs (scheme://host), crypto wallet markers, network imports
+        struct SuspiciousDetails {
+            std::vector<std::string> urls;
+            std::vector<std::string> walletMarkers;
+            std::vector<std::string> networkImports;
+        };
+        // the strings of data (printable ASCII and UTF-16LE runs of at least 5 characters) in its first maxBytes bytes
+        void ForEachStringRun(GView::Utils::DataCache& data, uint64 maxBytes, const std::function<void(std::string_view)>& visit);
+        // the URLs and the wallet markers of one string (appended once each, at most `limit` of each)
+        void FindSuspiciousStrings(std::string_view text, SuspiciousDetails& out, size_t limit);
 
         enum class MachineType : uint16
         {
@@ -700,7 +714,8 @@ namespace Type
 
         class PEFile : public TypeInterface,
                        public GView::View::BufferViewer::OffsetTranslateInterface,
-                       public GView::View::BufferViewer::PositionToColorInterface
+                       public GView::View::BufferViewer::PositionToColorInterface,
+                       public GView::HDF::ActionExecutorInterface
         {
           public:
             struct ExportedFunction
@@ -869,6 +884,10 @@ namespace Type
 
             // static heuristics disclosed during the initial extraction (HasRWXSection, HasTLSCallbacks, imports, packing)
             void EmitHDFStaticHeuristics(Reference<GView::HDF::EngineInterface> engine, GView::HDF::Subject subject);
+            // <CheckSuspicDetails>(x): the URLs and the crypto wallet markers of the strings, the network imports
+            SuspiciousDetails FindSuspiciousDetails();
+            GView::HDF::ActionStatus Execute(
+                  const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput* input, GView::HDF::DisclosureSink& out) override;
             bool BuildSymbols();
             bool BuildRichHeader();
 

@@ -2542,7 +2542,162 @@ static void AppendCsvUnique(std::vector<std::string>& out, std::string_view add)
     out.emplace_back(std::string{ add });
 }
 
+// markers of the files and folders crypto wallets keep their keys in (stealers look for them by name)
+static constexpr std::string_view CRYPTO_WALLET_MARKERS[] = { "wallet.dat",
+                                                              "\\Electrum\\wallets",
+                                                              "\\Exodus\\exodus.wallet",
+                                                              "\\Ethereum\\keystore",
+                                                              "\\Bitcoin\\wallets",
+                                                              "\\Monero\\wallets",
+                                                              "\\Armory\\",
+                                                              "\\Coinomi\\",
+                                                              "\\atomic\\Local Storage",
+                                                              "MetaMask",
+                                                              "nkbihfbeogaeaoehlefnkodbefgpgknn" };
+// the libraries of the Windows network APIs (sockets, WinINet, WinHTTP, URL monikers)
+static constexpr std::string_view NETWORK_DLLS[] = { "ws2_32.dll", "wsock32.dll", "wininet.dll", "winhttp.dll", "urlmon.dll" };
+// the strings and the imports read by <CheckSuspicDetails>(x)
+static constexpr uint64 MAX_SUSPICIOUS_SCAN  = 64ULL * 1024 * 1024;
+static constexpr size_t MAX_SUSPICIOUS_ITEMS = 256;
+static constexpr size_t MIN_STRING_RUN       = 5;
+static constexpr size_t MAX_STRING_RUN       = 4096;
+
+static bool ContainsI(std::string_view text, std::string_view what, size_t& position, size_t from = 0)
+{
+    if (what.empty() || text.size() < what.size())
+        return false;
+    for (size_t i = from; i + what.size() <= text.size(); i++) {
+        size_t k = 0;
+        while (k < what.size() && std::tolower(static_cast<uint8>(text[i + k])) == std::tolower(static_cast<uint8>(what[k])))
+            k++;
+        if (k == what.size()) {
+            position = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
+
+void GView::Type::PE::ForEachStringRun(GView::Utils::DataCache& data, uint64 maxBytes, const std::function<void(std::string_view)>& visit)
+{
+    // printable ASCII runs, and UTF-16LE runs (a printable byte followed by 0) for each of the two alignments
+    std::string ascii, wide[2];
+    auto flush = [&](std::string& run) {
+        if (run.size() >= MIN_STRING_RUN)
+            visit(run);
+        run.clear();
+    };
+    auto printable     = [](uint8 c) { return (c >= 0x20 && c < 0x7F) || c == '\t'; };
+    const uint64 size  = std::min<uint64>(data.GetSize(), maxBytes);
+    const uint32 chunk = std::max<uint32>(data.GetCacheSize(), 4096);
+    uint8 previous     = 0;
+    for (uint64 offset = 0; offset < size;) {
+        const auto view = data.Get(offset, static_cast<uint32>(std::min<uint64>(chunk, size - offset)), true);
+        if (!view.IsValid() || view.GetLength() == 0)
+            break;
+        for (size_t i = 0; i < view.GetLength(); i++) {
+            const uint64 position = offset + i;
+            const uint8 c         = view[i];
+            if (printable(c)) {
+                ascii.push_back(static_cast<char>(c));
+                if (ascii.size() >= MAX_STRING_RUN)
+                    flush(ascii);
+            } else {
+                flush(ascii);
+            }
+            if (position > 0) {
+                // the UTF-16LE character that starts at position - 1
+                auto& run = wide[(position - 1) & 1];
+                if (printable(previous) && c == 0) {
+                    run.push_back(static_cast<char>(previous));
+                    if (run.size() >= MAX_STRING_RUN)
+                        flush(run);
+                } else {
+                    flush(run);
+                }
+            }
+            previous = c;
+        }
+        offset += view.GetLength();
+    }
+    flush(ascii);
+    flush(wide[0]);
+    flush(wide[1]);
+}
+
+void GView::Type::PE::FindSuspiciousStrings(std::string_view text, SuspiciousDetails& out, size_t limit)
+{
+    auto addOnce = [limit](std::vector<std::string>& list, std::string value) {
+        if (list.size() < limit && std::find(list.begin(), list.end(), value) == list.end())
+            list.push_back(std::move(value));
+    };
+    // URLs: scheme://host (the host as written: letters, digits, '.', '-'; at least one '.')
+    for (const std::string_view scheme : { std::string_view("http://"), std::string_view("https://") }) {
+        size_t position = 0;
+        for (size_t from = 0; ContainsI(text, scheme, position, from); from = position + scheme.size()) {
+            size_t end = position + scheme.size();
+            while (end < text.size() && (std::isalnum(static_cast<uint8>(text[end])) || text[end] == '.' || text[end] == '-'))
+                end++;
+            auto host = text.substr(position + scheme.size(), end - position - scheme.size());
+            while (!host.empty() && (host.back() == '.' || host.back() == '-'))
+                host.remove_suffix(1); // "visit http://evil.net." ends a sentence, not the host
+            if (host.size() >= 3 && host.find('.') != std::string_view::npos && host.front() != '.') {
+                std::string url(scheme);
+                for (auto& ch : url)
+                    ch = static_cast<char>(std::tolower(static_cast<uint8>(ch)));
+                url.append(host);
+                addOnce(out.urls, std::move(url));
+            }
+        }
+    }
+    for (const auto marker : CRYPTO_WALLET_MARKERS) {
+        size_t position = 0;
+        if (ContainsI(text, marker, position))
+            addOnce(out.walletMarkers, std::string(marker));
+    }
+}
+
+SuspiciousDetails PEFile::FindSuspiciousDetails()
+{
+    SuspiciousDetails details;
+    ForEachStringRun(obj->GetData(), MAX_SUSPICIOUS_SCAN, [&](std::string_view text) { FindSuspiciousStrings(text, details, MAX_SUSPICIOUS_ITEMS); });
+    for (const auto& f : impFunc) {
+        if (f.dllIndex >= impDLL.size() || f.Name.GetText() == nullptr || f.Name.Len() == 0)
+            continue;
+        const std::string_view dll(impDLL[f.dllIndex].Name.GetText(), impDLL[f.dllIndex].Name.Len());
+        for (const auto network : NETWORK_DLLS)
+            if (dll.size() == network.size() && String::StartsWith(dll, network, true)) {
+                if (details.networkImports.size() < MAX_SUSPICIOUS_ITEMS)
+                    AppendCsvUnique(details.networkImports, f.Name.ToStringView());
+                break;
+            }
+    }
+    return details;
+}
+
+GView::HDF::ActionStatus PEFile::Execute(const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput*, GView::HDF::DisclosureSink& out)
+{
+    using GView::HDF::ActionStatus;
+    if (action.action != predicates.CheckSuspicDetails || out.Self().id != predicates.owner.id)
+        return ActionStatus::Failed; // this tool reads this file only
+    const auto self    = out.Self();
+    const auto details = FindSuspiciousDetails();
+    auto list          = [](const std::vector<std::string>& items) {
+        std::string text;
+        for (size_t i = 0; i < items.size() && i < 6; i++)
+            text += (i ? ", " : "") + items[i];
+        return text;
+    };
+    for (const auto& url : details.urls)
+        out.Assert(predicates.ContainsDomain, { self, url }, "a string of the file names this host");
+    if (!details.walletMarkers.empty())
+        out.Assert(predicates.UsesCryptoWallets, { self }, "strings name crypto wallet files: " + list(details.walletMarkers));
+    if (!details.networkImports.empty())
+        out.Assert(predicates.UsesNetworkAPIs, { self }, "imports network APIs: " + list(details.networkImports));
+    return ActionStatus::Success; // nothing found is a result too: no negative assertion
+}
 
 void PEFile::EmitHDFStaticHeuristics(Reference<GView::HDF::EngineInterface> engine, GView::HDF::Subject subject)
 {

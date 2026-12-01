@@ -1354,9 +1354,12 @@ namespace HDF
         // without a certainty has certainty 1); an assertion asserted twice keeps the largest certainty reported for it
         bool Assert(PredicateId p, std::initializer_list<ArgValue> args, double certainty, std::string_view explanation = {});
         bool Assert(PredicateId p, std::span<const ArgValue> args, double certainty, std::string_view explanation = {});
-        // a fresh Subject constant y with ExtractedFrom(y, parent) and HasName(y, name); a window opened for it by the
-        // executor (OpenBuffer / OpenItem) attaches to y
+        // a fresh Subject constant y with ExtractedFrom(y, parent), HasName(y, name) and HasContent(y); a window opened for
+        // it by the executor (OpenBuffer / OpenItem) attaches to y
         Subject CreateSubject(std::string_view name, Subject parent);
+        // the same; hasContent = false for a subject that has no byte content of its own (e.g. a network connection):
+        // no HasContent(y), so the actions that read content are not enabled for it
+        Subject CreateSubject(std::string_view name, Subject parent, bool hasContent);
         // the subject the step was selected on (the first Subject argument of beta)
         Subject Self() const;
     };
@@ -1388,9 +1391,10 @@ namespace HDF
     struct CORE_EXPORT EngineInterface {
         virtual PredicateId Predicate(std::string_view name) const = 0;
         virtual ActionId Action(std::string_view name) const       = 0;
-        // one executor per (action symbol, owner subject); a ground action is executed by the executor whose owner is
-        // the closest ancestor (via ExtractedFrom) of its first Subject argument. Executors are dropped when the window
-        // of their owner subject closes.
+        // one executor per (action symbol, owner subject); a ground action is executed by the executor whose owner is its
+        // first Subject argument, or, for a subject without content of its own (CreateSubject(.., false), e.g. a
+        // connection), the closest ancestor (via ExtractedFrom) that has one; else by a global executor (owner Subject{}).
+        // Executors are dropped when the window of their owner subject closes.
         virtual bool RegisterActionExecutor(ActionId a, Subject owner, Reference<ActionExecutorInterface> executor) = 0;
         virtual void UnregisterActionExecutor(Reference<ActionExecutorInterface> executor)                          = 0;
         // an observation of subject s (inside the current scope, or a one-call observation when no scope is open); the

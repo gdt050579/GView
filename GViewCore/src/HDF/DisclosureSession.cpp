@@ -186,15 +186,12 @@ void DisclosureSession::AfterTransition(uint32 transitionIndex)
     enabledUpTo = gamma.Size();
     completed.resize(enabled.Size());
     selectable.clear();
-    pendingCount = 0;
     for (GroundActionId b = 0; b < enabled.Size(); b++) {
         completed[b] = ActionEntailment::IsCompleted(gamma, signature, enabled, b) ? 1 : 0;
-        if (completed[b])
-            continue;
-        selectable.push_back(b);
-        if (!signature.actions.Get(enabled.Get(b).action).repeatable)
-            pendingCount++; // a selectable non-repeatable action: the exploration is not exhausted
+        if (!completed[b])
+            selectable.push_back(b);
     }
+    CountPending();
     // pi is evaluated on I(K_i+1): a derived verdict assertion is evidence, not a stopping condition
     RefreshDecision();
     if (!finished) {
@@ -529,6 +526,28 @@ StepResult DisclosureSession::Step(GroundActionId beta, const ActionInput* input
     result.transition   = trace.Size();
     CloseScope();
     return result;
+}
+
+void DisclosureSession::CountPending()
+{
+    // a selectable non-repeatable action keeps the exploration open only when a tool can execute it (without a host every
+    // action counts, as in the chapter)
+    pendingCount = 0;
+    for (const auto b : selectable)
+        if (!signature.actions.Get(enabled.Get(b).action).repeatable && (!host || host->ExecutorFor(*this, b) != nullptr))
+            pendingCount++;
+}
+
+void DisclosureSession::RefreshExecutability()
+{
+    if (!registry.IsValid(root) || finished)
+        return; // a finished session is frozen: its decision is the one it stopped with
+    const auto before = pendingCount;
+    CountPending();
+    if (before != pendingCount) {
+        generation++;
+        RefreshDecision();
+    }
 }
 
 void DisclosureSession::RefreshDecision()

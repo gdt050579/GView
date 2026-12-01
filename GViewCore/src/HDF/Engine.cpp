@@ -1,4 +1,5 @@
 #include "Engine.hpp"
+#include "ContentActions.hpp"
 #include "HDFWindow.hpp"
 
 #include <algorithm>
@@ -143,8 +144,10 @@ bool Engine::Init()
         spec->stopping.kind = *config.stoppingPolicy;
     if (config.maxSteps > 0)
         spec->stopping.maxSteps = config.maxSteps;
-    // the engine executes <ReanalyzeSelection>(x) itself
+    // the engine executes <ReanalyzeSelection>(x) itself, and the content actions of HDF.json on any subject
     RegisterActionExecutor(spec->signature.reanalyzeSelection, Subject{}, this);
+    contentActions = std::make_unique<ContentActions>(*this);
+    contentActions->Register();
     return true;
 }
 
@@ -267,14 +270,25 @@ ActionExecutorInterface* Engine::ExecutorFor(const DisclosureSession& session, G
             subject = session.Pool().AsSubject(c);
             break;
         }
-    // the executor owned by the closest ancestor of the subject (the plugin instance of the window it came from)
-    for (uint32 guard = 0; registry.IsValid(subject) && guard <= registry.Count(); guard++, subject = registry.Get(subject).parent)
+    // the executor owned by the subject itself, else by the closest ancestor for a subject without content of its own (a
+    // part of the ancestor's object, e.g. a connection of a capture): a subject with content has its own window and
+    // plugin, and when that window is closed an ancestor's tool must not answer for it (it would read the wrong object)
+    const SubjectId first = subject;
+    for (uint32 guard = 0; registry.IsValid(subject) && guard <= registry.Count(); guard++) {
         for (auto& entry : executors)
             if (entry.action == ga.action && entry.owner == subject && entry.executor.IsValid())
                 return entry.executor.operator->();
+        if (registry.Get(subject).hasContent)
+            break;
+        subject = registry.Get(subject).parent;
+    }
     for (auto& entry : executors)
-        if (entry.action == ga.action && entry.owner == INVALID_SUBJECT_ID && entry.executor.IsValid())
+        if (entry.action == ga.action && entry.owner == INVALID_SUBJECT_ID && entry.executor.IsValid()) {
+            // the content actions read the subject's window: they cannot run once it is closed
+            if (entry.executor.operator->() == contentActions.get() && !contentActions->CanExecute(Subject{ first }, ga.action))
+                return nullptr;
             return entry.executor.operator->();
+        }
     return nullptr;
 }
 
@@ -353,6 +367,9 @@ void Engine::DetachWindow(Subject s)
         return;
     registry.GetMutable(s.id).window.Reset();
     std::erase_if(executors, [&](const ExecutorEntry& e) { return e.owner == s.id; });
+    // the actions of s (and of its content-less parts) may have lost their tool: Exhausted can change
+    if (auto* session = SessionOf(s); session && !session->IsStepInProgress() && !session->IsScopeOpen())
+        session->RefreshExecutability();
 }
 
 StepResult Engine::Step(DisclosureSession& session, GroundActionId beta, const ActionInput* input)

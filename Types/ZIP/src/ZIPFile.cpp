@@ -51,6 +51,130 @@ bool ZIPFile::HasEntry(std::u8string_view path) const
     return false;
 }
 
+std::optional<std::string> ZIPFile::FindEntryWithExtension(std::initializer_list<std::string_view> extensions) const
+{
+    const auto count = info.GetCount();
+    for (uint32 i = 0; i < count; i++) {
+        GView::Decoding::ZIP::Entry entry;
+        if (!info.GetEntry(i, entry) || entry.GetType() != GView::Decoding::ZIP::EntryType::File)
+            continue;
+        const auto name = entry.GetFilename();
+        const std::string_view path(reinterpret_cast<const char*>(name.data()), name.size());
+        for (const auto extension : extensions) {
+            if (path.size() <= extension.size())
+                continue;
+            const auto tail = path.substr(path.size() - extension.size());
+            if (std::equal(tail.begin(), tail.end(), extension.begin(), [](char a, char b) {
+                    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+                }))
+                return std::string(path);
+        }
+    }
+    return std::nullopt;
+}
+
+namespace
+{
+    constexpr uint64 MAX_HDF_ENTRY_SIZE = 16ULL * 1024 * 1024; // the parts a Word action reads (content types, embedded objects)
+
+    bool ContainsI(std::string_view text, std::string_view what)
+    {
+        if (what.empty() || text.size() < what.size())
+            return false;
+        for (size_t i = 0; i + what.size() <= text.size(); i++) {
+            size_t k = 0;
+            while (k < what.size() && std::tolower(static_cast<unsigned char>(text[i + k])) == std::tolower(static_cast<unsigned char>(what[k])))
+                k++;
+            if (k == what.size())
+                return true;
+        }
+        return false;
+    }
+} // namespace
+
+bool ZIPFile::ReadEntry(uint32 index, Buffer& output, uint64 maxSize)
+{
+    GView::Decoding::ZIP::Entry entry;
+    if (!info.GetEntry(index, entry) || entry.GetType() != GView::Decoding::ZIP::EntryType::File || entry.IsEncrypted())
+        return false;
+    if (entry.GetUncompressedSize() < 0 || static_cast<uint64>(entry.GetUncompressedSize()) > maxSize)
+        return false;
+    if (isTopContainer)
+        return info.Decompress(output, index, "");
+    const auto cache = obj->GetData().GetEntireFile();
+    return cache.IsValid() && info.Decompress(cache, output, index, "");
+}
+
+std::optional<std::string> ZIPFile::FindEmbeddedScript(std::initializer_list<std::string_view> extensions)
+{
+    // an OLE "Package" object (Ole10Native) stores the name of the packaged file as a 0-terminated ANSI string
+    const auto count = info.GetCount();
+    for (uint32 i = 0; i < count; i++) {
+        GView::Decoding::ZIP::Entry entry;
+        if (!info.GetEntry(i, entry))
+            continue;
+        const auto name = entry.GetFilename();
+        const std::string_view path(reinterpret_cast<const char*>(name.data()), name.size());
+        if (!path.starts_with("word/embeddings/") || !path.ends_with(".bin"))
+            continue;
+        Buffer data;
+        if (!ReadEntry(i, data, MAX_HDF_ENTRY_SIZE))
+            continue;
+        const std::string_view bytes(reinterpret_cast<const char*>(data.GetData()), data.GetLength());
+        for (const auto extension : extensions) {
+            const std::string needle = std::string(extension) + '\0';
+            for (size_t at = 0; (at = bytes.find(needle, at)) != std::string_view::npos; at++) {
+                // the file name: printable characters before the extension
+                size_t begin = at;
+                while (begin > 0 && at - begin < 260 && static_cast<unsigned char>(bytes[begin - 1]) >= 0x20 &&
+                       static_cast<unsigned char>(bytes[begin - 1]) < 0x7F)
+                    begin--;
+                if (begin < at)
+                    return std::string(path) + " (" + std::string(bytes.substr(begin, at - begin + extension.size())) + ")";
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+GView::HDF::ActionStatus ZIPFile::Execute(const GView::HDF::GroundActionView& action, const GView::HDF::ActionInput*, GView::HDF::DisclosureSink& out)
+{
+    using GView::HDF::ActionStatus;
+    const auto self = out.Self();
+    if (self.id != word.owner.id)
+        return ActionStatus::Failed; // this tool reads this archive only
+    if (action.action == word.CheckMacros) {
+        // the VBA project of a macro-enabled Word document: the part word/vbaProject.bin, or a part of that content type
+        if (HasEntry(u8"word/vbaProject.bin")) {
+            out.Assert(word.HasMacros, { self }, "the document has a VBA project (word/vbaProject.bin)");
+            return ActionStatus::Success;
+        }
+        const auto count = info.GetCount();
+        for (uint32 i = 0; i < count; i++) {
+            GView::Decoding::ZIP::Entry entry;
+            Buffer types;
+            if (!info.GetEntry(i, entry) || entry.GetFilename() != u8"[Content_Types].xml" || !ReadEntry(i, types, MAX_HDF_ENTRY_SIZE))
+                continue;
+            if (ContainsI(std::string_view(reinterpret_cast<const char*>(types.GetData()), types.GetLength()), "application/vnd.ms-office.vbaProject"))
+                out.Assert(word.HasMacros, { self }, "the package declares a VBA project part ([Content_Types].xml)");
+            break;
+        }
+        return ActionStatus::Success; // nothing found is a result too: no negative assertion
+    }
+    if (action.action == word.CheckScripts) {
+        // a script stored as a file of the package, or packaged in an embedded OLE object
+        const std::initializer_list<std::string_view> scripts = {
+            ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ps1", ".psm1", ".bat", ".cmd", ".hta", ".sct"
+        };
+        if (const auto file = FindEntryWithExtension(scripts); file.has_value())
+            out.Assert(word.HasScript, { self }, "the document contains the script " + *file);
+        else if (const auto packaged = FindEmbeddedScript(scripts); packaged.has_value())
+            out.Assert(word.HasScript, { self }, "an embedded object packages a script: " + *packaged);
+        return ActionStatus::Success;
+    }
+    return ActionStatus::Failed;
+}
+
 bool ZIPFile::BeginIteration(std::u16string_view path, AppCUI::Controls::TreeViewItem parent)
 {
     const auto count = this->info.GetCount();

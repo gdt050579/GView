@@ -83,6 +83,12 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<WindowInterface> win)
         if (doc->HasRootEntry(u"WordDocument")) {
             const std::string_view types[] = { "IsWord" };
             hdf->DiscloseUnary(win->GetSubject(), types, "the compound file has a WordDocument stream");
+            // the tool of a Word document with a VBA project: <CheckMacros>(x)
+            doc->hdfOwner       = win->GetSubject();
+            doc->hdfHasMacros   = hdf->Predicate("HasMacros");
+            doc->hdfCheckMacros = hdf->Action("CheckMacros");
+            if (doc->hdfCheckMacros != HDF::INVALID_ACTION_ID)
+                hdf->RegisterActionExecutor(doc->hdfCheckMacros, win->GetSubject(), Reference<HDF::ActionExecutorInterface>(doc.operator->()));
         }
     }
 
@@ -91,7 +97,10 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<WindowInterface> win)
 // static metadata: the HDF vocabulary the DOC plugin discloses (checked against HDF.json by "GView hdf validate")
 PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
 {
-    registry->HDFVocabulary().Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
+    auto& v = registry->HDFVocabulary();
+    v.Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
+    v.Predicate("HasMacros", { { "x", "Subject" } }, "{x} has macros");
+    v.Action("CheckMacros", { { "x", "Subject" } }, "Check {x} for macros");
 }
 
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)

@@ -93,7 +93,7 @@ class DisclosureSession
     GroundActionSet enabled;
     std::vector<uint8> completed; // per beta of enabled
     std::vector<GroundActionId> selectable;
-    uint32 pendingCount{ 0 }; // selectable non-repeatable actions (0 <=> Exhausted(Gamma_i))
+    uint32 pendingCount{ 0 }; // selectable non-repeatable actions a tool can execute (0 <=> Exhausted(Gamma_i))
     uint32 enabledUpTo{ 0 };  // Enabled has been computed for Gamma[0, enabledUpTo)
     uint64 generation{ 0 };
 
@@ -120,6 +120,8 @@ class DisclosureSession
     bool OpenScope(TransitionKind kind, SubjectId subject, StringId label);
     void CloseScope();
     void AfterTransition(uint32 transitionIndex);
+    // pendingCount from the selectable actions and the executors the host has now
+    void CountPending();
     void RefreshDecision();
     bool InsertDisclosed(PredicateId p, std::span<const ConstantId> args, StringId expl, double certainty);
     bool ConvertArgs(PredicateId p, std::span<const ArgValue> values, ConstantId* out, std::string& error);
@@ -220,16 +222,20 @@ class DisclosureSession
     {
         return selectable;
     }
-    // Exhausted(Gamma_i): no non-repeatable action is selectable (the repeatable ones are left out on purpose)
+    // Exhausted(Gamma_i): no non-repeatable action is selectable that a tool can execute (the repeatable ones are left out
+    // on purpose, as in the chapter; GView also leaves out the actions no executor can run now, e.g. an action no plugin
+    // implements or one that needs the window of a subject that was closed: they could never complete)
     inline bool IsExhausted() const
     {
         return pendingCount == 0;
     }
-    // |Selectable(Gamma_i) n { <a>(..) | a non-repeatable }|
+    // |{ beta in Selectable(Gamma_i) | beta = <a>(..), a non-repeatable, an executor can run beta }|
     inline uint32 PendingCount() const
     {
         return pendingCount;
     }
+    // the executors changed outside a transition (a window closed): recount the pending actions and re-interpret K_i
+    void RefreshExecutability();
     inline bool IsCompleted(GroundActionId beta) const
     {
         return beta < completed.size() && completed[beta] != 0;

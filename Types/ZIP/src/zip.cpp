@@ -111,6 +111,15 @@ PLUGIN_EXPORT bool PopulateWindow(Reference<GView::View::WindowInterface> win)
         if (zip->HasEntry(u8"word/document.xml")) {
             const std::string_view word[] = { "IsWord" };
             hdf->DiscloseUnary(subject, word, "the archive has the main part of a Word document (word/document.xml)");
+            // the tool of a Word document: <CheckMacros>(x) and <CheckScripts>(x)
+            zip->word.owner        = subject;
+            zip->word.HasMacros    = hdf->Predicate("HasMacros");
+            zip->word.HasScript    = hdf->Predicate("HasScript");
+            zip->word.CheckMacros  = hdf->Action("CheckMacros");
+            zip->word.CheckScripts = hdf->Action("CheckScripts");
+            for (const auto action : { zip->word.CheckMacros, zip->word.CheckScripts })
+                if (action != HDF::INVALID_ACTION_ID)
+                    hdf->RegisterActionExecutor(action, subject, Reference<HDF::ActionExecutorInterface>(zip.operator->()));
         }
     }
 
@@ -123,6 +132,10 @@ PLUGIN_EXPORT void RegisterPlugin(Reference<GView::PluginRegistry> registry)
     auto& v = registry->HDFVocabulary();
     v.Predicate("IsArchive", { { "x", "Subject" } }, "{x} is an archive");
     v.Predicate("IsWord", { { "x", "Subject" } }, "{x} is a Word document");
+    v.Predicate("HasMacros", { { "x", "Subject" } }, "{x} has macros");
+    v.Predicate("HasScript", { { "x", "Subject" } }, "{x} contains a script");
+    v.Action("CheckMacros", { { "x", "Subject" } }, "Check {x} for macros");
+    v.Action("CheckScripts", { { "x", "Subject" } }, "Check {x} for scripts");
 }
 
 PLUGIN_EXPORT void UpdateSettings(IniSection sect)
