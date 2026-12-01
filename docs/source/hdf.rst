@@ -224,6 +224,24 @@ The HDF window
 ``Ctrl+F`` finishes the process (manual stop): the session is frozen and the report shows the stop reason. ``F5`` rebuilds
 the views.
 
+The running example
+-------------------
+
+``tools/hdf_running_example`` reproduces the running example of the HDF chapter (the table "The running example as an
+abstract execution") in the real application. ``make_running_example.py <dir>`` writes a crafted ``networkTraffic.pcap``
+with two HTTP downloads: a bitmap and ``invoice.docm``, a Word document with a VBA project whose custom XML part (stored
+uncompressed) is the suspicious XML fragment; inside it, a base64 block decodes to a small PE (it only calls
+``ExitProcess``) whose strings and imports look like a crypto stealer. ``run_running_example.py <GView.exe> [<dir>]``
+drives ``GView.exe test`` (the headless test terminal) like the chapter's analyst: ``CheckConnections``, the two
+``ExtractConnectionData``, ``CheckMacros``, ``CheckScripts``, the two selections (``ReanalyzeSelection``: Buffer viewer,
+``F5`` GoTo, ``Shift+Right``, ``Enter``), ``CheckBase64``, ``DecodeBase64`` and ``CheckSuspicDetails``. It checks the
+assertions of every row, the verdict assertion ``HasMaliciousness @ 0.75`` (rule ``CryptoStealer``), the clause and the
+composition lines of the report and the conclusive stop after ten steps, and saves the Subject, Actions and Report screens.
+
+.. code-block:: bash
+
+   python tools/hdf_running_example/run_running_example.py bin/Release/GView.exe out/running_example
+
 ``gview.ini``
 -------------
 

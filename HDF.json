@@ -906,7 +906,7 @@
     }
   ],
   "interpretation": {
-    "description": "Omega_c = { Malicious, Benign }; Inconclusive is added by the framework (shown as Unknown). A clause reads the certainty of the verdict assertion of a subject (the thresholds are confidence limits). Malicious propagates to the input subject from any extracted subject and settles immediately; Benign never propagates and settles only at exhaustion, when no non-repeatable action is selectable (such an action could still disclose maliciousness).",
+    "description": "Omega_c = { Malicious, Benign }; Inconclusive is added by the framework (shown as Unknown). A clause reads the certainty of the verdict assertion of a subject (the thresholds are confidence limits). Malicious propagates to the input subject from any extracted subject and settles immediately; Benign never propagates and settles only at exhaustion, when no non-repeatable action that a tool can execute is selectable (such an action could still disclose maliciousness).",
     "outcomes": [
       "Malicious",
       "Benign"
