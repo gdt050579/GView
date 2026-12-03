@@ -2548,6 +2548,11 @@ bool Instance::HasUnsavedCourseChanges() const
     return replay->IsDirty();
 }
 
+void Instance::NoteReplayActivity()
+{
+    replay->NoteActivity();
+}
+
 void Instance::MarkCourseWorkSaved(uint64 revision)
 {
     courseWorkRevision = revision;

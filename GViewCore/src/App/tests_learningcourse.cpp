@@ -342,4 +342,34 @@ TEST_CASE("ReplayEditorRows", "[learningcourse]")
     REQUIRE(DV::FormatReplayDelta(60) == "+1m00s");
     REQUIRE(DV::FormatReplayDelta(3599) == "+59m59s");
     REQUIRE(DV::FormatReplayDelta(7260) == "+2h01m");
+
+    // the markers: no address, the text says how long; deleted like any other row
+    DV::DissasmReplayEvent idle;
+    idle.kind    = Kind::Idle;
+    idle.time    = analysis.time + 125;
+    idle.seconds = 120;
+    journal.events.push_back(idle);
+    DV::DissasmReplayEvent session;
+    session.kind = Kind::Session;
+    session.time = idle.time + 7260;
+    journal.events.push_back(session);
+
+    row = DV::FormatReplayRow(journal, 5);
+    REQUIRE(row[0] == "6");
+    REQUIRE(row[1] == "+2m05s");
+    REQUIRE(row[2] == "idle");
+    REQUIRE(row[3].empty());
+    REQUIRE(row[4] == "no activity for 2m00s");
+
+    row = DV::FormatReplayRow(journal, 6);
+    REQUIRE(row[1] == "+2h01m");
+    REQUIRE(row[2] == "session");
+    REQUIRE(row[3].empty());
+    REQUIRE(row[4] == "work continued in a new window after 2h01m");
+
+    REQUIRE(journal.Erase(5));
+    REQUIRE(journal.events.size() == 6);
+    REQUIRE(DV::FormatReplayRow(journal, 5)[2] == "session");
+    REQUIRE(journal.EraseVisits(0, journal.events.size()) == 1); // the visit only
+    REQUIRE(journal.events.back().kind == Kind::Session);
 }

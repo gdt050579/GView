@@ -66,7 +66,7 @@ bool DissasmReplayController::Apply(size_t index, bool forward)
             MoveCursor(event.place); // the cursor shows the edit (its line may be hidden: not an error)
         return true;
     }
-    return true; // Import / Reanalysis: markers
+    return true; // Import / Reanalysis / Idle / Session: markers
 }
 
 bool DissasmReplayController::StepForward()

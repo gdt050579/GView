@@ -2468,7 +2468,7 @@ bool Instance::ApplyWorkDocument(std::string_view json, DissasmReplayImportSourc
     const size_t steps = work.journal.events.size();
     if (role == GView::Security::Learning::WorkspaceRole::Replay) {
         // the window of a replay starts empty: the journal is played back step by step (CreateReplayController)
-        replay->ReplaceJournal(std::move(work.journal));
+        replay->ReplaceJournal(std::move(work.journal), false);
         if (summary)
             *summary = "Replay: " + std::to_string(steps) + " steps" + (work.skipped > 0 ? " (" + std::to_string(work.skipped) + " skipped)" : "");
         return true;
@@ -2488,9 +2488,9 @@ bool Instance::ApplyWorkDocument(std::string_view json, DissasmReplayImportSourc
     RefreshDrawnLines();
     navigationBandKey = 0; // the bookmarks of the document
     // the journal of the document goes on in this window (the work of the student continues where it was saved); a document saved
-    // without its replay keeps the journal of this window
+    // without its replay keeps the journal of this window. It is continued: a Session marker before its next event (the Import below)
     if (work.hasReplay && !work.journal.events.empty())
-        replay->ReplaceJournal(std::move(work.journal));
+        replay->ReplaceJournal(std::move(work.journal), true);
     replay->OnImport(source);
     if (summary) {
         LocalString<256> text;

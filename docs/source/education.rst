@@ -120,6 +120,10 @@ the *replay journal* of how they got there (the lines visited, the jumps followe
 can be saved on the course server: *Course* (F12) in the task window, then *Save work
 to course*. The dialog shows what is sent and its size; *Include replay journal* is checked by
 default. Only these changes are sent, never the task file or the local disassembly cache.
+The journal also notes the pauses - *idle* when there was no key or mouse input in the
+disassembly view for a minute or more (the student may have been working elsewhere), *session*
+when the work continued in a new window - so a teacher can tell a gap spent working from a
+break. A teacher's published solution never contains these notes.
 Closing a task window with changes that are not on the server asks *Save and close*,
 *Close without saving* or *Cancel*.
 

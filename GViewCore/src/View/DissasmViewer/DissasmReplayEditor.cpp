@@ -33,20 +33,17 @@ std::string_view GView::View::DissasmViewer::ReplayEventKindName(DissasmReplayEv
         return "import";
     case DissasmReplayEvent::Kind::Reanalysis:
         return "analysis";
+    case DissasmReplayEvent::Kind::Idle:
+        return "idle";
+    case DissasmReplayEvent::Kind::Session:
+        return "session";
     }
     return "?";
 }
 
 std::string GView::View::DissasmViewer::FormatReplayDelta(uint32 seconds)
 {
-    char buf[32];
-    if (seconds < 60)
-        snprintf(buf, sizeof(buf), "+%us", seconds);
-    else if (seconds < 3600)
-        snprintf(buf, sizeof(buf), "+%um%02us", seconds / 60, seconds % 60);
-    else
-        snprintf(buf, sizeof(buf), "+%uh%02um", seconds / 3600, (seconds / 60) % 60);
-    return buf;
+    return "+" + FormatReplayDuration(seconds);
 }
 
 std::array<std::string, REPLAY_ROW_COLUMNS> GView::View::DissasmViewer::FormatReplayRow(const DissasmReplayJournal& journal, size_t index)
@@ -63,6 +60,8 @@ std::array<std::string, REPLAY_ROW_COLUMNS> GView::View::DissasmViewer::FormatRe
     char buf[48];
     switch (event.kind) {
     case DissasmReplayEvent::Kind::Import:
+    case DissasmReplayEvent::Kind::Idle: // the markers: no place, the text says how long
+    case DissasmReplayEvent::Kind::Session:
         break;
     case DissasmReplayEvent::Kind::Reanalysis:
         snprintf(
@@ -221,6 +220,6 @@ void Instance::ShowReplayJournalEditor()
     ReplayJournalWindow window(replay->Journal());
     if (window.Show() != Dialogs::Result::Ok)
         return;
-    replay->ReplaceJournal(window.TakeJournal());
+    replay->ReplaceJournal(window.TakeJournal(), false); // the same journal, edited: no Session marker
     replay->MarkDirty(); // Ctrl+S writes it to the cache; a course window: not on the server yet
 }

@@ -8,6 +8,7 @@
 #include "tests_dissasm_fuzz.hpp"
 
 #include <catch.hpp>
+#include <algorithm>
 #include <cstdlib>
 #include <random>
 
@@ -89,6 +90,23 @@ DissasmReplayEvent Reanalysis(uint32 time, uint32 zone)
     return event;
 }
 
+DissasmReplayEvent Idle(uint32 time, uint32 seconds)
+{
+    DissasmReplayEvent event;
+    event.kind    = Kind::Idle;
+    event.time    = time;
+    event.seconds = seconds;
+    return event;
+}
+
+DissasmReplayEvent Session(uint32 time)
+{
+    DissasmReplayEvent event;
+    event.kind = Kind::Session;
+    event.time = time;
+    return event;
+}
+
 DissasmReplayEdit TextEdit(EditKind kind, std::optional<std::string> before, std::optional<std::string> after)
 {
     DissasmReplayEdit edit;
@@ -104,11 +122,12 @@ constexpr size_t FULL_COMMENT = 13; // a comment of 64 KiB
 constexpr size_t FULL_RENAME  = 14; // the rename of a label
 constexpr size_t FULL_DECIMAL = 16; // the number base of the operand 31
 
-// a journal with every kind of event and edit, 64 bit addresses, negative frame offsets, 64 KiB texts, references and none
+// a journal with every kind of event and edit, 64 bit addresses, negative frame offsets, 64 KiB texts, references and none, the markers
 DissasmReplayJournal FullJournal()
 {
     DissasmReplayJournal journal;
     journal.startedAt = 0xFEDCBA9876543210ull;
+    journal.breaks    = true;
     journal.zones     = { { 0x400, 0x401000 }, { 0xFFFFFFFFFFFF0000ull, 0xFFFF800000001000ull } };
     const std::string big(DISSASM_REPLAY_MAX_TEXT, 'x');
     auto& events = journal.events;
@@ -168,8 +187,30 @@ DissasmReplayJournal FullJournal()
     for (const auto source : { DissasmReplayImportSource::File, DissasmReplayImportSource::ServerWork, DissasmReplayImportSource::ServerSolution })
         events.push_back(Import(time += 60, source));
     events.push_back(Reanalysis(time, 1));
+    events.push_back(Idle(time += 60, 60));
+    events.push_back(Idle(time += 0xFFFF, UINT32_MAX));
+    events.push_back(Session(time += 86400));
     events.push_back(Visit(time, MakePlace(0, 0x10)));
     return journal;
+}
+
+// the journal of an older GView: no markers, no breaks
+DissasmReplayJournal LegacyJournal()
+{
+    auto journal = ReplayJournalWithoutMarkers(FullJournal());
+    REQUIRE_FALSE(journal.breaks);
+    return journal;
+}
+
+// a version 2 record as version 1: the version set to 1, the flags byte (after startedAt) removed
+std::vector<std::byte> AsVersion1(std::vector<std::byte> record)
+{
+    constexpr size_t VERSION_AT = 4, FLAGS_AT = 16; // [u32 magic][u32 version][u64 startedAt][u8 flags]
+    REQUIRE(record.size() > FLAGS_AT);
+    const uint32 version = 1;
+    memcpy(record.data() + VERSION_AT, &version, sizeof(version));
+    record.erase(record.begin() + FLAGS_AT);
+    return record;
 }
 
 std::vector<std::byte> Encode(const DissasmReplayJournal& journal)
@@ -424,7 +465,9 @@ TEST_CASE("ReplayRecordRoundTrip", "[Dissasm]Replay")
     trailing.push_back(std::byte{ 0 });
     REQUIRE(rejected(trailing));
     auto otherVersion = buffer;
-    otherVersion[4]   = std::byte{ 2 };
+    otherVersion[4]   = std::byte{ 3 };
+    REQUIRE(rejected(otherVersion));
+    otherVersion[4] = std::byte{ 0 };
     REQUIRE(rejected(otherVersion));
     REQUIRE(rejected({}));
 
@@ -451,6 +494,83 @@ TEST_CASE("ReplayRecordRoundTrip", "[Dissasm]Replay")
     REQUIRE_FALSE(IsValidReplayEvent(unused.events[0], unused.zones.size(), 0));
 }
 
+TEST_CASE("ReplayRecordVersions", "[Dissasm]Replay")
+{
+    const auto rejected = [](const std::vector<std::byte>& data) {
+        DissasmReplayJournal read = FullJournal();
+        const bool ok             = ReplayJournalFromBuffer(data.data(), data.size(), read);
+        return !ok && read == DissasmReplayJournal{};
+    };
+    // version 2: the flags byte after startedAt, the markers
+    const auto full = Encode(FullJournal());
+    uint32 version  = 0;
+    memcpy(&version, full.data() + 4, sizeof(version));
+    REQUIRE(version == DISSASM_REPLAY_VERSION);
+    REQUIRE(version == 2);
+    REQUIRE(full[16] == std::byte{ DISSASM_REPLAY_FLAG_BREAKS });
+    DissasmReplayJournal read;
+    REQUIRE(ReplayJournalFromBuffer(full.data(), full.size(), read));
+    REQUIRE(read == FullJournal());
+    REQUIRE(read.breaks);
+    auto noBreaks    = FullJournal();
+    noBreaks.breaks  = false;
+    const auto plain = Encode(noBreaks);
+    REQUIRE(plain[16] == std::byte{ 0 });
+    REQUIRE(ReplayJournalFromBuffer(plain.data(), plain.size(), read));
+    REQUIRE(read == noBreaks);
+    // the flags that are not known
+    for (const uint8 flags : { 2, 3, 0x80, 0xFF }) {
+        auto unknown = full;
+        unknown[16]  = static_cast<std::byte>(flags);
+        REQUIRE(rejected(unknown));
+    }
+
+    // a record of an older GView (version 1: no flags byte, no markers) reads as it was, without breaks
+    const auto legacy = AsVersion1(Encode(LegacyJournal()));
+    REQUIRE(ReplayJournalFromBuffer(legacy.data(), legacy.size(), read));
+    REQUIRE(read == LegacyJournal());
+    REQUIRE_FALSE(read.breaks);
+    CheckInvariants(read);
+    // ... written again as version 2
+    const auto again = Encode(read);
+    memcpy(&version, again.data() + 4, sizeof(version));
+    REQUIRE(version == 2);
+    REQUIRE(again.size() == legacy.size() + 1);
+    // version 1 has no markers
+    for (const auto& marker : { Idle(5, 60), Session(5) }) {
+        DissasmReplayJournal marked;
+        marked.zones    = { { 0x400, 0x401000 } };
+        marked.events   = { Visit(1, MakePlace(0, 0x10)), marker };
+        const auto data = Encode(marked);
+        REQUIRE(ReplayJournalFromBuffer(data.data(), data.size(), read));
+        REQUIRE(read == marked);
+        REQUIRE(rejected(AsVersion1(data)));
+    }
+    // an Idle of 0 seconds is not an event of the recorder
+    DissasmReplayJournal zero;
+    zero.events = { Idle(5, 0) };
+    REQUIRE_FALSE(IsValidReplayEvent(zero.events[0], 0, 0));
+    REQUIRE(rejected(Encode(zero)));
+    // the markers have no place and no other field
+    auto placed                 = Session(5);
+    placed.place.anchor.address = 1;
+    REQUIRE_FALSE(IsValidReplayEvent(placed, 1, 0));
+    auto seconds    = Session(5);
+    seconds.seconds = 1;
+    REQUIRE_FALSE(IsValidReplayEvent(seconds, 1, 0));
+    REQUIRE_FALSE(Idle(1, 1).HasPlace());
+    REQUIRE_FALSE(Session(1).HasPlace());
+    REQUIRE_FALSE(Idle(1, 1).HasEdit());
+    // a kind after Session
+    DissasmReplayJournal sessionOnly;
+    sessionOnly.startedAt = 1;
+    sessionOnly.events    = { Session(0) };
+    auto unknownKind      = Encode(sessionOnly);
+    REQUIRE(ReplayJournalFromBuffer(unknownKind.data(), unknownKind.size(), read));
+    unknownKind[unknownKind.size() - 2] = static_cast<std::byte>(static_cast<uint8>(Kind::Session) + 1); // [kind][dt 0]
+    REQUIRE(rejected(unknownKind));
+}
+
 TEST_CASE("ReplayRecordFuzz", "[Dissasm]Replay")
 {
     // GVIEW_FUZZ_ROUNDS=<rounds> [GVIEW_FUZZ_SEED=<seed>]: a longer run with other mutants (a local fuzzing campaign)
@@ -467,8 +587,14 @@ TEST_CASE("ReplayRecordFuzz", "[Dissasm]Replay")
                         EditEvent(Kind::Edit, 3, MakePlace(0, 0x80, Anchor::Label), TextEdit(EditKind::LabelName, "sub_401080", "decrypt")),
                         EditEvent(Kind::Undo, 4, MakePlace(0, 0x80, Anchor::Label), TextEdit(EditKind::LabelName, "sub_401080", "decrypt"), 2),
                         Import(5, DissasmReplayImportSource::ServerWork),
-                        Reanalysis(6, 0) };
-    const std::vector<std::byte> seeds[] = { Encode(FullJournal()), Encode(small) };
+                        Reanalysis(6, 0),
+                        Idle(70, 64),
+                        Session(200) };
+    small.breaks    = true;
+    // and the records of version 1 (an older GView)
+    const std::vector<std::byte> seeds[] = {
+        Encode(FullJournal()), Encode(small), AsVersion1(Encode(LegacyJournal())), AsVersion1(Encode(ReplayJournalWithoutMarkers(small)))
+    };
     uint32 accepted = 0;
     for (const auto& seed : seeds) {
         for (uint32 round = 0; round < ROUNDS; round++) {
@@ -487,7 +613,7 @@ TEST_CASE("ReplayRecordFuzz", "[Dissasm]Replay")
     INFO(accepted);
     REQUIRE(accepted > 0); // some mutants are still valid records (the decoder was reached)
     if (roundsText)
-        WARN("replay record mutants accepted: " << accepted << " of " << 2 * ROUNDS);
+        WARN("replay record mutants accepted: " << accepted << " of " << std::size(seeds) * ROUNDS);
 }
 
 TEST_CASE("ReplayCompaction", "[Dissasm]Replay")
@@ -516,6 +642,10 @@ TEST_CASE("ReplayCompaction", "[Dissasm]Replay")
           { Visit(3, c), Visit(4, d), Visit(5, e), edit, Visit(6, a), Visit(7, b), jump },
           2 },
         { {}, {}, 0 },
+        // the markers are operations: the visits before one keep their last 3, a trailing marker stays
+        { { Visit(1, a), Visit(2, b), Visit(3, c), Visit(4, d), Idle(70, 66) }, { Visit(2, b), Visit(3, c), Visit(4, d), Idle(70, 66) }, 1 },
+        { { edit, Visit(10, a), Visit(11, a), Session(90), Visit(91, b) }, { edit, Visit(10, a), Session(90) }, 2 },
+        { { Session(1), Visit(2, a), edit, Idle(80, 70) }, { Session(1), Visit(2, a), edit, Idle(80, 70) }, 0 },
     };
     for (size_t index = 0; index < rows.size(); index++) {
         INFO(index);
@@ -568,6 +698,71 @@ TEST_CASE("ReplayDescriptions", "[Dissasm]Replay")
     REQUIRE(DescribeReplayEvent(journal, 2) == "03:00:08 undo: comment added at 0x401040: loop over the key");
     REQUIRE(DescribeReplayEvent(journal, 3) == "03:00:09 visit 0x401030[-0x8] (mouse)");
     REQUIRE(DescribeReplayEvent(journal, 4).empty());
+
+    // the markers: the pause, the time since the previous event
+    DissasmReplayJournal marked;
+    marked.zones  = journal.zones;
+    marked.events = { Session(5), Visit(10, MakePlace(0, 0x10)), Idle(80, 70), Session(7300), Idle(7400, 3600 * 30 + 59) };
+    REQUIRE(DescribeReplayEvent(marked, 0) == "00:00:05 work continued in a new window after 0s");
+    REQUIRE(DescribeReplayEvent(marked, 2) == "00:01:20 no activity for 1m10s");
+    REQUIRE(DescribeReplayEvent(marked, 3) == "02:01:40 work continued in a new window after 2h00m"); // 7220 s
+    REQUIRE(DescribeReplayEvent(marked, 4, false) == "no activity for 30h00m");
+    REQUIRE(FormatReplayDuration(0) == "0s");
+    REQUIRE(FormatReplayDuration(59) == "59s");
+    REQUIRE(FormatReplayDuration(60) == "1m00s");
+    REQUIRE(FormatReplayDuration(3599) == "59m59s");
+    REQUIRE(FormatReplayDuration(7260) == "2h01m");
+}
+
+TEST_CASE("ReplayMarkersStripped", "[Dissasm]Replay")
+{
+    // a solution has no markers: they are removed, the references follow their events
+    const auto a       = MakePlace(0, 0x10);
+    const auto comment = TextEdit(EditKind::Comment, std::nullopt, "x");
+    DissasmReplayJournal journal;
+    journal.startedAt = 1700000000;
+    journal.zones     = { { 0x400, 0x401000 } };
+    journal.breaks    = true;
+    journal.events    = { Session(1),    EditEvent(Kind::Edit, 2, a, comment),     Idle(70, 68),
+                          Session(90),   EditEvent(Kind::Undo, 91, a, comment, 1), EditEvent(Kind::Redo, 92, a, comment, 4),
+                          Idle(200, 100) };
+    CheckInvariants(journal);
+    const auto stripped = ReplayJournalWithoutMarkers(journal);
+    REQUIRE(KindsOf(stripped.events) == std::vector<Kind>{ Kind::Edit, Kind::Undo, Kind::Redo });
+    REQUIRE(stripped.events[1].ref == 0);
+    REQUIRE(stripped.events[2].ref == 1);
+    REQUIRE(stripped.events[2].time == 92);
+    REQUIRE_FALSE(stripped.breaks);
+    REQUIRE(stripped.startedAt == journal.startedAt);
+    REQUIRE(stripped.zones == journal.zones);
+    CheckInvariants(stripped);
+    REQUIRE(ReplayJournalWithoutMarkers(stripped) == stripped);
+    REQUIRE(ReplayJournalWithoutMarkers(DissasmReplayJournal{}) == DissasmReplayJournal{});
+
+    // the work document of a solution: the stripped journal; the work of a student: everything
+    DissasmTestInstance test(exampleTest1BinaryCode, exampleTest1BinaryCodeSize);
+    DissasmWorkMeta meta{ "solution", "0.413.0", 1760000000, "w1_stack_var", 3, "ab12" };
+    auto document = BuildWorkDocument({ test.zone.get() }, "p16.exe", journal, meta);
+    REQUIRE(document["replay"]["events"].size() == 3);
+    REQUIRE_FALSE(document["replay"].contains("breaks"));
+    DissasmWorkDocument work;
+    std::string error;
+    REQUIRE(ParseWorkDocument(document, work, error));
+    REQUIRE(work.journal == stripped);
+    for (const auto* kind : { "work", "submission" }) {
+        meta.kind = kind;
+        document  = BuildWorkDocument({ test.zone.get() }, "p16.exe", journal, meta);
+        REQUIRE(document["replay"]["events"].size() == journal.events.size());
+        REQUIRE(document["replay"]["breaks"] == true);
+        REQUIRE(ParseWorkDocument(document, work, error));
+        REQUIRE(work.journal == journal);
+    }
+    // a solution journal of markers only: no replay
+    DissasmReplayJournal markersOnly;
+    markersOnly.startedAt = 1;
+    markersOnly.events    = { Session(1), Idle(90, 80) };
+    meta.kind             = "solution";
+    REQUIRE_FALSE(BuildWorkDocument({ test.zone.get() }, "p16.exe", markersOnly, meta).contains("replay"));
 }
 
 TEST_CASE("ReplayStatusLine", "[Dissasm]Replay")
@@ -803,10 +998,201 @@ TEST_CASE("ReplayRecorderCache", "[Dissasm]Replay")
     // a replaced journal (a work document, the replay editor): dirty, the visits waiting are dropped
     view.recorder.ClearDirty();
     view.Click(60);
-    view.recorder.ReplaceJournal(FullJournal());
+    view.recorder.ReplaceJournal(FullJournal(), false);
     REQUIRE(view.recorder.IsDirty());
     REQUIRE(view.recorder.PendingVisits() == 0);
     REQUIRE(view.recorder.Journal() == FullJournal());
+}
+
+TEST_CASE("ReplayRecorderIdle", "[Dissasm]Replay")
+{
+    const auto count = [](const std::vector<DissasmReplayEvent>& events, Kind kind) {
+        return std::count_if(events.begin(), events.end(), [kind](const DissasmReplayEvent& event) { return event.kind == kind; });
+    };
+    RecorderView view;
+    view.recorder.NoteActivity(); // the first activity: never a marker
+    view.unixTime += 600;
+    view.recorder.NoteActivity(); // an empty journal: nothing to mark
+    REQUIRE(view.Events().empty());
+    view.Click(40);
+    REQUIRE(view.test.AddOrUpdateComment(40, "c40"));
+    REQUIRE(KindsOf(view.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit });
+    REQUIRE(view.recorder.Journal().breaks); // started here
+    view.recorder.ClearDirty();
+    // below IDLE_MARK_SECONDS: no marker
+    view.unixTime += DissasmReplayRecorder::IDLE_MARK_SECONDS - 1;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().size() == 2);
+    // IDLE_MARK_SECONDS and more: the visits waiting, then the marker with the length of the pause
+    view.Click(50);
+    view.Click(60);
+    view.unixTime += DissasmReplayRecorder::IDLE_MARK_SECONDS;
+    view.recorder.NoteActivity();
+    REQUIRE(KindsOf(view.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Visit, Kind::Visit, Kind::Idle });
+    REQUIRE(view.Events()[2].time == 59);
+    REQUIRE(view.Events()[4].seconds == 60);
+    REQUIRE(view.Events()[4].time == 119);
+    REQUIRE(view.recorder.PendingVisits() == 0);
+    REQUIRE_FALSE(view.recorder.IsDirty()); // a marker is not a change of the work
+    // the next activity counts from the last one
+    view.unixTime += 30;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().size() == 5);
+
+    // suspended: only the time; no marker for the suspended span
+    view.recorder.Suspend(true);
+    view.unixTime += 300;
+    view.recorder.NoteActivity();
+    view.unixTime += 300;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().size() == 5);
+    view.unixTime += 400; // no activity at the end of the suspension
+    view.recorder.Suspend(false);
+    view.unixTime += 30;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().size() == 5);
+
+    // a pause then a click and an edit (the view notes the click first)
+    view.unixTime += 100;
+    view.recorder.NoteActivity();
+    view.Click(70);
+    REQUIRE(view.test.AddOrUpdateComment(70, "c70"));
+    REQUIRE(KindsOf(view.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Visit, Kind::Visit, Kind::Idle, Kind::Idle, Kind::Visit, Kind::Edit });
+    REQUIRE(view.Events()[5].seconds == 100);
+    // an operation is an activity itself (a jump from another window of the view)
+    view.unixTime += 3600;
+    REQUIRE(view.test.AddOrUpdateComment(70, "c70 again"));
+    REQUIRE(view.Events()[8].kind == Kind::Idle);
+    REQUIRE(view.Events()[8].seconds == 3600);
+    REQUIRE(view.Events()[9].kind == Kind::Edit);
+    REQUIRE(view.Events()[9].time == view.Events()[8].time);
+    REQUIRE(count(view.Events(), Kind::Session) == 0);
+    CheckInvariants(view.recorder.Journal()); // the times never decrease
+
+    // a clock that moved back: no marker, the times still never decrease
+    view.unixTime -= 7200;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().size() == 10);
+    view.unixTime += 120;
+    view.recorder.NoteActivity();
+    REQUIRE(view.Events().back().kind == Kind::Idle);
+    CheckInvariants(view.recorder.Journal());
+}
+
+TEST_CASE("ReplayRecorderSession", "[Dissasm]Replay")
+{
+    const auto count = [](const std::vector<DissasmReplayEvent>& events, Kind kind) {
+        return std::count_if(events.begin(), events.end(), [kind](const DissasmReplayEvent& event) { return event.kind == kind; });
+    };
+    RecorderView first;
+    first.Click(40);
+    REQUIRE(first.test.AddOrUpdateComment(40, "c40"));
+    DissasmCache cache;
+    REQUIRE(first.recorder.ToCache(cache));
+
+    // reopened an hour later: only looking around writes nothing
+    RecorderView second;
+    second.unixTime = first.unixTime + 3600;
+    second.recorder.LoadFromCache(cache);
+    REQUIRE(second.recorder.Journal() == first.recorder.Journal());
+    REQUIRE(second.recorder.Journal().breaks);
+    second.recorder.NoteActivity(); // the first activity: the time of the Session marker
+    second.unixTime += 5;
+    second.recorder.NoteActivity();
+    second.Click(50);
+    second.Click(60);
+    REQUIRE(second.Events().size() == 2);
+    DissasmCache looked;
+    REQUIRE(second.recorder.ToCache(looked));
+    const auto& before = cache.zonesData.at(std::string(DISSASM_REPLAY_RECORD));
+    const auto& after  = looked.zonesData.at(std::string(DISSASM_REPLAY_RECORD));
+    REQUIRE(after.size == before.size);
+    REQUIRE(memcmp(after.data.get(), before.data.get(), before.size) == 0);
+    // the first event recorded: one Session marker before it (and before the visits waiting), at the first activity
+    second.unixTime += 10;
+    REQUIRE(second.test.AddOrUpdateComment(60, "c60"));
+    REQUIRE(KindsOf(second.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Session, Kind::Visit, Kind::Visit, Kind::Edit });
+    REQUIRE(second.Events()[2].time == 3600);
+    REQUIRE(second.Events()[5].time == 3615);
+    REQUIRE(DescribeReplayEvent(second.recorder.Journal(), 2) == "01:00:00 work continued in a new window after 1h00m");
+    second.unixTime += 1;
+    REQUIRE(second.test.AddOrUpdateComment(60, "c60 again"));
+    REQUIRE(count(second.Events(), Kind::Session) == 1);
+    REQUIRE(second.recorder.Journal().breaks);
+    CheckInvariants(second.recorder.Journal());
+
+    // the first event after the load is a marker: the Session marker before it
+    RecorderView third;
+    third.unixTime = first.unixTime + 10;
+    third.recorder.LoadFromCache(cache);
+    third.recorder.NoteActivity();
+    third.unixTime += 70;
+    third.recorder.NoteActivity();
+    REQUIRE(KindsOf(third.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Session, Kind::Idle });
+    REQUIRE(third.Events()[2].time == 10);
+    REQUIRE(third.Events()[3].time == 80);
+    REQUIRE(third.Events()[3].seconds == 70);
+    REQUIRE_FALSE(third.recorder.IsDirty());
+
+    // a cache without a journal: nothing to continue
+    RecorderView fresh;
+    fresh.recorder.LoadFromCache(DissasmCache{});
+    fresh.Click(40);
+    REQUIRE(fresh.test.AddOrUpdateComment(40, "c40"));
+    REQUIRE(KindsOf(fresh.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit });
+
+    // a work document of an older GView continued (ApplyWorkDocument: the journal, then the Import): Session, Import; it keeps breaks false
+    auto legacy      = first.recorder.Journal();
+    legacy.breaks    = false;
+    legacy.startedAt = first.unixTime - 1000;
+    RecorderView resumed;
+    resumed.recorder.ReplaceJournal(legacy, true);
+    resumed.recorder.OnImport(DissasmReplayImportSource::ServerWork);
+    REQUIRE(KindsOf(resumed.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Session, Kind::Import });
+    REQUIRE(resumed.Events()[2].time == 1000);
+    REQUIRE(resumed.Events()[3].time == 1000);
+    REQUIRE_FALSE(resumed.recorder.Journal().breaks);
+    resumed.unixTime += 61;
+    resumed.recorder.NoteActivity(); // the import was an activity: 61 s later, a marker
+    REQUIRE(resumed.Events().back().kind == Kind::Idle);
+    REQUIRE_FALSE(resumed.recorder.Journal().breaks);
+    // the first activity after the replacement is the time of the marker
+    RecorderView later;
+    later.recorder.ReplaceJournal(legacy, true);
+    later.unixTime += 20;
+    later.recorder.NoteActivity();
+    later.unixTime += 5;
+    later.recorder.OnImport(DissasmReplayImportSource::ServerWork);
+    REQUIRE(KindsOf(later.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Session, Kind::Import });
+    REQUIRE(later.Events()[2].time == 1020);
+    REQUIRE(later.Events()[3].time == 1025);
+    CheckInvariants(later.recorder.Journal());
+    // not continued (the replay editor, a replay): no marker
+    RecorderView edited;
+    edited.recorder.ReplaceJournal(legacy, false);
+    edited.recorder.OnImport(DissasmReplayImportSource::File);
+    REQUIRE(KindsOf(edited.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit, Kind::Import });
+    // an empty journal continued: no marker
+    RecorderView empty;
+    empty.recorder.ReplaceJournal(DissasmReplayJournal{}, true);
+    empty.recorder.OnImport(DissasmReplayImportSource::ServerWork);
+    REQUIRE(KindsOf(empty.Events()) == std::vector<Kind>{ Kind::Import });
+    REQUIRE(empty.recorder.Journal().breaks);
+    // a journal without events that has a start time (emptied in the replay editor, saved by an older GView before its first operation):
+    // it starts at its first event, with the markers
+    DissasmReplayJournal emptied;
+    emptied.startedAt = first.unixTime - 5000;
+    RecorderView restarted;
+    restarted.recorder.ReplaceJournal(emptied, true);
+    restarted.unixTime += 100;
+    restarted.Click(40);
+    restarted.unixTime += 7;
+    REQUIRE(restarted.test.AddOrUpdateComment(40, "c40"));
+    REQUIRE(KindsOf(restarted.Events()) == std::vector<Kind>{ Kind::Visit, Kind::Edit });
+    REQUIRE(restarted.recorder.Journal().startedAt == first.unixTime + 100);
+    REQUIRE(restarted.Events()[0].time == 0);
+    REQUIRE(restarted.Events()[1].time == 7);
+    REQUIRE(restarted.recorder.Journal().breaks);
 }
 
 TEST_CASE("ReplayWorkDocument", "[Dissasm]Replay")
@@ -844,6 +1230,49 @@ TEST_CASE("ReplayWorkDocument", "[Dissasm]Replay")
     auto followed = journal.events[FULL_FOLLOW];
     followed.time = tolerant.events[3].time; // the times come from the dt of the edited list
     REQUIRE(tolerant.events[3] == followed);
+    // the markers: the same version (an older GView skips their tags), "breaks" only when it is set
+    const auto full = ReplayJournalToJson(journal);
+    REQUIRE(full["version"] == 1);
+    REQUIRE(DISSASM_REPLAY_JSON_VERSION == 1);
+    REQUIRE(full["breaks"] == true);
+    const size_t idleAt = journal.events.size() - 4;
+    REQUIRE(full["events"][idleAt] == nlohmann::json::array({ "p", 60, 60 }));
+    REQUIRE(full["events"][idleAt + 1] == nlohmann::json::array({ "p", 0xFFFF, UINT32_MAX }));
+    REQUIRE(full["events"][idleAt + 2] == nlohmann::json::array({ "s", 86400 }));
+    // a document of an older GView: no key, no markers
+    const auto legacyJson = ReplayJournalToJson(LegacyJournal());
+    REQUIRE_FALSE(legacyJson.contains("breaks"));
+    REQUIRE(ReplayJournalFromJson(legacyJson, skipped = 0) == LegacyJournal());
+    REQUIRE(skipped == 0);
+    // breaks: true only for the boolean true
+    for (const auto& value : { nlohmann::json(1), nlohmann::json("true"), nlohmann::json(nullptr), nlohmann::json(false), nlohmann::json::array({ true }) }) {
+        auto other      = full;
+        other["breaks"] = value;
+        REQUIRE_FALSE(ReplayJournalFromJson(other, skipped = 0).breaks);
+        REQUIRE(skipped == 0);
+    }
+    // malformed markers are skipped and counted, the later events keep their times
+    auto markers      = full;
+    markers["events"] = nlohmann::json::array({ nlohmann::json::array({ "v", 1, 0, "0x401010", "i", "k" }),
+                                                nlohmann::json::array({ "p", 5 }),                // no seconds
+                                                nlohmann::json::array({ "p", 5, 0 }),             // 0 seconds
+                                                nlohmann::json::array({ "p", 5, "60" }),          // a string
+                                                nlohmann::json::array({ "p", 5, -60 }),           // negative
+                                                nlohmann::json::array({ "p", 5, 60, 1 }),         // a field more
+                                                nlohmann::json::array({ "s", 5, 1 }),             // a field more
+                                                nlohmann::json::array({ "p", 5, 4294967296ull }), // above 32 bits
+                                                nlohmann::json::array({ "p", 5, 61 }),
+                                                nlohmann::json::array({ "s", 5 }),
+                                                nlohmann::json::array({ "v", 1, 0, "0x401010", "i", "m" }) });
+    const auto read   = ReplayJournalFromJson(markers, skipped = 0);
+    REQUIRE(skipped == 7);
+    REQUIRE(KindsOf(read.events) == std::vector<Kind>{ Kind::Visit, Kind::Idle, Kind::Session, Kind::Visit });
+    REQUIRE(read.events[1].seconds == 61);
+    REQUIRE(read.events[1].time == 1 + 8 * 5);
+    REQUIRE(read.events[2].time == 1 + 9 * 5);
+    REQUIRE(read.events[3].time == 1 + 9 * 5 + 1);
+    REQUIRE(read.breaks);
+
     // a replay of a newer version: no journal
     json["version"] = DISSASM_REPLAY_JSON_VERSION + 1;
     REQUIRE(ReplayJournalFromJson(json, skipped = 0) == DissasmReplayJournal{});
@@ -867,7 +1296,8 @@ TEST_CASE("ReplayWorkDocument", "[Dissasm]Replay")
     REQUIRE(work.meta == meta);
     REQUIRE(work.hasReplay);
     REQUIRE(work.skipped == 0);
-    REQUIRE(work.journal == view.recorder.Journal());
+    REQUIRE(work.journal == ReplayJournalWithoutMarkers(view.recorder.Journal())); // a solution: no markers, no breaks
+    REQUIRE(view.recorder.Journal().breaks);
     DissasmTestInstance fresh(exampleTest1BinaryCode, exampleTest1BinaryCodeSize);
     DissasmAnnotationsImport imported;
     REQUIRE(ImportAnnotationsDocument(parsedText, { fresh.zone.get() }, imported, error));
@@ -950,6 +1380,36 @@ TEST_CASE("ReplayPlayback", "[Dissasm]Replay")
     REQUIRE(host.cursor == to.anchor);
     REQUIRE(jumping.StepBack());
     REQUIRE(host.cursor == from.anchor);
+
+    // the markers are steps that change nothing: the cursor stays, a step back finds the place before them
+    DissasmReplayJournal marked;
+    marked.zones           = journal.zones;
+    marked.events          = { Visit(1, from), Idle(61, 60), Session(100), Visit(101, to), Idle(200, 99) };
+    const auto annotations = ExportZoneAnnotations(*student.zone);
+    DissasmReplayController stepping(marked, host);
+    REQUIRE(stepping.StepForward());
+    REQUIRE(host.cursor == from.anchor);
+    const uint32 moves = host.moves, linesChanged = host.linesChanged, reanalyses = host.reanalyses;
+    REQUIRE(stepping.StepForward());
+    REQUIRE(stepping.StepForward());
+    REQUIRE(host.moves == moves);
+    REQUIRE(host.cursor == from.anchor);
+    REQUIRE(stepping.Describe(1).find("no activity for 1m00s") != std::string::npos);
+    REQUIRE(stepping.StepForward());
+    REQUIRE(host.cursor == to.anchor);
+    REQUIRE(stepping.StepForward()); // a trailing marker
+    REQUIRE(host.cursor == to.anchor);
+    REQUIRE(stepping.SkippedCount() == 0);
+    REQUIRE(stepping.StepBack()); // back over the trailing marker: the place before it
+    REQUIRE(host.cursor == to.anchor);
+    REQUIRE(stepping.StepBack()); // the visit: the place before it, over the markers
+    REQUIRE(host.cursor == from.anchor);
+    REQUIRE(stepping.StepBack());
+    REQUIRE(host.cursor == from.anchor);
+    REQUIRE(stepping.GoToStart());
+    REQUIRE(host.linesChanged == linesChanged);
+    REQUIRE(host.reanalyses == reanalyses);
+    REQUIRE(ExportZoneAnnotations(*student.zone) == annotations);
 
     // the places this analysis does not have are skipped, never an error
     DissasmReplayJournal missing;

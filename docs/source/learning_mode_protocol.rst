@@ -1187,21 +1187,27 @@ suggestions; keyed by VA) plus two keys that older importers ignore:
    { "format": "gview-disassembly-annotations", "version": 1, "file": "p16.exe", "zones": [ .. ],
      "meta":   { "kind": "work" | "solution" | "submission", "clientVersion": "0.409.0", "savedAt": 1760000000,
                  "problem": "w1_stack_var", "itemVersion": 1, "sha256": "<the catalogue sha256 of the task>" },
-     "replay": { "version": 1, "startedAt": 1759990000,
+     "replay": { "version": 1, "startedAt": 1759990000, "breaks": true,
                  "zones":  [ { "fileOffset": "0x400", "addressBase": "0x401000" } ],
                  "events": [ ["v", 12, 0, "0x401000", "l", "k"],
                              ["j", 3, 0, "0x401010", "i", 0, "0x401080", "l", "call", "follow"],
                              ["b", 5, 0, "0x401010", "i"],
                              ["e", 20, 0, "0x401080", "l", "name", {"before": "sub_401080", "after": "decrypt"}],
                              ["u", 2, 0, "0x401080", "l", "name", 3, {..}],
-                             ["i", 0, "server-work"], ["a", 0, 0] ] } }
+                             ["p", 310, 305], ["s", 5400], ["i", 0, "server-work"], ["a", 0, 0] ] } }
 
 An event is ``[tag, dt, ...]`` (``dt``: seconds since the previous event). A *place* is ``zone, address (VA hex),
 anchor kind (i instruction / l label / v variable)[, frameOffset (v only)]``. Tags: ``v`` visit (``k`` keyboard /
 ``m`` mouse), ``j`` jump (from, to, mnemonic, kind: ``follow``, ``entry``, ``goto``, ``xref``, ``band``, ``search``,
 ``bookmark``, ``other``), ``b`` / ``f`` back / forward in the jumps history, ``e`` edit, ``u`` / ``r`` undo / redo
 (``ref`` = the index of the event it undoes, or ``null``), ``i`` import (``file``, ``server-work``,
-``server-solution``), ``a`` new analysis of a zone. Edit kinds use the annotations vocabulary (``comment``, ``name``,
+``server-solution``), ``a`` new analysis of a zone, and two markers: ``["p", dt, seconds]`` *idle* (no input in the
+view for ``seconds`` >= 1) and ``["s", dt]`` *session* (the journal was continued in a new window); what they mean is
+in the journal paragraph below. ``"breaks": true`` (written only when it is true; read as true only for the JSON
+boolean ``true``) says that the journal was started by a GView that writes the markers. ``replay.version`` stays 1
+on purpose: a released GView drops the whole ``replay`` of a newer version, but it skips (and counts) the event tags
+it does not know and keeps the times of the later events right, so the older clients still read these documents.
+Edit kinds use the annotations vocabulary (``comment``, ``name``,
 ``variable``, ``decimal``, ``zoneAdd``, ``zoneRemove``, ``dataRanges``, ``functions``, ``variableStructures``,
 ``operandStructure``, ``operandConstant``, ``repeatableComment``, ``prototypes``); payloads: ``{"before","after"}``
 (texts; a missing key = none), ``{"operand"}``, ``{"first","last","name","collapsed"}``, lists ``{"before":[..],
@@ -1213,21 +1219,50 @@ in v1: a lab document is 4-40 KB). The server must store the document as receive
 edits, undo / redo, imports and new analyses. Idle scrolling is not kept: a keyboard move becomes a visit after the
 cursor rests 600 ms on a code line (a click at once), the same place visited again is one visit, at most the last 3
 visits before an operation are kept and the visits after the last operation are dropped. Limits: 200 000 events,
-4096 zones, texts 64 KiB, mnemonics 15 characters (the recorder stops at the caps). It is stored in the
-``.dissasm.cache`` as the record ``DissasmReplayJournal`` (magic ``GDRJ``, version 1, LEB128 varints, zigzag for signed
-values, strings ``[varint size][bytes]`` without NUL; ``DISSASM_CACHE_VERSION`` stays 2):
+4096 zones, texts 64 KiB, mnemonics 15 characters (the recorder stops at the caps).
+
+Two markers tell a teacher how the time between two events was spent (each event only has its time):
+
+* *Idle* (``p``): there was no key or mouse input in this disassembly view for ``seconds`` (60 or more). The student
+  may have been in another view of GView or in another application meanwhile. The marker is written at the first
+  input after the pause (the visits still waiting are written before it), with the time of that input. The explicit
+  *Save work* (and *Save and close*), *Submit flag* (when its dialog opens and on *Send*) and *Publish solution*
+  count as input in the task's view; the periodic local draft does not. The first input after GView opened the
+  window (or loaded a journal) never writes one, and nothing is written while the view plays a journal back, applies
+  a work document or shows a solution (the time of that input is only remembered).
+* *Session* (``s``): the journal was continued in a new window - reopened from the disassembly cache, or resumed from a
+  saved work document (then ``..., s, i``). It is written right before the first event recorded in the new window,
+  with the time of the first input there (looking around without doing anything writes nothing); the gap before it
+  is the time between the two windows. A journal that was empty when loaded gets none: a journal without events
+  starts at its first event (``startedAt`` is that moment, ``breaks`` is true), whatever start time it had.
+* A journal with ``breaks`` was started by a GView that writes the markers: a gap without a marker means the student
+  was working. A journal without it (an older GView) keeps ``breaks`` false when it is continued; the markers are
+  written into it from then on, so it is tracked from its first marker onward.
+* The markers are operations for the visit rule above (the visits before one keep their last 3, a trailing marker
+  stays), they do not make the course work unsaved, playback steps over them (they have no place), and the replay
+  editor shows them as rows *idle* / *session* that can be deleted. ``replaySteps`` of the student's documents counts
+  them. A teacher's solution never has them: *Publish solution* writes the journal without its markers (and without
+  ``breaks``) and its "Include replay (N steps)" and ``replaySteps`` count that journal.
+
+It is stored in the ``.dissasm.cache`` as the record ``DissasmReplayJournal`` (magic ``GDRJ``, version 2, LEB128
+varints, zigzag for signed values, strings ``[varint size][bytes]`` without NUL; ``DISSASM_CACHE_VERSION`` stays 2):
 
 ::
 
-   [u32 magic][u32 version][u64 startedAt][varint zoneCount] zoneCount x [varint fileOffset][varint addressBase]
+   [u32 magic][u32 version][u64 startedAt][u8 flags][varint zoneCount] zoneCount x [varint fileOffset][varint addressBase]
    [varint eventCount] eventCount x [u8 kind][varint dt] then by kind:
      place = [varint zone][u8 anchorKind][varint address][svarint frameOffset: Variable only]
      Visit: place [u8 source] | Jump: place(to) place(from) [u8 jumpKind][u8 size][mnemonic] | Back/Forward: place
      Edit: place [u8 editKind] payload | Undo/Redo: place [u8 editKind][varint ref+1] payload
-     Import: [u8 source] | Reanalysis: [varint zone]
+     Import: [u8 source] | Reanalysis: [varint zone] | Idle: [varint seconds] | Session: nothing
+   flags: bit 0 = breaks, the other bits must be 0
+   kinds: 0 Visit, 1 Jump, 2 Back, 3 Forward, 4 Edit, 5 Undo, 6 Redo, 7 Import, 8 Reanalysis, 9 Idle, 10 Session
 
-Decoding is all or nothing (an invalid record => an empty journal; its raw bytes are written back unchanged unless
-new events were recorded). An older GView that re-saves the cache drops the record. Typical size: a visit 4-6 bytes,
+Version 1 (written by the earlier GView versions) is still read: no flags byte (``breaks`` false) and the kinds up to
+Reanalysis; GView always writes version 2. Decoding is all or nothing (an invalid record, a version other than 1 and
+2, unknown flags => an empty journal; its raw bytes are written back unchanged unless new events were recorded). An
+older GView does not read a version 2 record: it keeps its bytes and replaces them with its own journal once it
+records new events. Typical size: a visit 4-6 bytes,
 a jump ~12, a rename ~20 + the names; a two-hour lab 5-15 KB. Under a policy that restricts ``Export`` the cache is
 not written at all: the course server is then the only persistence of the journal.
 
