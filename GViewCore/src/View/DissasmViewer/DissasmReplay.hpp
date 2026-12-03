@@ -13,9 +13,14 @@ namespace GView::View::DissasmViewer
 // by the anchors of their lines (an instruction, a label, a local variable) in a zone of the journal (its file offset and the address of its
 // first decoded instruction), so they survive a new analysis. It is saved in the cache file (the "DissasmReplayJournal" record) and in the
 // work documents of the courses (DissasmWorkDocument.hpp).
+// Two markers tell how the time between the events was spent (DissasmReplayRecorder): Idle (no key / mouse input in the view for at least
+// DissasmReplayRecorder::IDLE_MARK_SECONDS: the user may have been in another view or application) and Session (the journal was continued
+// in a new window: reopened from the cache, resumed from a work document). A journal with `breaks` was written by a recorder that writes
+// them from its first event (a gap without a marker: the user was active); the older journals have them from their first marker on.
 constexpr std::string_view DISSASM_REPLAY_RECORD = "DissasmReplayJournal";
 constexpr uint32 DISSASM_REPLAY_MAGIC            = 0x4A524447; // "GDRJ"
-constexpr uint32 DISSASM_REPLAY_VERSION          = 1;
+constexpr uint32 DISSASM_REPLAY_VERSION          = 2;          // written; version 1 (no flags byte, no markers) is still read
+constexpr uint8 DISSASM_REPLAY_FLAG_BREAKS       = 1;          // the flags byte of a version 2 record: DissasmReplayJournal::breaks
 // the limits of a journal: the recorder stops at them, a record above them is corrupted
 constexpr size_t DISSASM_REPLAY_MAX_EVENTS   = 200000;
 constexpr size_t DISSASM_REPLAY_MAX_ZONES    = 4096;
@@ -66,11 +71,12 @@ struct DissasmReplayEdit {
 
 // An event of the journal. The fields that its kind does not use keep their default values (the records do not store them).
 struct DissasmReplayEvent {
-    enum class Kind : uint8 { Visit, Jump, JumpBack, JumpForward, Edit, Undo, Redo, Import, Reanalysis };
+    // Idle / Session: the markers (no place, never a navigation nor an edit; the playback steps over them)
+    enum class Kind : uint8 { Visit, Jump, JumpBack, JumpForward, Edit, Undo, Redo, Import, Reanalysis, Idle, Session };
     Kind kind   = Kind::Visit;
     uint32 time = 0; // seconds since DissasmReplayJournal::startedAt (never decreasing along the journal)
     // Visit, JumpBack / JumpForward: the place reached; Jump: the destination; Edit / Undo / Redo: the place of the edit; Reanalysis: only
-    // the zone (a default anchor); Import: unused
+    // the zone (a default anchor); Import, Idle, Session: unused
     DissasmReplayPlace place;
     DissasmReplayPlace from;                                              // Jump: where the jump started
     DissasmReplayVisitSource source        = DissasmReplayVisitSource::Keyboard; // Visit
@@ -79,11 +85,16 @@ struct DissasmReplayEvent {
     DissasmReplayImportSource importSource = DissasmReplayImportSource::File;  // Import
     uint32 ref = DISSASM_REPLAY_NO_REF; // Undo / Redo: the index of the event they undo / redo (informational, the payload is complete)
     std::optional<DissasmReplayEdit> edit; // Edit / Undo / Redo
+    uint32 seconds                                   = 0; // Idle: how long there was no input (>= 1)
     bool operator==(const DissasmReplayEvent&) const = default;
 
     bool HasPlace() const
     {
-        return kind != Kind::Import;
+        return kind != Kind::Import && !IsMarker();
+    }
+    bool IsMarker() const
+    {
+        return kind == Kind::Idle || kind == Kind::Session;
     }
     bool HasEdit() const
     {
@@ -95,6 +106,9 @@ struct DissasmReplayJournal {
     uint64 startedAt = 0; // UNIX time of the first event (0: an empty journal that never started)
     std::vector<DissasmReplayZone> zones;
     std::vector<DissasmReplayEvent> events;
+    // started by a recorder that writes the Idle / Session markers: a gap without a marker is time the user was active. False for a journal
+    // of an older GView (it stays false when it is continued: its markers start with the first one)
+    bool breaks = false;
 
     // the index of the zone (added when it is not there yet); DISSASM_REPLAY_NO_ZONE when the journal has DISSASM_REPLAY_MAX_ZONES zones
     uint32 ZoneIndexOf(const DissasmCodeZone& zone);
@@ -119,12 +133,15 @@ size_t CompactReplayEvents(std::vector<DissasmReplayEvent>& events);
 bool IsValidReplayEvent(const DissasmReplayEvent& event, size_t zoneCount, size_t index);
 
 // The "DissasmReplayJournal" record (little endian, LEB128 varints, zigzag for the signed numbers, the texts as [varint size][bytes]):
-//   [u32 magic GDRJ][u32 version][u64 startedAt][varint zoneCount] zoneCount x [varint fileOffset][varint addressBase]
+//   [u32 magic GDRJ][u32 version 2][u64 startedAt][u8 flags (bit 0: breaks, the other bits 0)][varint zoneCount] zoneCount x
+//   [varint fileOffset][varint addressBase]
 //   [varint eventCount] eventCount x [u8 kind][varint dt] (dt: the seconds since the previous event) then by kind:
 //     place = [varint zone][u8 anchorKind][varint address][svarint frameOffset: Variable only]
 //     Visit: place [u8 source] | Jump: place(to) place(from) [u8 jumpKind][u8 size][mnemonic] | JumpBack / JumpForward: place
 //     Edit: place [u8 editKind] payload | Undo / Redo: place [u8 editKind][varint ref + 1 (0: none)] payload
-//     Import: [u8 source] | Reanalysis: [varint zone]
+//     Import: [u8 source] | Reanalysis: [varint zone] | Idle: [varint seconds] | Session: nothing
+//   Version 1 (read, never written): no flags byte (breaks false), the kinds up to Reanalysis. An older GView does not read a version 2
+//   record: it keeps its bytes and replaces them once it records events of its own.
 //   payload: the texts (Comment, LabelName, VariableName, OperandStructure, OperandConstant, RepeatableComment): [u8 flags: 1 before, 2 after]
 //            [before][after]; DecimalOperand: [varint numberIndex]; AddZone / RemoveZone: anchor(first) anchor(last) [name][u8 collapsed];
 //            DataRanges: twice (before, after) [varint n] n x [varint start][varint size][u8 unit][u8 isOffset][u8 reference];
@@ -136,8 +153,12 @@ void ReplayJournalToBuffer(const DissasmReplayJournal& journal, std::vector<std:
 bool ReplayJournalFromBuffer(const std::byte* data, size_t size, DissasmReplayJournal& journal);
 
 // "00:12:05 rename 0x401080 sub_401080 -> decrypt": the time since the start (withTime), what the event did and where (the VA of its
-// place)
+// place); the markers: "no activity for 5m00s", "work continued in a new window after 2h01m" (the time since the previous event)
 std::string DescribeReplayEvent(const DissasmReplayJournal& journal, size_t index, bool withTime = true);
+// a duration: "0s", "42s", "3m05s", "1h02m"
+std::string FormatReplayDuration(uint32 seconds);
+// the journal without its Idle / Session markers (the references follow their events) and without `breaks`: the journal of a solution
+DissasmReplayJournal ReplayJournalWithoutMarkers(const DissasmReplayJournal& journal);
 // the VA of a place of the journal
 uint64 ReplayPlaceAddress(const DissasmReplayJournal& journal, const DissasmReplayPlace& place);
 

@@ -16,11 +16,18 @@ namespace GView::View::DissasmViewer
 //  - jumps: RecordJump (the funnel of every jump of the view) calls OnJumpRecorded; what made the jump is given before by BeginJump (a
 //    DissasmReplayJumpScope around the jump), the other jumps are DissasmReplayJumpKind::Other
 //  - Suspend: nothing is recorded (the playback of a journal, a work document being applied, the windows of a solution)
+//  - the markers: NoteActivity (every key / mouse event of the view, the explicit Save / Submit / Publish of a course, every operation) after
+//    IDLE_MARK_SECONDS or more without one writes an Idle event (the visits waiting first) with the length of the pause; the first activity
+//    after the recorder started / a journal was loaded never does, nor does a suspended recorder (it only takes the time). A journal that
+//    was loaded with events (LoadFromCache, ReplaceJournal continued) gets one Session event, written right before the first event recorded
+//    afterwards with the time of the first activity after the load (nothing is written when nothing is recorded). A journal started here
+//    has `breaks`; one loaded without it keeps it false. The markers do not make the course work dirty.
 class DissasmReplayRecorder : public DissasmEditObserver
 {
   public:
     static constexpr uint64 VISIT_REST_MS  = 600;
     static constexpr size_t PENDING_VISITS = 3;
+    static constexpr uint32 IDLE_MARK_SECONDS = 60;
     // a jump whose destination is not known yet (a zone prepared when it is drawn, Instance::pendingGoTo) waits at most this long
     static constexpr uint64 PENDING_JUMP_MS = 10000;
 
@@ -56,6 +63,8 @@ class DissasmReplayRecorder : public DissasmEditObserver
     void OnHistoryJump(bool back);
     void OnImport(DissasmReplayImportSource source);
     void OnReanalysis(const DissasmCodeZone& zone);
+    // the user did something (a key, the mouse, a Save / Submit / Publish of the course): an Idle marker after a pause (the class comment)
+    void NoteActivity();
     // nested: every Suspend(true) needs its Suspend(false)
     void Suspend(bool on);
     bool IsSuspended() const
@@ -85,8 +94,10 @@ class DissasmReplayRecorder : public DissasmEditObserver
     {
         dirty = false;
     }
-    // another journal (a work document, the replay editor); the visits waiting are dropped, the journal is dirty
-    void ReplaceJournal(DissasmReplayJournal replacement);
+    // another journal (a work document, the replay editor); the visits waiting are dropped, the journal is dirty. continued: the work of
+    // the user goes on in this window (a work document of a student), its next event is preceded by a Session marker; not for the replay
+    // editor (the same journal, edited) nor for the journal of a replay
+    void ReplaceJournal(DissasmReplayJournal replacement, bool continued);
 
     // the record of the cache file; a record that can not be read is kept as it is and written back by ToCache, unless events were written
     // since (then the journal of this session replaces it)
@@ -119,9 +130,15 @@ class DissasmReplayRecorder : public DissasmEditObserver
     uint32 suspended         = 0;
     bool dirty               = false;
     bool recordedSinceLoad   = false;
+    std::optional<uint64> lastActivity; // the UNIX time of the last NoteActivity / event (none: since the start / the load)
+    bool sessionPending = false;        // a journal with events was loaded: a Session marker before the next event
+    std::optional<uint32> sessionTime;  // the time (of the journal) of the first activity after the load
 
     std::optional<DissasmReplayPlace> ToPlace(const std::optional<ResolvedPlace>& resolved);
     uint32 Now();
+    // a journal was loaded / replaced: the markers start again (continued: a Session marker is due when it has events)
+    void ResetMarkers(bool continued);
+    void NoteSessionActivity();
     void AddVisit(const DissasmReplayPlace& place, DissasmReplayVisitSource source);
     // the keyboard move that did not rest: a visit now (an operation on the line of the cursor follows it); true when the cursor was on a
     // place (the same place again is still one visit)

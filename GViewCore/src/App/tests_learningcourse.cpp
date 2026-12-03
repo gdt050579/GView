@@ -1,4 +1,5 @@
 #include "LearningCourse.hpp"
+#include "Learning/LearningProtocol.hpp"
 #include "DissasmReplayEditor.hpp"
 
 #include <catch.hpp>
@@ -219,6 +220,39 @@ TEST_CASE("CourseMenuResetTaskFile", "[learningcourse]")
     }
 }
 
+//================================================================================== the Submit flag dialog ===
+TEST_CASE("SubmitDialogWorkLine", "[learningcourse]")
+{
+    namespace L = GView::Security::Learning;
+    L::SubmissionWork work;
+    work.document    = std::string(12595, 'x'); // the size is what counts here
+    work.hasReplay   = true;
+    work.replaySteps = 57;
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (57 replay steps, 12.3 KiB).");
+    work.hasReplay   = false;
+    work.replaySteps = 0;
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (annotations only, 12.3 KiB).");
+    work.replayOmitted = "too_large";
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (12.3 KiB, without the replay: too large).");
+    REQUIRE(DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NO_WINDOW), 0) == "No work is attached: the task is not open in a window.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NO_DISASSEMBLY), 0) ==
+          "No work is attached: the task is not open in a disassembly view.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NOT_ANALYSED), 0) ==
+          "No work is attached: nothing is analysed in the disassembly yet.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_TOO_LARGE), 2 * 1024 * 1024) ==
+          "No work is attached: your work exceeds the 2.0 MiB limit.");
+    REQUIRE(DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_INVALID), 0) == "No work is attached: the work document could not be built.");
+    // every line fits the dialog (88 columns)
+    work.replaySteps = 4000000000u;
+    work.hasReplay   = true;
+    work.replayOmitted.clear();
+    work.document = std::string(2 * 1024 * 1024 - 1, 'x');
+    REQUIRE(DescribeSubmissionWork(work, 2 * 1024 * 1024).size() <= 88);
+}
+
 //================================================================================== the replay editor rows ===
 TEST_CASE("ReplayEditorRows", "[learningcourse]")
 {
@@ -308,4 +342,34 @@ TEST_CASE("ReplayEditorRows", "[learningcourse]")
     REQUIRE(DV::FormatReplayDelta(60) == "+1m00s");
     REQUIRE(DV::FormatReplayDelta(3599) == "+59m59s");
     REQUIRE(DV::FormatReplayDelta(7260) == "+2h01m");
+
+    // the markers: no address, the text says how long; deleted like any other row
+    DV::DissasmReplayEvent idle;
+    idle.kind    = Kind::Idle;
+    idle.time    = analysis.time + 125;
+    idle.seconds = 120;
+    journal.events.push_back(idle);
+    DV::DissasmReplayEvent session;
+    session.kind = Kind::Session;
+    session.time = idle.time + 7260;
+    journal.events.push_back(session);
+
+    row = DV::FormatReplayRow(journal, 5);
+    REQUIRE(row[0] == "6");
+    REQUIRE(row[1] == "+2m05s");
+    REQUIRE(row[2] == "idle");
+    REQUIRE(row[3].empty());
+    REQUIRE(row[4] == "no activity for 2m00s");
+
+    row = DV::FormatReplayRow(journal, 6);
+    REQUIRE(row[1] == "+2h01m");
+    REQUIRE(row[2] == "session");
+    REQUIRE(row[3].empty());
+    REQUIRE(row[4] == "work continued in a new window after 2h01m");
+
+    REQUIRE(journal.Erase(5));
+    REQUIRE(journal.events.size() == 6);
+    REQUIRE(DV::FormatReplayRow(journal, 5)[2] == "session");
+    REQUIRE(journal.EraseVisits(0, journal.events.size()) == 1); // the visit only
+    REQUIRE(journal.events.back().kind == Kind::Session);
 }

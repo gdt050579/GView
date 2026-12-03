@@ -438,6 +438,15 @@ struct RecordReader {
             event.place.zone = static_cast<uint32>(zone);
             return true;
         }
+        case Kind::Idle: {
+            uint64 seconds = 0;
+            if (!Varint(seconds, UINT32_MAX) || seconds == 0)
+                return false;
+            event.seconds = static_cast<uint32>(seconds);
+            return true;
+        }
+        case Kind::Session:
+            return true;
         }
         return false;
     }
@@ -449,8 +458,17 @@ bool ReadJournal(const std::byte* data, size_t size, DissasmReplayJournal& journ
     uint32 magic = 0, version = 0;
     uint64 zoneCount = 0, eventCount = 0;
     if (!read_primitive(reader.p, reader.end, magic) || magic != DISSASM_REPLAY_MAGIC || !read_primitive(reader.p, reader.end, version) ||
-        version != DISSASM_REPLAY_VERSION || !read_primitive(reader.p, reader.end, journal.startedAt) ||
-        !reader.Varint(zoneCount, DISSASM_REPLAY_MAX_ZONES))
+        (version != 1 && version != DISSASM_REPLAY_VERSION) || !read_primitive(reader.p, reader.end, journal.startedAt))
+        return false;
+    if (version >= 2) { // the flags: the bits that are not known make the record invalid
+        uint8 flags = 0;
+        if (!reader.U8(flags, DISSASM_REPLAY_FLAG_BREAKS))
+            return false;
+        journal.breaks = (flags & DISSASM_REPLAY_FLAG_BREAKS) != 0;
+    }
+    // version 1: the kinds up to Reanalysis (the markers came with version 2)
+    const Kind lastKind = version == 1 ? Kind::Reanalysis : Kind::Session;
+    if (!reader.Varint(zoneCount, DISSASM_REPLAY_MAX_ZONES))
         return false;
     for (uint64 index = 0; index < zoneCount; index++) {
         DissasmReplayZone zone;
@@ -468,7 +486,7 @@ bool ReadJournal(const std::byte* data, size_t size, DissasmReplayJournal& journ
         DissasmReplayEvent event;
         uint8 kind = 0;
         uint64 dt  = 0;
-        if (!reader.U8(kind, static_cast<uint8>(Kind::Reanalysis)) || !reader.Varint(dt, UINT32_MAX) || time + dt > UINT32_MAX)
+        if (!reader.U8(kind, static_cast<uint8>(lastKind)) || !reader.Varint(dt, UINT32_MAX) || time + dt > UINT32_MAX)
             return false;
         time += dt;
         event.kind = static_cast<Kind>(kind);
@@ -658,6 +676,9 @@ DissasmReplayEvent GView::View::DissasmViewer::NormalizedReplayEvent(const Dissa
     case Kind::Reanalysis:
         result.place.anchor = {};
         break;
+    case Kind::Idle:
+        result.seconds = event.seconds;
+        break;
     default:
         break;
     }
@@ -668,7 +689,7 @@ DissasmReplayEvent GView::View::DissasmViewer::NormalizedReplayEvent(const Dissa
 
 bool GView::View::DissasmViewer::IsValidReplayEvent(const DissasmReplayEvent& event, size_t zoneCount, size_t index)
 {
-    if (event.kind > Kind::Reanalysis || !(NormalizedReplayEvent(event) == event))
+    if (event.kind > Kind::Session || !(NormalizedReplayEvent(event) == event))
         return false;
     if (event.HasPlace() && (event.place.zone >= zoneCount || !IsValidAnchor(event.place.anchor)))
         return false;
@@ -684,6 +705,8 @@ bool GView::View::DissasmViewer::IsValidReplayEvent(const DissasmReplayEvent& ev
         return event.edit.has_value() && IsValidEdit(event.edit.value()) && (event.ref == DISSASM_REPLAY_NO_REF || event.ref < index);
     case Kind::Import:
         return event.importSource <= DissasmReplayImportSource::ServerSolution;
+    case Kind::Idle:
+        return event.seconds >= 1;
     default:
         return true;
     }
@@ -735,6 +758,18 @@ void DissasmReplayJournal::Clear()
     startedAt = 0;
     zones.clear();
     events.clear();
+    breaks = false;
+}
+
+DissasmReplayJournal GView::View::DissasmViewer::ReplayJournalWithoutMarkers(const DissasmReplayJournal& journal)
+{
+    DissasmReplayJournal result = journal;
+    result.breaks               = false;
+    std::vector<bool> remove(result.events.size(), false);
+    for (size_t index = 0; index < result.events.size(); index++)
+        remove[index] = result.events[index].IsMarker();
+    RemoveEvents(result.events, remove);
+    return result;
 }
 
 size_t GView::View::DissasmViewer::CompactReplayEvents(std::vector<DissasmReplayEvent>& events)
@@ -775,6 +810,7 @@ void GView::View::DissasmViewer::ReplayJournalToBuffer(const DissasmReplayJourna
     append_bytes(buffer, DISSASM_REPLAY_MAGIC);
     append_bytes(buffer, DISSASM_REPLAY_VERSION);
     append_bytes(buffer, journal.startedAt);
+    append_bytes(buffer, static_cast<uint8>(journal.breaks ? DISSASM_REPLAY_FLAG_BREAKS : 0));
     append_varint(buffer, journal.zones.size());
     for (const auto& zone : journal.zones) {
         append_varint(buffer, zone.fileOffset);
@@ -822,6 +858,11 @@ void GView::View::DissasmViewer::ReplayJournalToBuffer(const DissasmReplayJourna
             break;
         case Kind::Reanalysis:
             append_varint(buffer, event.place.zone);
+            break;
+        case Kind::Idle:
+            append_varint(buffer, event.seconds);
+            break;
+        case Kind::Session:
             break;
         }
     }
@@ -889,7 +930,27 @@ std::string GView::View::DissasmViewer::DescribeReplayEvent(const DissasmReplayJ
         text += "new analysis of the zone at file offset " +
                 Hex(event.place.zone < journal.zones.size() ? journal.zones[event.place.zone].fileOffset : 0);
         break;
+    case Kind::Idle:
+        text += "no activity for " + FormatReplayDuration(event.seconds);
+        break;
+    case Kind::Session: {
+        const uint32 before = index > 0 ? journal.events[index - 1].time : event.time;
+        text += "work continued in a new window after " + FormatReplayDuration(event.time >= before ? event.time - before : 0);
+        break;
     }
+    }
+    return text;
+}
+
+std::string GView::View::DissasmViewer::FormatReplayDuration(uint32 seconds)
+{
+    char text[32];
+    if (seconds < 60)
+        snprintf(text, sizeof(text), "%us", seconds);
+    else if (seconds < 3600)
+        snprintf(text, sizeof(text), "%um%02us", seconds / 60, seconds % 60);
+    else
+        snprintf(text, sizeof(text), "%uh%02um", seconds / 3600, (seconds / 60) % 60);
     return text;
 }
 

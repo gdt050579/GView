@@ -260,6 +260,15 @@ class JsonWriter
             item.push_back(dt);
             item.push_back(event.place.zone);
             break;
+        case Kind::Idle:
+            item.push_back("p");
+            item.push_back(dt);
+            item.push_back(event.seconds);
+            break;
+        case Kind::Session:
+            item.push_back("s");
+            item.push_back(dt);
+            break;
         }
         return item;
     }
@@ -532,7 +541,16 @@ class JsonEventReader
             if (!zone.has_value())
                 return false;
             event.place.zone = zone.value();
-        } else
+        } else if (tag == "p") {
+            event.kind         = Kind::Idle;
+            const auto* value  = Next();
+            const auto seconds = value ? ParseUnsigned(*value, UINT32_MAX) : std::nullopt;
+            if (!seconds.has_value() || seconds.value() == 0)
+                return false;
+            event.seconds = static_cast<uint32>(seconds.value());
+        } else if (tag == "s")
+            event.kind = Kind::Session;
+        else
             return false;
         return AtEnd();
     }
@@ -548,6 +566,7 @@ DissasmReplayJournal ReadJournal(const json& replay, uint32& skipped)
     }
     if (replay.contains("startedAt"))
         journal.startedAt = UnsignedOf(replay["startedAt"]).value_or(0);
+    journal.breaks = replay.contains("breaks") && replay["breaks"].is_boolean() && replay["breaks"].get<bool>();
     std::vector<uint32> zoneMap;
     const auto zones = replay.find("zones");
     if (zones != replay.end() && zones->is_array()) {
@@ -606,7 +625,12 @@ json GView::View::DissasmViewer::ReplayJournalToJson(const DissasmReplayJournal&
         events.push_back(writer.Event(event, eventTime - time));
         time = eventTime;
     }
-    return { { "version", DISSASM_REPLAY_JSON_VERSION }, { "startedAt", journal.startedAt }, { "zones", std::move(zones) }, { "events", std::move(events) } };
+    json replay = {
+        { "version", DISSASM_REPLAY_JSON_VERSION }, { "startedAt", journal.startedAt }, { "zones", std::move(zones) }, { "events", std::move(events) }
+    };
+    if (journal.breaks)
+        replay["breaks"] = true;
+    return replay;
 }
 
 DissasmReplayJournal GView::View::DissasmViewer::ReplayJournalFromJson(const json& replay, uint32& skipped)
@@ -629,7 +653,12 @@ json GView::View::DissasmViewer::BuildWorkDocument(
                          { "problem", meta.problem },
                          { "itemVersion", meta.itemVersion },
                          { "sha256", meta.sha256 } };
-    if (!journal.events.empty())
+    if (meta.kind == DISSASM_WORK_KIND_SOLUTION) {
+        // a solution of the teacher: no Idle / Session markers (how the teacher spent the time is not part of it)
+        const auto stripped = ReplayJournalWithoutMarkers(journal);
+        if (!stripped.events.empty())
+            document["replay"] = ReplayJournalToJson(stripped);
+    } else if (!journal.events.empty())
         document["replay"] = ReplayJournalToJson(journal);
     return document;
 }

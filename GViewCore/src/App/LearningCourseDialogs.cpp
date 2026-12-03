@@ -125,6 +125,28 @@ std::vector<CourseMenuRow> GView::App::Course::BuildCourseMenuRows(const CourseM
     return rows;
 }
 
+std::string GView::App::Course::DescribeSubmissionWork(const Learning::SubmissionWork& work, size_t maxBytes)
+{
+    if (work.Attached()) {
+        const std::string size = Learning::FormatSize(work.document.size());
+        if (!work.replayOmitted.empty())
+            return "Sent with the flag: your work in this task (" + size + ", without the replay: too large).";
+        if (work.hasReplay && work.replaySteps > 0)
+            return "Sent with the flag: your work in this task (" + std::to_string(work.replaySteps) + " replay steps, " + size + ").";
+        return "Sent with the flag: your work in this task (annotations only, " + size + ").";
+    }
+    const std::string_view reason = work.omitted;
+    if (reason == Learning::SUBMISSION_WORK_NO_WINDOW)
+        return "No work is attached: the task is not open in a window.";
+    if (reason == Learning::SUBMISSION_WORK_NO_DISASSEMBLY)
+        return "No work is attached: the task is not open in a disassembly view.";
+    if (reason == Learning::SUBMISSION_WORK_NOT_ANALYSED)
+        return "No work is attached: nothing is analysed in the disassembly yet.";
+    if (reason == Learning::SUBMISSION_WORK_TOO_LARGE)
+        return "No work is attached: your work exceeds the " + Learning::FormatSize(maxBytes) + " limit.";
+    return "No work is attached: the work document could not be built.";
+}
+
 namespace
 {
 constexpr int BTN_FIRST  = 1;
@@ -317,10 +339,22 @@ std::string BuildDocument(const TaskWindow& task, std::string_view kind, bool in
     return task.view->BuildWorkDocumentText(meta, includeReplay);
 }
 
-uint32 ReplayStepsOf(DV::Instance* view)
+// the steps of the journal in the document: a solution has no Idle / Session markers (DV::BuildWorkDocument)
+uint32 ReplayStepsOf(DV::Instance* view, bool solution = false)
 {
     auto* recorder = view != nullptr ? view->GetReplayRecorder() : nullptr;
-    return recorder != nullptr ? static_cast<uint32>(recorder->Journal().events.size()) : 0;
+    if (recorder == nullptr)
+        return 0;
+    const auto& journal = recorder->Journal();
+    return static_cast<uint32>(solution ? DV::ReplayJournalWithoutMarkers(journal).events.size() : journal.events.size());
+}
+
+// an explicit course command (Save work, Submit flag, Publish solution) is an action of the user on the task: the replay journal marks
+// the pause before it (DV::DissasmReplayRecorder::NoteActivity); the periodic drafts are not
+void NoteCourseCommand(DV::Instance* view)
+{
+    if (view != nullptr)
+        view->NoteReplayActivity();
 }
 
 // what a work document holds (shown before it is sent)
@@ -638,6 +672,7 @@ void SaveWork(const TaskWindow& task)
 {
     if (!CheckWorkWindow(task, "Save work"))
         return;
+    NoteCourseCommand(task.view);
     std::string withReplay = BuildDocument(task, "work", true);
     if (withReplay.empty())
     {
@@ -813,6 +848,7 @@ void PublishSolution(const TaskWindow& task)
         ShowError("Publish solution", "This window has no disassembly view.");
         return;
     }
+    NoteCourseCommand(task.view);
     std::string withReplay = BuildDocument(task, "solution", true);
     if (withReplay.empty())
     {
@@ -820,7 +856,7 @@ void PublishSolution(const TaskWindow& task)
         return;
     }
     std::string withoutReplay = BuildDocument(task, "solution", false);
-    PublishSolutionDialog dlg(task, std::move(withReplay), std::move(withoutReplay), ReplayStepsOf(task.view));
+    PublishSolutionDialog dlg(task, std::move(withReplay), std::move(withoutReplay), ReplayStepsOf(task.view, true));
     dlg.Show();
 }
 
@@ -1116,6 +1152,44 @@ std::string GView::App::Course::BuildDraftDocument(FileWindow* window, bool incl
     return BuildDocument(task, "work", includeReplay); // the same document as Save work to course
 }
 
+Learning::SubmissionWork GView::App::Course::BuildSubmissionWork(std::string_view problem, const GView::Object* preferred, size_t maxBytes)
+{
+    // the student's windows of the problem (never the teacher's Solution / Replay windows): the one the dialog came from
+    // first, else one with a disassembly view, the longest journal first
+    std::optional<TaskWindow> chosen;
+    auto desktop = AppCUI::Application::GetDesktop();
+    if (desktop.IsValid()) {
+        for (uint32 index = 0; index < desktop->GetChildrenCount(); index++) {
+            TaskWindow task;
+            if (!GetTaskWindow(AsFileWindow(desktop->GetChild(index)), task) || task.role != WorkspaceRole::Student || task.item != problem)
+                continue;
+            if (preferred != nullptr && task.object == preferred) {
+                chosen = task;
+                break;
+            }
+            if (!chosen.has_value() || (chosen->view == nullptr && task.view != nullptr) ||
+                (chosen->view != nullptr && task.view != nullptr && ReplayStepsOf(task.view) > ReplayStepsOf(chosen->view)))
+                chosen = task;
+        }
+    }
+    if (!chosen.has_value())
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NO_WINDOW);
+    if (chosen->view == nullptr)
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NO_DISASSEMBLY);
+    if (!chosen->view->HasAnalysedCodeZones())
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NOT_ANALYSED);
+    NoteCourseCommand(chosen->view); // the Submit dialog opened / Send: an action on the task
+    const uint32 steps     = ReplayStepsOf(chosen->view);
+    std::string withReplay = BuildDocument(*chosen, "submission", true);
+    std::string withoutReplay;
+    if (withReplay.size() > maxBytes) // the canonical text is the same compact dump: too large with the journal
+        withoutReplay = BuildDocument(*chosen, "submission", false);
+    auto work = Learning::PrepareSubmissionWork(withReplay, withoutReplay, steps, maxBytes);
+    Learning::WipeString(withReplay);
+    Learning::WipeString(withoutReplay);
+    return work;
+}
+
 void GView::App::Course::OfferResumeCourseWork(std::string_view itemName, bool ask)
 {
     auto& session = Learning::GetSession();
@@ -1174,6 +1248,7 @@ bool GView::App::ConfirmCloseCourseWorkWindow(FileWindow* window)
     {
     case BTN_FIRST:
     {
+        NoteCourseCommand(task.view); // Save and close: an explicit Save work
         std::string document = BuildDocument(task, "work", true);
         if (document.empty())
             return true; // nothing analysed: nothing to save

@@ -55,8 +55,14 @@ std::optional<DissasmReplayPlace> DissasmReplayRecorder::ToPlace(const std::opti
 uint32 DissasmReplayRecorder::Now()
 {
     const uint64 unixTime = resolver.nowUnix();
-    if (journal.startedAt == 0)
+    // a journal without events (a new one, one emptied in the replay editor, a document saved before its first operation) starts here: its
+    // time base is this moment and the markers are written from its first event
+    const bool starts = journal.events.empty() && pendingVisits.empty();
+    if (journal.startedAt == 0 || starts) {
         journal.startedAt = unixTime;
+        if (journal.events.empty())
+            journal.breaks = true;
+    }
     const uint64 elapsed = unixTime > journal.startedAt ? std::min<uint64>(unixTime - journal.startedAt, UINT32_MAX) : 0;
     // never before the events already taken (a clock moved back)
     uint32 last = journal.events.empty() ? 0 : journal.events.back().time;
@@ -69,6 +75,7 @@ void DissasmReplayRecorder::AddVisit(const DissasmReplayPlace& place, DissasmRep
 {
     if (!pendingVisits.empty() && pendingVisits.back().place == place)
         return; // the same place again: one visit (the first)
+    NoteSessionActivity();
     DissasmReplayEvent visit;
     visit.kind   = Kind::Visit;
     visit.time   = Now();
@@ -104,13 +111,55 @@ bool DissasmReplayRecorder::Append(DissasmReplayEvent event)
     // the recorder stops at the limit; an event that a record could not hold is never written (the record must load again)
     if (journal.events.size() >= DISSASM_REPLAY_MAX_EVENTS || !IsValidReplayEvent(event, journal.zones.size(), journal.events.size()))
         return false;
-    // the course work has unsaved changes when the annotations changed (an edit, an undo / a redo, an import): the visits and the jumps
-    // of the journal alone do not ask the student to save
+    if (sessionPending) {
+        // the first event since the journal was loaded: the Session marker before it, at the first activity after the load
+        sessionPending = false;
+        if (journal.events.size() + 1 < DISSASM_REPLAY_MAX_EVENTS) {
+            DissasmReplayEvent session;
+            session.kind      = Kind::Session;
+            const uint32 last = journal.events.empty() ? 0 : journal.events.back().time;
+            session.time      = std::max(last, std::min(sessionTime.value_or(event.time), event.time));
+            journal.events.push_back(std::move(session));
+        }
+        sessionTime.reset();
+    }
+    // the course work has unsaved changes when the annotations changed (an edit, an undo / a redo, an import): the visits, the jumps and
+    // the markers of the journal alone do not ask the student to save
     if (event.HasEdit() || event.kind == Kind::Import)
         dirty = true;
     journal.events.push_back(std::move(event));
     recordedSinceLoad = true;
     return true;
+}
+
+void DissasmReplayRecorder::NoteSessionActivity()
+{
+    if (sessionPending && !sessionTime.has_value())
+        sessionTime = Now();
+}
+
+void DissasmReplayRecorder::NoteActivity()
+{
+    const uint64 now = resolver.nowUnix();
+    if (!IsSuspended()) {
+        NoteSessionActivity();
+        if (!journal.events.empty() && lastActivity.has_value() && now >= lastActivity.value() && now - lastActivity.value() >= IDLE_MARK_SECONDS) {
+            FlushVisits(); // the visits before the pause
+            DissasmReplayEvent idle;
+            idle.kind    = Kind::Idle;
+            idle.seconds = static_cast<uint32>(std::min<uint64>(now - lastActivity.value(), UINT32_MAX));
+            idle.time    = Now();
+            Append(std::move(idle));
+        }
+    }
+    lastActivity = now; // suspended: only the time (the playback, a solution window: no marker for them)
+}
+
+void DissasmReplayRecorder::ResetMarkers(bool continued)
+{
+    lastActivity.reset();
+    sessionTime.reset();
+    sessionPending = continued && !journal.events.empty();
 }
 
 void DissasmReplayRecorder::NoteCursorMoved(bool mouse)
@@ -157,6 +206,7 @@ void DissasmReplayRecorder::OnJumpRecorded(const CursorState& from, bool destina
 {
     if (IsSuspended())
         return;
+    NoteActivity();
     keyboardMoveSince.reset(); // the place it reached is the start of the jump
     if (jumpContext.has_value() && jumpContext->waiting && resolver.nowMs() - jumpContext->waitingSince > PENDING_JUMP_MS)
         jumpContext.reset(); // its destination was never reached
@@ -197,6 +247,7 @@ void DissasmReplayRecorder::OnHistoryJump(bool back)
 {
     if (IsSuspended())
         return;
+    NoteActivity();
     keyboardMoveSince.reset();
     const auto to = ToPlace(resolver.cursorPlace ? resolver.cursorPlace() : std::nullopt);
     if (!to.has_value())
@@ -213,6 +264,7 @@ void DissasmReplayRecorder::OnImport(DissasmReplayImportSource source)
 {
     if (IsSuspended())
         return;
+    NoteActivity();
     TakeKeyboardMove();
     FlushVisits();
     DissasmReplayEvent import;
@@ -229,6 +281,7 @@ void DissasmReplayRecorder::OnReanalysis(const DissasmCodeZone& zone)
     const uint32 index = journal.ZoneIndexOf(zone);
     if (index == DISSASM_REPLAY_NO_ZONE)
         return;
+    NoteActivity();
     TakeKeyboardMove();
     FlushVisits();
     DissasmReplayEvent reanalysis;
@@ -249,6 +302,7 @@ void DissasmReplayRecorder::RecordEdit(DissasmReplayEvent::Kind kind, DissasmCod
     const uint32 index = journal.ZoneIndexOf(zone);
     if (index == DISSASM_REPLAY_NO_ZONE)
         return;
+    NoteActivity();
     TakeKeyboardMove(); // the cursor is still on the edited line
     FlushVisits();
     DissasmReplayEvent event;
@@ -292,11 +346,14 @@ void DissasmReplayRecorder::Suspend(bool on)
         keyboardMoveSince.reset(); // the moves of a playback are not visits
         if (jumpContext.has_value() && !jumpContext->waiting)
             jumpContext.reset(); // a jump waiting for its destination stays (the destination is reached while drawing)
-    } else if (suspended > 0)
+    } else if (suspended > 0) {
         suspended--;
+        if (suspended == 0 && lastActivity.has_value())
+            lastActivity = resolver.nowUnix(); // the suspended span is not a pause of the user
+    }
 }
 
-void DissasmReplayRecorder::ReplaceJournal(DissasmReplayJournal replacement)
+void DissasmReplayRecorder::ReplaceJournal(DissasmReplayJournal replacement, bool continued)
 {
     journal = std::move(replacement);
     pendingVisits.clear();
@@ -305,6 +362,7 @@ void DissasmReplayRecorder::ReplaceJournal(DissasmReplayJournal replacement)
     rejectedRecord.reset();
     dirty             = true;
     recordedSinceLoad = true;
+    ResetMarkers(continued);
 }
 
 void DissasmReplayRecorder::LoadFromCache(const DissasmCache& cache)
@@ -316,11 +374,13 @@ void DissasmReplayRecorder::LoadFromCache(const DissasmCache& cache)
     rejectedRecord.reset();
     dirty             = false;
     recordedSinceLoad = false;
-    const auto entry  = cache.zonesData.find(std::string(DISSASM_REPLAY_RECORD));
+    ResetMarkers(false);
+    const auto entry = cache.zonesData.find(std::string(DISSASM_REPLAY_RECORD));
     if (entry == cache.zonesData.end() || !entry->second.data)
         return;
     if (!ReplayJournalFromBuffer(entry->second.data.get(), entry->second.size, journal))
         rejectedRecord = std::vector<std::byte>(entry->second.data.get(), entry->second.data.get() + entry->second.size);
+    ResetMarkers(true); // a journal with events goes on in this window: a Session marker before its next event
 }
 
 bool DissasmReplayRecorder::ToCache(DissasmCache& cache) const

@@ -54,7 +54,8 @@ Say the problem asks for the XOR key a program uses.
    the cursor is highlighted everywhere it is used.
 5. ``Ctrl+B`` shows the graph of the current function, when the branches get complicated.
 6. When you have the answer, press ``F10`` (*Submit flag*) and type it, with an explanation when the teacher asks
-   for one. The result and your attempts show in the problem list.
+   for one. The result and your attempts show in the problem list. When your teacher asks for it, the dialog says
+   that your work in the task (names, comments and the steps you took in the disassembly) is sent with the flag.
 
 For a script (JavaScript, PowerShell, ...), the text viewer folds and unfolds blocks (``F9`` / ``Ctrl+F9``) and
 ``F2`` lists the plugins that can process the selected text. ``F1`` shows every key of the window you are in, and

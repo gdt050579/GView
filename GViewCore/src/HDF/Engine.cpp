@@ -158,10 +158,12 @@ bool Engine::LoadSpecification(const std::filesystem::path& path)
     loadDiagnostics   = d;
     specificationPath = path;
     for (const auto& item : d.items) {
-        if (item.severity == Diagnostic::Severity::Error)
+        // braces: in a Debug build the LOG_* macros of AppCUI end with their own ';'
+        if (item.severity == Diagnostic::Severity::Error) {
             LOG_ERROR("HDF: %s: %s", item.path.c_str(), item.message.c_str());
-        else
+        } else {
             LOG_WARNING("HDF: %s: %s", item.path.c_str(), item.message.c_str());
+        }
     }
     if (!loaded)
         return false;

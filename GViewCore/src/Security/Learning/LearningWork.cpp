@@ -245,6 +245,78 @@ Utils::GStatus ValidateWorkDocumentText(std::string_view text, size_t maxBytes, 
     }
 }
 
+// ============================================================================ the work of a flag submission
+size_t SubmissionWorkMaxBytes(uint32 attachWorkMaxBytes) noexcept
+{
+    return std::min<size_t>(attachWorkMaxBytes, MAX_WORK_DOCUMENT_BYTES);
+}
+
+namespace
+{
+    // the document is a valid work document whatever its size (tells "too_large" from "invalid")
+    bool ValidWorkDocumentOfAnySize(std::string_view text)
+    {
+        std::string canonical;
+        const bool ok = ValidateWorkDocumentText(text, SIZE_MAX / 8, canonical).ok;
+        WipeString(canonical);
+        return ok;
+    }
+} // namespace
+
+SubmissionWork PrepareSubmissionWork(std::string_view withReplay, std::string_view withoutReplay, uint32 replaySteps, size_t maxBytes)
+{
+    SubmissionWork w;
+    if (withReplay.empty())
+        return SubmissionWork::Omitted(SUBMISSION_WORK_NOT_ANALYSED);
+    if (ValidateWorkDocumentText(withReplay, maxBytes, w.document).ok) {
+        w.hasReplay   = replaySteps > 0;
+        w.replaySteps = w.hasReplay ? replaySteps : 0;
+        return w;
+    }
+    if (!ValidWorkDocumentOfAnySize(withReplay))
+        return SubmissionWork::Omitted(SUBMISSION_WORK_INVALID);
+    // too large with the journal: the annotations at least
+    if (!withoutReplay.empty() && ValidateWorkDocumentText(withoutReplay, maxBytes, w.document).ok) {
+        w.replayOmitted = std::string(SUBMISSION_WORK_TOO_LARGE);
+        return w;
+    }
+    if (!withoutReplay.empty() && !ValidWorkDocumentOfAnySize(withoutReplay))
+        return SubmissionWork::Omitted(SUBMISSION_WORK_INVALID);
+    return SubmissionWork::Omitted(SUBMISSION_WORK_TOO_LARGE);
+}
+
+bool RecheckSubmissionWork(SubmissionWork& work, size_t maxBytes)
+{
+    const auto downgrade = [&work]() {
+        WipeSubmissionWork(work);
+        work = SubmissionWork::Omitted(SUBMISSION_WORK_INVALID);
+        return false;
+    };
+    if (!work.omitted.empty() || work.document.empty()) {
+        if (!IsSubmissionWorkOmittedReason(work.omitted))
+            return downgrade();
+        WipeSubmissionWork(work); // nothing attached: no document travels
+        return true;
+    }
+    if (!work.replayOmitted.empty() && work.replayOmitted != SUBMISSION_WORK_TOO_LARGE)
+        return downgrade();
+    std::string canonical;
+    if (!ValidateWorkDocumentText(work.document, maxBytes, canonical).ok)
+        return downgrade();
+    WipeString(work.document);
+    work.document = std::move(canonical);
+    if (!work.hasReplay || !work.replayOmitted.empty()) {
+        work.hasReplay   = false;
+        work.replaySteps = 0;
+    }
+    return true;
+}
+
+void WipeSubmissionWork(SubmissionWork& work) noexcept
+{
+    WipeString(work.document);
+}
+
 // ============================================================================ answers
 Utils::GStatus ParseWorkResponse(BufferView body, WorkResponse& out)
 {

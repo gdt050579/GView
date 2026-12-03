@@ -14,6 +14,7 @@ namespace GView::Security::Learning
 {
 class LockedBuffer;
 struct CatalogueItem;
+struct SubmissionWork;
 } // namespace GView::Security::Learning
 
 namespace GView::App::Course
@@ -100,4 +101,15 @@ void SaveTaskWindowCache(FileWindow* window);
 // The course work document of a student's task window (the one Save work to course sends), for the local draft of "resume
 // where I left off"; empty when it is not such a window or nothing is analysed yet
 std::string BuildDraftDocument(FileWindow* window, bool includeReplay);
+
+// The work of `problem` that goes with a flag submission when the policy asks for it (submission.attachWork): the work
+// document of a student's window of the problem (meta.kind "submission"; the window of `preferred` when it is one, else
+// the student window of the problem with a disassembly view and the longest journal), through the fallback chain of
+// PrepareSubmissionWork within maxBytes, or why nothing is attached. Shows nothing; the course work state of the window
+// (saved revision, unsaved changes, the local draft) is not touched.
+GView::Security::Learning::SubmissionWork BuildSubmissionWork(std::string_view problem, const GView::Object* preferred, size_t maxBytes);
+
+// The line of the Submit flag dialog that says what goes with the flag (pure): "Sent with the flag: your work in this
+// task (57 replay steps, 12.3 KiB)." / "No work is attached: ..."
+std::string DescribeSubmissionWork(const GView::Security::Learning::SubmissionWork& work, size_t maxBytes);
 } // namespace GView::App::Course

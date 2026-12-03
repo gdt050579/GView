@@ -215,25 +215,37 @@ DownloadResult LearningSession::PerformDownload(
 
 SubmitOutcome LearningSession::PerformSubmit(IHttpTransport& t, const SubmitRequest& sr, const std::atomic<bool>* cancel)
 {
-    SubmitOutcome o;
-    HttpRequest req;
-    req.path             = "/GView/SubmitFlag";
-    req.body             = BuildSubmitBody(sr);
-    req.maxResponseBytes = 64 * 1024;
-    req.cancel           = cancel;
-    auto resp            = t.Post(req);
-    if (!resp.transportOk)
-    {
-        o.error      = resp.ToError();
-        o.status     = Utils::GStatus::Error(DescribeError(o.error));
-        o.definitive = false;
+    long httpStatus = 0;
+    const auto post = [&](SecureString body) {
+        SubmitOutcome o;
+        HttpRequest req;
+        req.path             = "/GView/SubmitFlag";
+        req.body             = std::move(body);
+        req.maxResponseBytes = 64 * 1024;
+        req.cancel           = cancel;
+        auto resp            = t.Post(req);
+        httpStatus           = resp.transportOk ? resp.status : 0;
+        if (!resp.transportOk) {
+            o.error      = resp.ToError();
+            o.status     = Utils::GStatus::Error(DescribeError(o.error));
+            o.definitive = false;
+            return o;
+        }
+        o.status = ParseSubmitResponse(resp.status, ToView(resp.body), o.result, o.error);
+        if (o.status.ok)
+            o.definitive = true;
+        else
+            o.definitive = resp.status >= 400 && resp.status < 500 && resp.status != 429 && resp.status != 408;
         return o;
+    };
+    SubmitOutcome o = post(BuildSubmitBody(sr));
+    // 413 with the work attached (a server or a proxy in front of it with a smaller body cap than the policy says): nothing
+    // was graded, so the same submission (same clientSubmissionId) goes again without the document. The attachment never
+    // costs the student the flag.
+    if (httpStatus == 413 && sr.attachWork && sr.work.Attached()) {
+        o             = post(BuildSubmitBody(sr, SubmissionWork::Omitted(SUBMISSION_WORK_TOO_LARGE)));
+        o.workDropped = true;
     }
-    o.status = ParseSubmitResponse(resp.status, ToView(resp.body), o.result, o.error);
-    if (o.status.ok)
-        o.definitive = true;
-    else
-        o.definitive = resp.status >= 400 && resp.status < 500 && resp.status != 429 && resp.status != 408;
     return o;
 }
 
@@ -906,8 +918,33 @@ Utils::GStatus LearningSession::Download(const CatalogueItem& item, DownloadCall
     return Utils::GStatus::Ok();
 }
 
+bool LearningSession::AttachesWorkToSubmissions() const noexcept
+{
+    return policy.has_value() && policy->submission.attachWork;
+}
+
+size_t LearningSession::SubmissionWorkCap() const noexcept
+{
+    return policy.has_value() ? SubmissionWorkMaxBytes(policy->submission.attachWorkMaxBytes) : 0;
+}
+
 Utils::GStatus LearningSession::Submit(std::string_view problem, SecureString flag, SecureString explanation, SubmitCallback done)
 {
+    return Submit(problem, std::move(flag), std::move(explanation), std::nullopt, std::move(done));
+}
+
+Utils::GStatus LearningSession::Submit(
+      std::string_view problem, SecureString flag, SecureString explanation, std::optional<SubmissionWork> work, SubmitCallback done)
+{
+    // privacy: whatever path leaves this function, the caller's copy of the document is wiped
+    struct WorkWiper {
+        std::optional<SubmissionWork>& w;
+        ~WorkWiper()
+        {
+            if (w.has_value())
+                WipeSubmissionWork(*w);
+        }
+    } wiper{ work };
     if (!CanSubmit())
         return Utils::GStatus::Error(state == SessionState::Expired ? "the course policy has expired" : "submissions are not allowed");
     if (!IsValidItemName(problem))
@@ -948,12 +985,23 @@ Utils::GStatus LearningSession::Submit(std::string_view problem, SecureString fl
     req.policyDigest  = policy.has_value() ? policy->digest : std::string();
     req.clientVersion = ClientVersion();
     req.clientTime    = Now();
+    // the work of the task (policy submission.attachWork; independent of the course work feature): checked again here, a
+    // failure is reported as "invalid" and never stops the flag
+    req.attachWork = AttachesWorkToSubmissions();
+    if (req.attachWork) {
+        req.work = work.has_value() ? std::move(*work) : SubmissionWork::Omitted(SUBMISSION_WORK_NO_WINDOW);
+        RecheckSubmissionWork(req.work, SubmissionWorkCap());
+    }
 
     telemetry.Record(EventType::Submit, req.problem, { FieldValue{ Field::ClientSubmissionId, req.clientSubmissionId } });
     flusher.RequestFlush();
 
-    auto t           = transport;
-    auto shared      = std::make_shared<SubmitRequest>(std::move(req));
+    auto t = transport;
+    // the document is wiped when the request is gone (completed, dropped by a reconnect, or never run)
+    auto shared      = std::shared_ptr<SubmitRequest>(new SubmitRequest(std::move(req)), [](SubmitRequest* r) {
+        WipeSubmissionWork(r->work);
+        delete r;
+    });
     const uint64 gen = generation;
     RunJob([this, t, shared, gen, done]() -> BackgroundWorker::Completion {
         auto outcome = std::make_shared<SubmitOutcome>(PerformSubmit(*t, *shared, &cancelJobs));
@@ -1148,6 +1196,8 @@ LearningSession::Status LearningSession::GetStatus() const
         s.screenNote             = activation.platformNote;
         s.requireExplanation     = policy->submission.requireExplanation;
         s.explanationMaxChars    = policy->submission.explanationMaxChars;
+        s.attachWork             = AttachesWorkToSubmissions();
+        s.attachWorkMaxBytes     = static_cast<uint32>(SubmissionWorkCap());
         s.notesMaxChars          = notes.MaxChars();
         s.workMaxBytes           = static_cast<uint32>(WorkMaxBytes());
     }

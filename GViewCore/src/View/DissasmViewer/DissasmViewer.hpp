@@ -1424,6 +1424,9 @@ namespace View
             {
                 return replay.get();
             }
+            // the user acted on this window (a key / mouse event of the view, an explicit Save / Submit / Publish of the course): the
+            // replay journal marks the pauses (DissasmReplayRecorder::NoteActivity)
+            void NoteReplayActivity();
             GView::Security::Learning::WorkspaceRole GetWorkspaceRole() const
             {
                 return role;

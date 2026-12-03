@@ -6,7 +6,7 @@
 namespace GView::View::DissasmViewer
 {
 // The playback of a replay journal in a view: the events [0, Position()) are applied. A step forward applies the next event (a visit / a jump
-// moves the cursor to its place, an edit / a redo is applied, an undo is undone, an import / a new analysis is a marker), a step back undoes
+// moves the cursor to its place, an edit / a redo is applied, an undo is undone, an import / a new analysis / Idle / Session is a marker), a step back undoes
 // the last applied one (an edit is undone, an undo applied again) and moves the cursor to the previous place (to the start of a jump). The
 // edits are applied to the zones without their history and without the recorder (DissasmCodeZone::ApplyReplayEdit / ApplyReplayZoneEdit);
 // the edits of the data / the functions of the user analyze their zone again (Host::Reanalyze). An event whose zone or anchor this analysis

@@ -112,6 +112,7 @@ struct PolicyOptions {
     bool corruptDigest{ false };
     std::optional<json> notes; // the "notes" object (absent when empty)
     std::optional<json> work;  // the "work" object (absent when empty)
+    json submissionExtra = json::object(); // more fields of the "submission" object (attachWork, attachWorkMaxBytes)
 };
 
 // Mirrors the server: digest over the compact, key-sorted document with "digest":"" (PLAN_COURSE_SERVER.md §4)
@@ -139,6 +140,8 @@ std::string BuildPolicy(PolicyOptions o)
     p["telemetry"]  = { { "enabled", o.telemetry }, { "flushIntervalSeconds", o.flushInterval }, { "maxBatchEvents", o.maxBatch },
                         { "idleThresholdSeconds", o.idleThreshold }, { "eventLevel", true } };
     p["submission"] = { { "allowInTool", o.allowInTool }, { "requireExplanation", o.requireExplanation }, { "explanationMaxChars", 2000 } };
+    for (auto& [k, v] : o.submissionExtra.items())
+        p["submission"][k] = v;
     if (o.notes.has_value())
         p["notes"] = *o.notes;
     if (o.work.has_value())
@@ -654,6 +657,13 @@ TEST_CASE("Learning: submission body and responses", "[learning][submit]")
     REQUIRE(r.correct);
     REQUIRE(r.duplicate);
     REQUIRE(r.totalScore == 205);
+    REQUIRE_FALSE(r.workStored.has_value()); // absent: a server that does not report it
+    REQUIRE(ParseSubmitResponse(200, BufferView(std::string_view(R"({"status":"ok","correct":false,"workStored":true,"future":{"x":1}})")), r, e).ok);
+    REQUIRE(r.workStored == std::optional<bool>(true));
+    REQUIRE(ParseSubmitResponse(200, BufferView(std::string_view(R"({"status":"ok","correct":false,"workStored":false})")), r, e).ok);
+    REQUIRE(r.workStored == std::optional<bool>(false));
+    REQUIRE(ParseSubmitResponse(200, BufferView(std::string_view(R"({"status":"ok","correct":false,"workStored":"yes"})")), r, e).ok);
+    REQUIRE_FALSE(r.workStored.has_value()); // a wrong type is ignored like an unknown field
     REQUIRE(ParseSubmitResponse(200, BufferView(std::string_view(R"({"status":"error","details":"Wrong flag"})")), r, e).ok);
     REQUIRE(r.legacy);
     REQUIRE_FALSE(r.correct);
@@ -3111,6 +3121,46 @@ TEST_CASE("Learning: end-to-end against the stub server (TLS, curl, Python crypt
     REQUIRE(replay.result.duplicate);
     REQUIRE(replay.result.attempts == first.result.attempts);
 
+    // the work of the task goes with the flag (policy submission.attachWork, the stub's default --attach-work on)
+    if (policy.submission.attachWork) {
+        // canonical (compact, keys sorted)
+        const std::string doc = R"({"format":"gview-disassembly-annotations","meta":{"kind":"submission","problem":"w1_xor_key"},"version":1})";
+        REQUIRE(s.SubmissionWorkCap() == std::min<size_t>(policy.submission.attachWorkMaxBytes, MAX_WORK_DOCUMENT_BYTES));
+        auto work = PrepareSubmissionWork(doc, "", 3, s.SubmissionWorkCap());
+        REQUIRE(work.Attached());
+        REQUIRE(s.Submit("w1_xor_key", SecureString("0x01"), SecureString(""), std::move(work), cb).ok);
+        INFO(out.status.message);
+        REQUIRE(out.status.ok);
+        REQUIRE(out.result.workStored == std::optional<bool>(true));
+        REQUIRE(s.Submit("w1_xor_key", SecureString("0x02"), SecureString(""), cb).ok); // no window: "workOmitted"
+        REQUIRE(out.status.ok);
+        REQUIRE(out.result.workStored == std::optional<bool>(false));
+
+        // a bad attachment never refuses the flag; a resent id keeps the first attachment
+        SubmitRequest bad;
+        bad.problem            = "w1_xor_key";
+        bad.flag               = SecureString("0x03");
+        bad.clientSubmissionId = *NewUuid4();
+        bad.policyId           = policy.id;
+        bad.clientVersion      = ClientVersion();
+        bad.attachWork         = true;
+        bad.work.document      = R"({"format":"other","version":1})";
+        const auto graded      = LearningSession::PerformSubmit(*t, bad);
+        REQUIRE(graded.status.ok);
+        REQUIRE_FALSE(graded.result.correct);
+        REQUIRE(graded.result.workStored == std::optional<bool>(false));
+        SubmitRequest withWork      = bad;
+        withWork.clientSubmissionId = *NewUuid4();
+        withWork.work.document      = doc;
+        const auto stored           = LearningSession::PerformSubmit(*t, withWork);
+        REQUIRE(stored.result.workStored == std::optional<bool>(true));
+        withWork.work     = SubmissionWork::Omitted(SUBMISSION_WORK_NOT_ANALYSED);
+        const auto resent = LearningSession::PerformSubmit(*t, withWork);
+        REQUIRE(resent.result.duplicate);
+        REQUIRE(resent.result.workStored == std::optional<bool>(true)); // the first attachment is kept
+    } else
+        WARN("the stub runs with --attach-work off: the work attached to submissions is not checked");
+
     // telemetry: accepted, and an identical resend is fully de-duplicated on (sessionId, seq)
     REQUIRE(s.Telemetry().PendingCount() > 0);
     BatchMeta meta{ s.GetSessionId(), policy.id, policy.digest, ClientVersion(), std::string(CurrentPlatform()), NowUnix() };
@@ -3670,6 +3720,344 @@ TEST_CASE("Learning: work request bodies (exact)", "[learning][work]")
     REQUIRE(str(BuildPublishSolutionBody(pub)) ==
             R"({"problem":"w1_stack_var","id":5,"audience":"all","document":{"format":"gview-disassembly-annotations","version":1},"hasReplay":true,"replaySteps":9,"enabled":false,"revision":2})");
     REQUIRE(str(BuildDeleteSolutionBody(5)) == R"({"id":5})");
+}
+
+// ======================================================================== the work attached to a flag submission (spec §10)
+TEST_CASE("Learning: policy submission.attachWork (defaults, clamping, types)", "[learning][submit][policy]")
+{
+    Policy p;
+    PolicyOptions o;
+    REQUIRE(ParsePolicyWith(o, p).ok);
+    REQUIRE_FALSE(p.submission.attachWork); // old servers: never attach
+    REQUIRE(p.submission.attachWorkMaxBytes == 2 * 1024 * 1024);
+
+    o.submissionExtra = json{ { "attachWork", true } };
+    REQUIRE(ParsePolicyWith(o, p).ok);
+    REQUIRE(p.submission.attachWork);
+    REQUIRE(p.submission.attachWorkMaxBytes == 2 * 1024 * 1024);
+    o.submissionExtra = json{ { "attachWork", true }, { "attachWorkMaxBytes", 100000 } };
+    REQUIRE(ParsePolicyWith(o, p).ok);
+    REQUIRE(p.submission.attachWorkMaxBytes == 100000);
+    o.submissionExtra = json{ { "attachWork", false }, { "attachWorkMaxBytes", 10 } };
+    REQUIRE(ParsePolicyWith(o, p).ok);
+    REQUIRE_FALSE(p.submission.attachWork);
+    REQUIRE(p.submission.attachWorkMaxBytes == 64 * 1024);
+    o.submissionExtra = json{ { "attachWork", true }, { "attachWorkMaxBytes", 1ll << 40 } };
+    REQUIRE(ParsePolicyWith(o, p).ok);
+    REQUIRE(p.submission.attachWorkMaxBytes == 16 * 1024 * 1024);
+    // the effective cap never exceeds the client's document cap
+    REQUIRE(SubmissionWorkMaxBytes(p.submission.attachWorkMaxBytes) == MAX_WORK_DOCUMENT_BYTES);
+    REQUIRE(SubmissionWorkMaxBytes(100000) == 100000);
+
+    for (const json& bad : { json{ { "attachWork", "true" } },
+                             json{ { "attachWork", 1 } },
+                             json{ { "attachWorkMaxBytes", -1 } },
+                             json{ { "attachWorkMaxBytes", "2097152" } },
+                             json{ { "attachWorkMaxBytes", true } } }) {
+        o.submissionExtra = bad;
+        auto st           = ParsePolicyWith(o, p);
+        INFO(bad.dump());
+        REQUIRE_FALSE(st.ok);
+        REQUIRE(st.message.starts_with("POLICY_MALFORMED"));
+    }
+}
+
+TEST_CASE("Learning: submission body with the work of the task", "[learning][submit]")
+{
+    auto str = [](const SecureString& s) { return std::string(s.data(), s.size()); };
+    SubmitRequest req;
+    req.problem            = "w1_stack_var";
+    req.flag               = SecureString("3");
+    req.explanation        = SecureString("x");
+    req.clientSubmissionId = "id";
+    req.policyId           = "pol";
+    req.policyDigest       = "d";
+    req.clientVersion      = "0.1";
+    req.clientTime         = 5;
+    const std::string legacy =
+          R"({"problem":"w1_stack_var","flag":"3","explanation":"x","clientSubmissionId":"id","policyId":"pol","policyDigest":"d","clientVersion":"0.1","clientTime":5})";
+    REQUIRE(str(BuildSubmitBody(req)) == legacy);
+    // without the policy flag the body is the legacy one, byte for byte, whatever the request carries
+    req.work.document    = R"({"format":"gview-disassembly-annotations","version":1})";
+    req.work.hasReplay   = true;
+    req.work.replaySteps = 57;
+    REQUIRE(str(BuildSubmitBody(req)) == legacy);
+
+    req.attachWork         = true;
+    const std::string head = legacy.substr(0, legacy.size() - 1);
+    REQUIRE(
+          str(BuildSubmitBody(req)) ==
+          head + R"(,"work":{"document":{"format":"gview-disassembly-annotations","version":1},"hasReplay":true,"replaySteps":57}})");
+    auto j = json::parse(str(BuildSubmitBody(req)));
+    REQUIRE(j["work"]["document"].is_object());
+    REQUIRE(j["work"]["document"] == json::parse(req.work.document));
+    REQUIRE_FALSE(j.contains("workOmitted"));
+
+    // the journal left out to fit the cap
+    req.work.hasReplay     = false;
+    req.work.replaySteps   = 0;
+    req.work.replayOmitted = "too_large";
+    REQUIRE(
+          str(BuildSubmitBody(req)) ==
+          head +
+                R"(,"work":{"document":{"format":"gview-disassembly-annotations","version":1},"hasReplay":false,"replaySteps":0,"replayOmitted":"too_large"}})");
+    // replaySteps is 0 without a replay, whatever the request says
+    req.work.replayOmitted = "";
+    req.work.replaySteps   = 9;
+    j                      = json::parse(str(BuildSubmitBody(req)));
+    REQUIRE(j["work"]["hasReplay"] == false);
+    REQUIRE(j["work"]["replaySteps"] == 0);
+
+    for (std::string_view reason :
+         { SUBMISSION_WORK_NO_WINDOW, SUBMISSION_WORK_NO_DISASSEMBLY, SUBMISSION_WORK_NOT_ANALYSED, SUBMISSION_WORK_TOO_LARGE, SUBMISSION_WORK_INVALID }) {
+        INFO(reason);
+        req.work                   = SubmissionWork::Omitted(reason);
+        const std::string expected = head + ",\"workOmitted\":\"" + std::string(reason) + "\"}"; // out of the macro (MSVC)
+        REQUIRE(str(BuildSubmitBody(req)) == expected);
+        j = json::parse(str(BuildSubmitBody(req)));
+        REQUIRE(j.size() == 9);
+        REQUIRE_FALSE(j.contains("work"));
+    }
+    // a reason outside the contract, or nothing at all, is "invalid" (never free text)
+    req.work = SubmissionWork::Omitted("bad\"reason");
+    REQUIRE(json::parse(str(BuildSubmitBody(req)))["workOmitted"] == "invalid");
+    req.work = SubmissionWork{};
+    REQUIRE(json::parse(str(BuildSubmitBody(req)))["workOmitted"] == "invalid");
+    REQUIRE(IsSubmissionWorkOmittedReason("no_window"));
+    REQUIRE_FALSE(IsSubmissionWorkOmittedReason(""));
+    REQUIRE_FALSE(IsSubmissionWorkOmittedReason("No_window"));
+}
+
+TEST_CASE("Learning: the fallback chain of the work attached to a submission", "[learning][submit][work]")
+{
+    const std::string canonical = Canonical(WORK_DOC);
+    // fits with the journal: the canonical document, hasReplay when there are steps
+    auto w = PrepareSubmissionWork(WORK_DOC, "", 2, MAX_WORK_DOCUMENT_BYTES);
+    REQUIRE(w.Attached());
+    REQUIRE(w.document == canonical);
+    REQUIRE(w.hasReplay);
+    REQUIRE(w.replaySteps == 2);
+    REQUIRE(w.replayOmitted.empty());
+    REQUIRE(w.omitted.empty());
+    w = PrepareSubmissionWork(WORK_DOC, "", 0, MAX_WORK_DOCUMENT_BYTES);
+    REQUIRE(w.Attached());
+    REQUIRE_FALSE(w.hasReplay);
+    REQUIRE(w.replaySteps == 0);
+
+    // only without the journal: the annotations, replayOmitted "too_large"
+    const std::string small = R"({"format":"gview-disassembly-annotations","version":1})";
+    const std::string large = R"({"format":"gview-disassembly-annotations","pad":")" + std::string(5000, 'a') + R"(","version":1})";
+    w                       = PrepareSubmissionWork(large, small, 40, 1000);
+    REQUIRE(w.Attached());
+    REQUIRE(w.document == small);
+    REQUIRE_FALSE(w.hasReplay);
+    REQUIRE(w.replaySteps == 0);
+    REQUIRE(w.replayOmitted == "too_large");
+
+    // neither fits (or the document without the journal was not built)
+    w = PrepareSubmissionWork(large, large, 40, 1000);
+    REQUIRE_FALSE(w.Attached());
+    REQUIRE(w.omitted == "too_large");
+    REQUIRE(w.document.empty());
+    REQUIRE(PrepareSubmissionWork(large, "", 40, 1000).omitted == "too_large");
+    REQUIRE(PrepareSubmissionWork(large, "[1]", 40, 1000).omitted == "invalid");
+
+    // nothing analysed / not a valid work document / NUL inside
+    REQUIRE(PrepareSubmissionWork("", "", 0, 1000).omitted == "not_analysed");
+    REQUIRE(PrepareSubmissionWork("[1,2]", small, 1, 1000).omitted == "invalid");
+    REQUIRE(PrepareSubmissionWork(R"({"format":"other","version":1})", small, 1, 1000).omitted == "invalid");
+    REQUIRE(PrepareSubmissionWork(R"({"format":"gview-disassembly-annotations","version":2})", small, 1, 1000).omitted == "invalid");
+    const char rawNul[] = "{\"format\":\"gview-disassembly-annotations\",\"version\":1,\"t\":\"a\0b\"}";
+    const std::string withNul(rawNul, sizeof(rawNul) - 1);
+    REQUIRE(withNul.find('\0') != std::string::npos);
+    REQUIRE(withNul.back() == '}');
+    REQUIRE(PrepareSubmissionWork(withNul, small, 1, MAX_WORK_DOCUMENT_BYTES).omitted == "invalid");
+    REQUIRE(PrepareSubmissionWork(R"({"format":"gview-disassembly-annotations","version":1,"t":"a\u0000b"})", small, 1, 1000).omitted == "invalid");
+
+    // the second check before sending: canonicalized again, downgraded to "invalid" on any failure (document wiped)
+    SubmissionWork pretty;
+    pretty.document    = WORK_DOC;
+    pretty.hasReplay   = true;
+    pretty.replaySteps = 2;
+    REQUIRE(RecheckSubmissionWork(pretty, MAX_WORK_DOCUMENT_BYTES));
+    REQUIRE(pretty.document == canonical);
+    REQUIRE(pretty.replaySteps == 2);
+    SubmissionWork tooLarge;
+    tooLarge.document = large;
+    REQUIRE_FALSE(RecheckSubmissionWork(tooLarge, 1000));
+    REQUIRE(tooLarge.omitted == "invalid");
+    REQUIRE(tooLarge.document.empty());
+    SubmissionWork badReplay;
+    badReplay.document      = small;
+    badReplay.replayOmitted = "because";
+    REQUIRE_FALSE(RecheckSubmissionWork(badReplay, 1000));
+    SubmissionWork omitted = SubmissionWork::Omitted(SUBMISSION_WORK_NO_DISASSEMBLY);
+    REQUIRE(RecheckSubmissionWork(omitted, 1000));
+    REQUIRE(omitted.omitted == "no_disassembly");
+    SubmissionWork unknown = SubmissionWork::Omitted("whatever");
+    unknown.document       = small;
+    REQUIRE_FALSE(RecheckSubmissionWork(unknown, 1000));
+    REQUIRE(unknown.omitted == "invalid");
+    REQUIRE(unknown.document.empty());
+}
+
+TEST_CASE("Learning: submission flow with the work of the task (fake server)", "[learning][submit][session]")
+{
+    SessionFixture fx;
+    PolicyOptions o; // no "work" object: the attachment does not depend on the course work feature
+    o.submissionExtra = json{ { "attachWork", true }, { "attachWorkMaxBytes", 65536 } };
+    fx.ServePolicy(BuildPolicy(o));
+    REQUIRE(fx.Connect().ok);
+    auto& s = *fx.session;
+    REQUIRE(s.AttachesWorkToSubmissions());
+    REQUIRE(s.SubmissionWorkCap() == 65536);
+    REQUIRE(s.GetStatus().attachWork);
+    REQUIRE(s.GetStatus().attachWorkMaxBytes == 65536);
+    REQUIRE(s.GetWorkAvailability() == WorkAvailability::Absent);
+
+    bool failNext      = false;
+    std::string answer = R"({"status":"ok","correct":false,"points":0,"attempts":1,"details":"Wrong","workStored":true})";
+    std::vector<json> bodies;
+    fx.transport->routes["/GView/SubmitFlag"] = [&](const HttpRequest& r) {
+        bodies.push_back(json::parse(std::string(r.body.data(), r.body.size())));
+        if (failNext)
+            return TransportFailure();
+        return Response(200, answer);
+    };
+    SubmitOutcome out;
+    auto cb = [&](const SubmitOutcome& r) { out = r; };
+
+    // attached: the canonical document as an object, with its metadata
+    REQUIRE(s.Submit("w1_stack_var", SecureString("1"), SecureString(""), PrepareSubmissionWork(WORK_DOC, "", 2, s.SubmissionWorkCap()), cb).ok);
+    REQUIRE(out.status.ok);
+    REQUIRE(out.result.workStored == std::optional<bool>(true));
+    REQUIRE(bodies.back()["work"]["document"] == json::parse(WORK_DOC));
+    REQUIRE(bodies.back()["work"]["hasReplay"] == true);
+    REQUIRE(bodies.back()["work"]["replaySteps"] == 2);
+    REQUIRE_FALSE(bodies.back().contains("workOmitted"));
+
+    // the legacy call: no window
+    REQUIRE(s.Submit("w1_stack_var", SecureString("2"), SecureString(""), cb).ok);
+    REQUIRE(bodies.back()["workOmitted"] == "no_window");
+    REQUIRE_FALSE(bodies.back().contains("work"));
+    REQUIRE(s.Submit("w1_stack_var", SecureString("3"), SecureString(""), SubmissionWork::Omitted(SUBMISSION_WORK_NOT_ANALYSED), cb).ok);
+    REQUIRE(bodies.back()["workOmitted"] == "not_analysed");
+
+    // a document that fails the second check (here: above the policy cap) is reported as invalid; the flag still goes
+    SubmissionWork oversize;
+    oversize.document = R"({"format":"gview-disassembly-annotations","pad":")" + std::string(70000, 'a') + R"(","version":1})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("4"), SecureString(""), std::move(oversize), cb).ok);
+    REQUIRE(out.status.ok);
+    REQUIRE(bodies.back()["flag"] == "4");
+    REQUIRE(bodies.back()["workOmitted"] == "invalid");
+    SubmissionWork garbage;
+    garbage.document = "{not json";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("5"), SecureString(""), std::move(garbage), cb).ok);
+    REQUIRE(bodies.back()["workOmitted"] == "invalid");
+
+    // a retry after a transport failure: the same clientSubmissionId, the work as it is at the retry
+    failNext = true;
+    REQUIRE(s.Submit("w1_stack_var", SecureString("6"), SecureString(""), PrepareSubmissionWork(WORK_DOC, "", 2, s.SubmissionWorkCap()), cb).ok);
+    REQUIRE_FALSE(out.status.ok);
+    REQUIRE_FALSE(out.definitive);
+    failNext = false;
+    answer   = R"({"status":"ok","correct":false,"points":0,"attempts":2,"details":"Wrong"})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("6"), SecureString(""), PrepareSubmissionWork(OtherDoc("later"), "", 3, s.SubmissionWorkCap()), cb).ok);
+    REQUIRE(out.status.ok);
+    REQUIRE_FALSE(out.result.workStored.has_value()); // a server that does not report it
+    const auto& first = bodies[bodies.size() - 2];
+    const auto& retry = bodies.back();
+    REQUIRE(first["clientSubmissionId"] == retry["clientSubmissionId"]);
+    REQUIRE(first["work"]["replaySteps"] == 2);
+    REQUIRE(retry["work"]["replaySteps"] == 3);
+    REQUIRE(retry["work"]["document"]["zones"][0]["comments"][0]["text"] == "later");
+
+    // independent of the course work: no SaveWork, no revision, nothing in telemetry
+    REQUIRE(fx.transport->Count("/GView/SaveWork") == 0);
+    REQUIRE_FALSE(s.WorkRevision("w1_stack_var").has_value());
+    for (const auto& [path, body] : fx.transport->requests)
+        if (path == "/GView/Telemetry")
+            REQUIRE(body.find("entry \\\"main\\\"") == std::string::npos);
+}
+
+TEST_CASE("Learning: a 413 to a submission with its work sends the flag again without it", "[learning][submit][session]")
+{
+    SessionFixture fx;
+    PolicyOptions o;
+    o.submissionExtra = json{ { "attachWork", true } };
+    fx.ServePolicy(BuildPolicy(o));
+    REQUIRE(fx.Connect().ok);
+    auto& s = *fx.session;
+
+    // a server (or a proxy in front of it) whose body cap is below the policy's: any body with a document is refused
+    std::vector<json> bodies;
+    fx.transport->routes["/GView/SubmitFlag"] = [&](const HttpRequest& r) {
+        bodies.push_back(json::parse(std::string(r.body.data(), r.body.size())));
+        if (bodies.back().contains("work"))
+            return Response(413, "<html>Request Entity Too Large</html>");
+        return Response(200, R"({"status":"ok","correct":true,"points":5,"attempts":1,"workStored":false})");
+    };
+    SubmitOutcome out;
+    auto cb = [&](const SubmitOutcome& r) { out = r; };
+    REQUIRE(s.Submit("w1_stack_var", SecureString("3"), SecureString(""), PrepareSubmissionWork(WORK_DOC, "", 2, s.SubmissionWorkCap()), cb).ok);
+    REQUIRE(bodies.size() == 2);
+    REQUIRE(bodies[0].contains("work"));
+    REQUIRE_FALSE(bodies[1].contains("work"));
+    REQUIRE(bodies[1]["workOmitted"] == "too_large");
+    REQUIRE(bodies[1]["clientSubmissionId"] == bodies[0]["clientSubmissionId"]); // nothing was graded: the same attempt
+    REQUIRE(bodies[1]["flag"] == "3");
+    REQUIRE(out.status.ok);
+    REQUIRE(out.definitive);
+    REQUIRE(out.workDropped);
+    REQUIRE(out.result.correct);
+
+    // without a document there is nothing to drop: the 413 is the answer (one request)
+    fx.transport->routes["/GView/SubmitFlag"] = [&](const HttpRequest& r) {
+        bodies.push_back(json::parse(std::string(r.body.data(), r.body.size())));
+        return Response(413, "");
+    };
+    bodies.clear();
+    REQUIRE(s.Submit("w1_stack_var", SecureString("4"), SecureString(""), cb).ok);
+    REQUIRE(bodies.size() == 1);
+    REQUIRE(bodies[0]["workOmitted"] == "no_window");
+    REQUIRE_FALSE(out.status.ok);
+    REQUIRE_FALSE(out.workDropped);
+    REQUIRE(out.error.code == ErrorCode::PayloadTooLarge);
+}
+
+TEST_CASE("Learning: no work goes with a submission when the policy does not ask for it", "[learning][submit][session]")
+{
+    for (const bool explicitOff : { false, true }) {
+        SessionFixture fx;
+        PolicyOptions o;
+        o.work = WorkObject(); // course work on: still nothing is attached to a flag
+        if (explicitOff)
+            o.submissionExtra = json{ { "attachWork", false } };
+        fx.ServePolicy(BuildPolicy(o));
+        REQUIRE(fx.Connect().ok);
+        auto& s = *fx.session;
+        REQUIRE_FALSE(s.AttachesWorkToSubmissions());
+        REQUIRE_FALSE(s.GetStatus().attachWork);
+        std::string body;
+        fx.transport->routes["/GView/SubmitFlag"] = [&](const HttpRequest& r) {
+            body.assign(r.body.data(), r.body.size());
+            return Response(200, R"({"status":"ok","correct":true,"points":5,"attempts":1})");
+        };
+        SubmitOutcome out;
+        REQUIRE(s.Submit(
+                       "w1_stack_var",
+                       SecureString("3"),
+                       SecureString(""),
+                       PrepareSubmissionWork(WORK_DOC, "", 2, MAX_WORK_DOCUMENT_BYTES),
+                       [&](const SubmitOutcome& r) { out = r; })
+                      .ok);
+        REQUIRE(out.status.ok);
+        const auto j = json::parse(body);
+        REQUIRE(j.size() == 8);
+        REQUIRE_FALSE(j.contains("work"));
+        REQUIRE_FALSE(j.contains("workOmitted"));
+        REQUIRE(body.find("gview-disassembly-annotations") == std::string::npos);
+    }
 }
 
 TEST_CASE("Learning: GetWork / SaveWork / GetSolution / PublishSolution answers (hostile)", "[learning][work]")

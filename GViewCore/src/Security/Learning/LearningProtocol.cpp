@@ -1457,6 +1457,11 @@ Utils::GStatus ParseDeliveryHeaders(const HeaderMap& headers, bool requireV2, De
 // ============================================================================ submissions
 SecureString BuildSubmitBody(const SubmitRequest& req)
 {
+    return BuildSubmitBody(req, req.work);
+}
+
+SecureString BuildSubmitBody(const SubmitRequest& req, const SubmissionWork& work)
+{
     SecureString body;
     body.reserve(256 + req.flag.size() + req.explanation.size() * 2);
     body.append("{\"problem\":");
@@ -1476,8 +1481,35 @@ SecureString BuildSubmitBody(const SubmitRequest& req)
     body.append(",\"clientTime\":");
     const std::string t = std::to_string(req.clientTime);
     body.append(t.data(), t.size());
+    if (req.attachWork) {
+        const auto& w = work;
+        if (w.Attached()) {
+            body.reserve(body.size() + w.document.size() + 128);
+            body.append(",\"work\":{\"document\":");
+            body.append(w.document.data(), w.document.size());
+            body.append(w.hasReplay ? ",\"hasReplay\":true" : ",\"hasReplay\":false");
+            body.append(",\"replaySteps\":");
+            const std::string steps = std::to_string(w.hasReplay ? w.replaySteps : 0);
+            body.append(steps.data(), steps.size());
+            if (!w.replayOmitted.empty()) {
+                body.append(",\"replayOmitted\":");
+                AppendJsonString(body, w.replayOmitted);
+            }
+            body.push_back('}');
+        } else {
+            // a reason outside the contract (or a document without a reason) is reported as invalid
+            body.append(",\"workOmitted\":");
+            AppendJsonString(body, IsSubmissionWorkOmittedReason(w.omitted) ? std::string_view(w.omitted) : SUBMISSION_WORK_INVALID);
+        }
+    }
     body.push_back('}');
     return body;
+}
+
+bool IsSubmissionWorkOmittedReason(std::string_view reason) noexcept
+{
+    return reason == SUBMISSION_WORK_NO_WINDOW || reason == SUBMISSION_WORK_NO_DISASSEMBLY || reason == SUBMISSION_WORK_NOT_ANALYSED ||
+           reason == SUBMISSION_WORK_TOO_LARGE || reason == SUBMISSION_WORK_INVALID;
 }
 
 Utils::GStatus ParseSubmitResponse(long httpStatus, BufferView body, SubmitResult& out, ServerError& err)
@@ -1529,6 +1561,8 @@ Utils::GStatus ParseSubmitResponse(long httpStatus, BufferView body, SubmitResul
         r.attempts      = att < 0 ? 0 : static_cast<uint32>(std::min<int64>(att, UINT32_MAX));
         r.alreadySolved = GetBool(*j, "alreadySolved");
         r.duplicate     = GetBool(*j, "duplicate");
+        if (auto ws = j->find("workStored"); ws != j->end() && ws->is_boolean())
+            r.workStored = ws->get<bool>(); // another type is ignored like any unknown field
         if (j->contains("totalScore"))
         {
             r.hasTotalScore = true;

@@ -13,7 +13,8 @@
 // re-serialized compactly (the canonical text) and size-checked; the bodies embed the canonical text as is.
 //
 // Privacy: annotation text and the replay journal leave the machine only in SaveWork / PublishSolution (explicit user
-// commands) and are never written to telemetry or logs.
+// commands) and, when the signed policy asks for it (submission.attachWork), with a flag submission (SubmitFlag "work",
+// announced in the Submit flag dialog); they are never written to telemetry or logs.
 
 #include "LearningHttp.hpp"
 
@@ -34,6 +35,24 @@ constexpr int64 WORK_DOCUMENT_MAX_VERSION       = 1;
 // anywhere (raw bytes or "\u0000" in a string), compact dump (the canonical text) of at most maxBytes bytes.
 // canonical is set only on success.
 Utils::GStatus ValidateWorkDocumentText(std::string_view json, size_t maxBytes, std::string& canonical);
+
+// ---------------------------------------------------------------- the work attached to a flag submission (spec §10)
+// The cap of the attachment: min(policy submission.attachWorkMaxBytes, MAX_WORK_DOCUMENT_BYTES)
+size_t SubmissionWorkMaxBytes(uint32 attachWorkMaxBytes) noexcept;
+// The fallback chain of the attachment; it never fails (the flag is always sent):
+//   withReplay (the document with the journal) valid and within maxBytes      => attached, hasReplay = replaySteps > 0
+//   else withoutReplay (built only when needed; may be empty) valid and fits  => attached without the journal,
+//                                                                                replayOmitted "too_large"
+//   else                                                                       => omitted "too_large", or "invalid" when
+//                                                                                the document is not a valid work document
+// An empty withReplay is "not_analysed". The document is the canonical text (ValidateWorkDocumentText).
+SubmissionWork PrepareSubmissionWork(std::string_view withReplay, std::string_view withoutReplay, uint32 replaySteps, size_t maxBytes);
+// The checks of PrepareSubmissionWork on a prepared attachment (defence in depth before it is sent): an attached
+// document is canonicalized again within maxBytes, an unknown omitted reason or a failure becomes "invalid" (the
+// document is wiped then). Returns false when it was downgraded.
+bool RecheckSubmissionWork(SubmissionWork& work, size_t maxBytes);
+// wipes the document (privacy: the copies of the work are wiped once the request completed)
+void WipeSubmissionWork(SubmissionWork& work) noexcept;
 
 // ---------------------------------------------------------------- data model
 struct WorkSolutionInfo {

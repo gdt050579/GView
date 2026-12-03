@@ -179,6 +179,7 @@ void Instance::SaveColumnWidths()
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
     NoteUserInput();
+    NoteReplayActivity();
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))
         return;
     // the separators of the columns header: a drag resizes the column, a double click gives it its default width
@@ -251,6 +252,7 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
 bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
     NoteUserInput();
+    NoteReplayActivity();
     if (draggedColumn.has_value()) {
         // a click without a move must not turn an automatic width into a fixed one
         if (dragMoved || x != dragStartX) {
@@ -275,6 +277,7 @@ bool Instance::OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key k
 
 void Instance::OnMouseReleased(int x, int, Input::MouseButton, Input::Key)
 {
+    NoteReplayActivity();
     if (!draggedColumn.has_value())
         return;
     const auto kind = draggedColumn.value();
@@ -288,6 +291,7 @@ void Instance::OnMouseReleased(int x, int, Input::MouseButton, Input::Key)
 bool Instance::OnMouseWheel(int, int, Input::MouseWheel direction, Input::Key)
 {
     NoteUserInput();
+    NoteReplayActivity();
     switch (direction) {
     case MouseWheel::Up:
         return ExecuteNavigationCommand(COMMAND_NAV_SCROLL_UP, false);
@@ -524,6 +528,7 @@ bool Instance::ExecuteNavigationCommand(uint32 commandId, bool select)
 bool Instance::OnKeyEvent(AppCUI::Input::Key keyCode, char16 charCode)
 {
     NoteUserInput();
+    NoteReplayActivity();       // the pauses of the replay journal (Idle markers): every key / mouse event of the view
     ApplyPendingWorkDocument(); // the frontends without frame updates: the first key applies the document the window was opened with
     if (replayController) {
         // a window that plays a replay back: its keys (Alt+arrows by default, configurable) are handled here, by the view that has
@@ -656,6 +661,7 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
 {
     if (eventType == Event::Command) {
         NoteUserInput();
+        NoteReplayActivity();                          // a command of the view's command bar (a key or a click)
         if (RefuseInReadOnly(static_cast<uint32>(ID))) // a teacher's solution: no edit, no import / export
             return true;
         switch (ID) { // the replay: no analysis to finish (the steps wait for it), the editor of the journal

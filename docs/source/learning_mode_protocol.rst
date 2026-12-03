@@ -23,7 +23,8 @@ GView then:
 3. enforces the policy: disabled features, plugin whitelist, watermark, memory-only storage, screen protection;
 4. lists Weeks > Problems/Resources, delivers task content either into page-locked memory (``memory``) or to a
    file chosen by the student (``file``), verifying SHA-256 in both cases;
-5. submits flags (with an optional explanation) using idempotency keys;
+5. submits flags (with an optional explanation, and the work of the task when the policy asks for it) using
+   idempotency keys;
 6. sends privacy-preserving telemetry (event-level + counters) in the background;
 7. keeps the student's private notes and shows the teachers' course notes (`18. Course notes`_), when the course
    server offers them;
@@ -260,6 +261,13 @@ Fields (unknown top-level fields are ignored; a *present* field with a wrong typ
    * - ``submission.explanationMaxChars``
      - 2000
      - clamped to [0, 100000]
+   * - ``submission.attachWork``
+     - false
+     - true => the work of the task (annotations + replay journal) goes with every ``SubmitFlag`` (`10. Submission`_);
+       independent of the ``work`` object; ignored by older clients
+   * - ``submission.attachWorkMaxBytes``
+     - 2097152
+     - clamped to [64 KiB, 16 MiB]; the client cap is ``min(attachWorkMaxBytes, 2 MiB)``
    * - ``notes``
      - absent
      - optional object; absent = server without course notes => no Notes UI
@@ -501,6 +509,41 @@ Body (``application/json``)::
 * Legacy servers (no ``correct`` field): ``correct = (status == "ok")``.
 * UI: catalogue *Submit flag* button, or F10 (``[Keys.GView] LearningSubmitFlag``) in a task window.
 
+**The work of the task with the flag.** When the signed policy says ``submission.attachWork: true``, exactly one of
+these keys follows ``clientTime`` (otherwise the body is byte for byte the one above; no policy, i.e. a legacy
+session, never attaches anything)::
+
+   "work": { "document": { ..the work document, meta.kind "submission".. }, "hasReplay": true, "replaySteps": 57 }
+   "work": { "document": { .. }, "hasReplay": false, "replaySteps": 0, "replayOmitted": "too_large" }
+   "workOmitted": "no_window" | "no_disassembly" | "not_analysed" | "too_large" | "invalid"
+
+* ``document`` is the canonical compact work document embedded as a JSON object (never a string): the same document
+  as ``SaveWork`` (`19. Work documents, solutions and the replay journal`_) with ``meta.kind`` = ``"submission"``.
+  ``hasReplay`` / ``replaySteps`` are client-declared metadata as in ``SaveWork`` (``replaySteps`` is 0 without a
+  replay).
+* Fallback chain, within ``min(submission.attachWorkMaxBytes, 2 MiB)``; it never blocks or fails the submission: the
+  document with the journal if it fits; else the document without the journal (``replayOmitted: "too_large"``,
+  ``hasReplay: false``); else ``workOmitted: "too_large"``. A document that fails the validation of §19 is
+  ``workOmitted: "invalid"``; the flag is sent in every case.
+* ``workOmitted`` reasons: ``no_window`` (the task is not open in a student window), ``no_disassembly`` (that window has
+  no disassembly view), ``not_analysed`` (no code zone analysed yet), ``too_large``, ``invalid``.
+* Only the student's own windows of the problem count (never the teacher's *Solution* / *Replay* windows): the window
+  the dialog was opened from (F10, the *Course* menu), else the one with a disassembly view and the longest journal.
+* The document is built again at every click on *Submit* / *Retry*: a retry with the same ``clientSubmissionId``
+  carries the then-current document; the server keeps the first one it stored.
+* Independent of the course work feature (the ``work`` policy object, ``SaveWork`` / ``GetWork``): it works when
+  ``work`` is absent or disabled; it does not save the work, change its revision, mark the window saved or drop the
+  local resume draft.
+* A ``413`` answer to a submission that carries a document (a server, or a proxy in front of it, with a smaller body
+  cap than the policy says) grades nothing: the client sends the same submission again at once, with the same
+  ``clientSubmissionId`` and ``workOmitted: "too_large"`` in place of the document, and tells the student that the flag
+  went without the work. A ``413`` to a submission without a document is shown as any other refusal.
+* Response: optional ``"workStored": true | false`` (absent on servers that do not report it; another type is ignored).
+* UI: the *Submit flag* dialog shows one line on what goes with the flag, computed when it opens: "Sent with the flag:
+  your work in this task (57 replay steps, 12.3 KiB)." or "No work is attached: the task is not open in a disassembly
+  view."; after a verdict with ``workStored: true``: "Your work was recorded with the submission."
+* Privacy: the copies of the document are wiped when the request completes; it is never logged and never in telemetry.
+
 11. Catalogue model
 -------------------
 
@@ -698,6 +741,9 @@ All of these are additional strictness or clarifications; ``plans/LEARNING_MODE_
 12. Course notes: the clarifications listed in `18. Course notes`_ (*Clarifications of spec §10.11*).
 13. Course work and solutions: the clarifications listed in `19. Work documents, solutions and the replay journal`_
     (*Clarifications of spec §10.12*).
+14. Additive: ``submission.attachWork`` / ``submission.attachWorkMaxBytes`` in the policy, ``work`` / ``workOmitted`` in
+    the ``SubmitFlag`` body and ``workStored`` in its answer (`10. Submission`_). A client or a server that does not
+    know them ignores them; without ``attachWork: true`` the request is unchanged.
 
 15. Open questions for the server implementer
 ---------------------------------------------
@@ -719,6 +765,14 @@ All of these are additional strictness or clarifications; ``plans/LEARNING_MODE_
 8. Course notes: ``maxChars`` can be 100000 characters, but ``SaveNote`` bodies are capped at 256 KiB; 100000
    characters of non-ASCII text (2-4 bytes each in UTF-8) do not fit. The client refuses such a save locally with an
    explicit message; please raise the body cap to at least ``4 x maxChars + 4 KiB`` (or document the byte limit).
+9. The work attached to a submission (`10. Submission`_), required when the policy says ``submission.attachWork:
+   true``: accept ``work`` (or ``workOmitted``) on ``SubmitFlag``; **never refuse or delay a submission because of the
+   attachment** (grade the flag, drop a bad attachment, answer ``workStored: false``); validate ``work.document`` like a
+   ``SaveWork`` document but within ``attachWorkMaxBytes``; raise the ``SubmitFlag`` body cap to
+   ``attachWorkMaxBytes + 64 KiB``; store the document (opaque) with the submission row; on a resent
+   ``clientSubmissionId`` answer the stored response (``duplicate: true``) and keep the first attachment; show it to the
+   teacher next to each submission on the course website (its ``hasReplay`` / ``replaySteps`` / ``replayOmitted``, or the
+   ``workOmitted`` reason), and answer ``workStored``.
 
 16. Browser clients
 -------------------
@@ -1131,23 +1185,29 @@ suggestions; keyed by VA) plus two keys that older importers ignore:
 ::
 
    { "format": "gview-disassembly-annotations", "version": 1, "file": "p16.exe", "zones": [ .. ],
-     "meta":   { "kind": "work" | "solution", "clientVersion": "0.409.0", "savedAt": 1760000000,
+     "meta":   { "kind": "work" | "solution" | "submission", "clientVersion": "0.409.0", "savedAt": 1760000000,
                  "problem": "w1_stack_var", "itemVersion": 1, "sha256": "<the catalogue sha256 of the task>" },
-     "replay": { "version": 1, "startedAt": 1759990000,
+     "replay": { "version": 1, "startedAt": 1759990000, "breaks": true,
                  "zones":  [ { "fileOffset": "0x400", "addressBase": "0x401000" } ],
                  "events": [ ["v", 12, 0, "0x401000", "l", "k"],
                              ["j", 3, 0, "0x401010", "i", 0, "0x401080", "l", "call", "follow"],
                              ["b", 5, 0, "0x401010", "i"],
                              ["e", 20, 0, "0x401080", "l", "name", {"before": "sub_401080", "after": "decrypt"}],
                              ["u", 2, 0, "0x401080", "l", "name", 3, {..}],
-                             ["i", 0, "server-work"], ["a", 0, 0] ] } }
+                             ["p", 310, 305], ["s", 5400], ["i", 0, "server-work"], ["a", 0, 0] ] } }
 
 An event is ``[tag, dt, ...]`` (``dt``: seconds since the previous event). A *place* is ``zone, address (VA hex),
 anchor kind (i instruction / l label / v variable)[, frameOffset (v only)]``. Tags: ``v`` visit (``k`` keyboard /
 ``m`` mouse), ``j`` jump (from, to, mnemonic, kind: ``follow``, ``entry``, ``goto``, ``xref``, ``band``, ``search``,
 ``bookmark``, ``other``), ``b`` / ``f`` back / forward in the jumps history, ``e`` edit, ``u`` / ``r`` undo / redo
 (``ref`` = the index of the event it undoes, or ``null``), ``i`` import (``file``, ``server-work``,
-``server-solution``), ``a`` new analysis of a zone. Edit kinds use the annotations vocabulary (``comment``, ``name``,
+``server-solution``), ``a`` new analysis of a zone, and two markers: ``["p", dt, seconds]`` *idle* (no input in the
+view for ``seconds`` >= 1) and ``["s", dt]`` *session* (the journal was continued in a new window); what they mean is
+in the journal paragraph below. ``"breaks": true`` (written only when it is true; read as true only for the JSON
+boolean ``true``) says that the journal was started by a GView that writes the markers. ``replay.version`` stays 1
+on purpose: a released GView drops the whole ``replay`` of a newer version, but it skips (and counts) the event tags
+it does not know and keeps the times of the later events right, so the older clients still read these documents.
+Edit kinds use the annotations vocabulary (``comment``, ``name``,
 ``variable``, ``decimal``, ``zoneAdd``, ``zoneRemove``, ``dataRanges``, ``functions``, ``variableStructures``,
 ``operandStructure``, ``operandConstant``, ``repeatableComment``, ``prototypes``); payloads: ``{"before","after"}``
 (texts; a missing key = none), ``{"operand"}``, ``{"first","last","name","collapsed"}``, lists ``{"before":[..],
@@ -1159,21 +1219,50 @@ in v1: a lab document is 4-40 KB). The server must store the document as receive
 edits, undo / redo, imports and new analyses. Idle scrolling is not kept: a keyboard move becomes a visit after the
 cursor rests 600 ms on a code line (a click at once), the same place visited again is one visit, at most the last 3
 visits before an operation are kept and the visits after the last operation are dropped. Limits: 200 000 events,
-4096 zones, texts 64 KiB, mnemonics 15 characters (the recorder stops at the caps). It is stored in the
-``.dissasm.cache`` as the record ``DissasmReplayJournal`` (magic ``GDRJ``, version 1, LEB128 varints, zigzag for signed
-values, strings ``[varint size][bytes]`` without NUL; ``DISSASM_CACHE_VERSION`` stays 2):
+4096 zones, texts 64 KiB, mnemonics 15 characters (the recorder stops at the caps).
+
+Two markers tell a teacher how the time between two events was spent (each event only has its time):
+
+* *Idle* (``p``): there was no key or mouse input in this disassembly view for ``seconds`` (60 or more). The student
+  may have been in another view of GView or in another application meanwhile. The marker is written at the first
+  input after the pause (the visits still waiting are written before it), with the time of that input. The explicit
+  *Save work* (and *Save and close*), *Submit flag* (when its dialog opens and on *Send*) and *Publish solution*
+  count as input in the task's view; the periodic local draft does not. The first input after GView opened the
+  window (or loaded a journal) never writes one, and nothing is written while the view plays a journal back, applies
+  a work document or shows a solution (the time of that input is only remembered).
+* *Session* (``s``): the journal was continued in a new window - reopened from the disassembly cache, or resumed from a
+  saved work document (then ``..., s, i``). It is written right before the first event recorded in the new window,
+  with the time of the first input there (looking around without doing anything writes nothing); the gap before it
+  is the time between the two windows. A journal that was empty when loaded gets none: a journal without events
+  starts at its first event (``startedAt`` is that moment, ``breaks`` is true), whatever start time it had.
+* A journal with ``breaks`` was started by a GView that writes the markers: a gap without a marker means the student
+  was working. A journal without it (an older GView) keeps ``breaks`` false when it is continued; the markers are
+  written into it from then on, so it is tracked from its first marker onward.
+* The markers are operations for the visit rule above (the visits before one keep their last 3, a trailing marker
+  stays), they do not make the course work unsaved, playback steps over them (they have no place), and the replay
+  editor shows them as rows *idle* / *session* that can be deleted. ``replaySteps`` of the student's documents counts
+  them. A teacher's solution never has them: *Publish solution* writes the journal without its markers (and without
+  ``breaks``) and its "Include replay (N steps)" and ``replaySteps`` count that journal.
+
+It is stored in the ``.dissasm.cache`` as the record ``DissasmReplayJournal`` (magic ``GDRJ``, version 2, LEB128
+varints, zigzag for signed values, strings ``[varint size][bytes]`` without NUL; ``DISSASM_CACHE_VERSION`` stays 2):
 
 ::
 
-   [u32 magic][u32 version][u64 startedAt][varint zoneCount] zoneCount x [varint fileOffset][varint addressBase]
+   [u32 magic][u32 version][u64 startedAt][u8 flags][varint zoneCount] zoneCount x [varint fileOffset][varint addressBase]
    [varint eventCount] eventCount x [u8 kind][varint dt] then by kind:
      place = [varint zone][u8 anchorKind][varint address][svarint frameOffset: Variable only]
      Visit: place [u8 source] | Jump: place(to) place(from) [u8 jumpKind][u8 size][mnemonic] | Back/Forward: place
      Edit: place [u8 editKind] payload | Undo/Redo: place [u8 editKind][varint ref+1] payload
-     Import: [u8 source] | Reanalysis: [varint zone]
+     Import: [u8 source] | Reanalysis: [varint zone] | Idle: [varint seconds] | Session: nothing
+   flags: bit 0 = breaks, the other bits must be 0
+   kinds: 0 Visit, 1 Jump, 2 Back, 3 Forward, 4 Edit, 5 Undo, 6 Redo, 7 Import, 8 Reanalysis, 9 Idle, 10 Session
 
-Decoding is all or nothing (an invalid record => an empty journal; its raw bytes are written back unchanged unless
-new events were recorded). An older GView that re-saves the cache drops the record. Typical size: a visit 4-6 bytes,
+Version 1 (written by the earlier GView versions) is still read: no flags byte (``breaks`` false) and the kinds up to
+Reanalysis; GView always writes version 2. Decoding is all or nothing (an invalid record, a version other than 1 and
+2, unknown flags => an empty journal; its raw bytes are written back unchanged unless new events were recorded). An
+older GView does not read a version 2 record: it keeps its bytes and replaces them with its own journal once it
+records new events. Typical size: a visit 4-6 bytes,
 a jump ~12, a rename ~20 + the names; a two-hour lab 5-15 KB. Under a policy that restricts ``Export`` the cache is
 not written at all: the course server is then the only persistence of the journal.
 
@@ -1229,14 +1318,20 @@ not written at all: the course server is then the only persistence of the journa
   *Open solution* (enabled for the selected problem), *Details* lines for the saved work and the solution.
 
 **Privacy.** Annotation text and the journal leave the machine only on an explicit *Save work* (or *Save and close*)
-and *Publish solution*, and come back only to their owner (``GetWork``) or to the intended audience (``GetSolution``).
+and *Publish solution*, and - when the teacher's signed policy asks for it (``submission.attachWork``) - with a flag
+submission, which the *Submit flag* dialog says before the student presses *Submit* (`10. Submission`_); they come back
+only to their owner (``GetWork``) or to the intended audience (``GetSolution``).
 They are never in telemetry (the whitelist is unchanged; solution windows record no item events), never in logs. A
 memory-mode task's solution window reads a copy of the task bytes in locked memory and writes nothing to disk.
 
 **Stub server.** ``tools/learning_mode_stub_server.py`` implements the five endpoints with these rules;
 ``--work on|off|absent`` (the policy object; ``off``: ``GetWork``/``SaveWork`` answer ``403`` to students),
 ``--work-max-bytes``, ``--staff-token`` (course staff), ``--group G1|G2``; the work requests share the notes rate
-bucket (``--notes-rate-limit``). State is in memory, per process.
+bucket (``--notes-rate-limit``). ``--attach-work on|off`` (default ``on``) and ``--attach-work-max-bytes`` put
+``attachWork`` / ``attachWorkMaxBytes`` into the policy's ``submission`` object; ``SubmitFlag`` validates
+``work.document`` like ``SaveWork`` (within ``--attach-work-max-bytes``), keeps it with the submission, answers
+``workStored`` and never refuses a flag because of the attachment (a resent ``clientSubmissionId`` keeps the first
+one); it logs sizes and step counts only. State is in memory, per process.
 
 **Clarifications of spec §10.12** (written back to ``plans/LEARNING_MODE_PROTOCOL_SPEC.md``):
 
