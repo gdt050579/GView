@@ -163,6 +163,10 @@ together with a short explanation of the reasoning:
   of points assigned for that task.
 * If the network fails, *Retry* resends the same submission (same submission id), so a
   retry is never counted as an extra attempt.
+* When the course policy asks for it (``submission.attachWork``), the student's work in the
+  task (annotations and the replay journal) goes with every submission, so the teacher sees
+  how each answer was reached next to it on the course website; the dialog says so before
+  *Submit* is pressed, and a submission is never refused because of it.
 
 This immediate feedback lets students receive grading instantly, without waiting for
 human evaluation and intervention.

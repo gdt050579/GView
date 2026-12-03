@@ -1,7 +1,10 @@
 // Flag submission dialog for Learning and Evaluation Mode (spec §4).
 // Retries of an unchanged answer reuse the same clientSubmissionId (idempotency); editing the answer creates a new one.
+// When the policy asks for it (submission.attachWork) the work of the task goes with the flag: one line says what is sent
+// (computed when the dialog opens), the document itself is built again at every Submit / Retry.
 
 #include "Internal.hpp"
+#include "LearningCourse.hpp"
 #include "LearningResume.hpp"
 #include "Learning/LearningSession.hpp"
 
@@ -21,20 +24,23 @@ constexpr int BTN_CLOSE = 2;
 class LearningSubmitDialog : public Window
 {
     std::string problem;
+    const GView::Object* origin; // the window the dialog was opened from (F10, the Course menu); nullptr: the catalogue
     Reference<TextField> flagField;
     Reference<TextArea> explanationArea;
-    Reference<Label> counterLabel, resultLabel;
+    Reference<Label> counterLabel, resultLabel, workLabel;
     Reference<Button> sendButton;
     uint32 maxChars;
     bool required;
+    bool attachWork;
     bool waiting{ false };
     size_t lastLength{ static_cast<size_t>(-1) };
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
   public:
-    LearningSubmitDialog(std::string_view problemName, std::string_view title, bool requireExplanation, uint32 explanationMaxChars)
-        : Window("Submit flag", "d:c,w:90,h:22", WindowFlags::Sizeable), problem(problemName), maxChars(explanationMaxChars),
-          required(requireExplanation)
+    LearningSubmitDialog(
+          std::string_view problemName, std::string_view title, bool requireExplanation, uint32 explanationMaxChars, const GView::Object* originObject)
+        : Window("Submit flag", "d:c,w:90,h:22", WindowFlags::Sizeable), problem(problemName), origin(originObject), maxChars(explanationMaxChars),
+          required(requireExplanation), attachWork(Learning::GetSession().AttachesWorkToSubmissions())
     {
         LocalString<256> tmp;
         tmp.SetFormat("Problem: %.*s (%.*s)", (int) title.size(), title.data(), (int) problemName.size(), problemName.data());
@@ -42,11 +48,22 @@ class LearningSubmitDialog : public Window
         Factory::Label::Create(this, "Flag:", "l:1,t:2,w:12");
         flagField = Factory::TextField::Create(this, "", "l:14,t:2,r:1");
         Factory::Label::Create(this, required ? "Explanation (required):" : "Explanation (optional):", "l:1,t:4,r:1,h:1");
-        explanationArea = Factory::TextArea::Create(this, "", "l:1,t:5,r:1,b:5", TextAreaFlags::Border | TextAreaFlags::ScrollBars);
-        counterLabel    = Factory::Label::Create(this, "", "l:1,b:4,r:1,h:1");
-        resultLabel     = Factory::Label::Create(this, "", "l:1,b:2,r:1,h:2");
-        sendButton      = Factory::Button::Create(this, "&Submit", "l:1,b:0,w:14", BTN_SEND, ButtonFlags::Flat);
+        // bottom up: buttons (b:0), the verdict (3 lines), the counter, the work line (only when the work is attached)
+        explanationArea =
+              Factory::TextArea::Create(this, "", attachWork ? "l:1,t:5,r:1,b:6" : "l:1,t:5,r:1,b:5", TextAreaFlags::Border | TextAreaFlags::ScrollBars);
+        if (attachWork)
+            workLabel = Factory::Label::Create(this, "", "l:1,b:5,r:1,h:1");
+        counterLabel = Factory::Label::Create(this, "", "l:1,b:4,r:1,h:1");
+        resultLabel  = Factory::Label::Create(this, "", "l:1,b:1,r:1,h:3");
+        sendButton   = Factory::Button::Create(this, "&Submit", "l:1,b:0,w:14", BTN_SEND, ButtonFlags::Flat);
         Factory::Button::Create(this, "&Close", "r:1,b:0,w:12", BTN_CLOSE, ButtonFlags::Flat);
+        if (attachWork) {
+            // what would be sent now (the document is wiped at once; Send builds it again)
+            const size_t cap = Learning::GetSession().SubmissionWorkCap();
+            auto work        = Course::BuildSubmissionWork(problem, origin, cap);
+            workLabel->SetText(Course::DescribeSubmissionWork(work, cap));
+            Learning::WipeSubmissionWork(work);
+        }
         flagField->SetFocus();
         UpdateCounter();
     }
@@ -107,15 +124,24 @@ class LearningSubmitDialog : public Window
         Learning::WipeString(flagUtf8);
         Learning::WipeString(explanationUtf8);
 
+        // the work as it is now (a Retry carries the then-current document; the server keeps the first one it stored)
+        std::optional<Learning::SubmissionWork> work;
+        if (attachWork) {
+            const size_t cap = Learning::GetSession().SubmissionWorkCap();
+            work             = Course::BuildSubmissionWork(problem, origin, cap);
+            workLabel->SetText(Course::DescribeSubmissionWork(*work, cap));
+        }
+
         std::weak_ptr<bool> weak = alive;
-        auto st                  = Learning::GetSession().Submit(problem, std::move(flag), std::move(explanation), [this, weak](const Learning::SubmitOutcome& o) {
-            auto a = weak.lock();
-            if (!a || !*a)
-                return;
-            waiting = false;
-            sendButton->SetEnabled(true);
-            ShowOutcome(o);
-        });
+        auto st =
+              Learning::GetSession().Submit(problem, std::move(flag), std::move(explanation), std::move(work), [this, weak](const Learning::SubmitOutcome& o) {
+                  auto a = weak.lock();
+                  if (!a || !*a)
+                      return;
+                  waiting = false;
+                  sendButton->SetEnabled(true);
+                  ShowOutcome(o);
+              });
         if (!st.ok)
         {
             resultLabel->SetText(st.message);
@@ -156,12 +182,15 @@ class LearningSubmitDialog : public Window
             GView::App::Resume::OnFlagCorrect(problem); // solved: nothing to resume after a reload
         if (r.hasTotalScore)
             tmp.AddFormat("\nTotal score: %lld", (long long) r.totalScore);
+        if (o.workDropped)
+            tmp.Add("\nYour work was too large for the course server: the flag was sent without it.");
+        else if (r.workStored.value_or(false))
+            tmp.Add("\nYour work was recorded with the submission.");
         resultLabel->SetText(tmp);
     }
 };
-} // namespace
 
-void GView::App::ShowLearningSubmitDialog(std::string_view problemName)
+void ShowSubmitDialog(std::string_view problemName, const GView::Object* origin)
 {
     auto& session = Learning::GetSession();
     if (!session.CanSubmit())
@@ -180,8 +209,14 @@ void GView::App::ShowLearningSubmitDialog(std::string_view problemName)
         title    = item->title;
         required = required || item->requireExplanation;
     }
-    LearningSubmitDialog dlg(problemName, title, required, status.explanationMaxChars);
+    LearningSubmitDialog dlg(problemName, title, required, status.explanationMaxChars, origin);
     dlg.Show();
+}
+} // namespace
+
+void GView::App::ShowLearningSubmitDialog(std::string_view problemName)
+{
+    ShowSubmitDialog(problemName, nullptr);
 }
 
 void GView::Security::Learning::Hooks::ShowSubmitDialogForObject(const GView::Object* obj)
@@ -190,5 +225,5 @@ void GView::Security::Learning::Hooks::ShowSubmitDialogForObject(const GView::Ob
     if (b == nullptr || !b->problem)
         return;
     const std::string name = b->item;
-    GView::App::ShowLearningSubmitDialog(name);
+    ShowSubmitDialog(name, obj);
 }

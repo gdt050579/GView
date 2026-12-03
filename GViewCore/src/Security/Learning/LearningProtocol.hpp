@@ -237,6 +237,34 @@ struct DeliveryHeaders {
 Utils::GStatus ParseDeliveryHeaders(const HeaderMap& headers, bool requireV2, DeliveryHeaders& out);
 
 // ---------------------------------------------------------------- submissions (spec §4)
+// The work of the task sent with a flag when the policy asks for it (submission.attachWork): the canonical work document
+// (LearningWork.hpp, PrepareSubmissionWork), or why nothing is attached. Never logged, never in telemetry.
+constexpr std::string_view SUBMISSION_WORK_NO_WINDOW      = "no_window";      // the task is not open in a student window
+constexpr std::string_view SUBMISSION_WORK_NO_DISASSEMBLY = "no_disassembly"; // that window has no disassembly view
+constexpr std::string_view SUBMISSION_WORK_NOT_ANALYSED   = "not_analysed";   // no code zone analysed yet
+constexpr std::string_view SUBMISSION_WORK_TOO_LARGE      = "too_large";      // above the cap even without the journal
+constexpr std::string_view SUBMISSION_WORK_INVALID        = "invalid";        // the document failed the validation
+bool IsSubmissionWorkOmittedReason(std::string_view reason) noexcept;
+
+struct SubmissionWork {
+    std::string document;      // canonical compact work document (meta.kind "submission"); empty when omitted
+    bool hasReplay{ false };   // client-declared metadata, as SaveWork
+    uint32 replaySteps{ 0 };   // 0 without a replay
+    std::string replayOmitted; // "too_large": the journal was left out to fit the cap (the annotations are sent)
+    std::string omitted;       // nothing attached: one of the SUBMISSION_WORK_* reasons
+
+    bool Attached() const noexcept
+    {
+        return omitted.empty() && !document.empty();
+    }
+    static SubmissionWork Omitted(std::string_view reason)
+    {
+        SubmissionWork w;
+        w.omitted = std::string(reason);
+        return w;
+    }
+};
+
 struct SubmitRequest {
     std::string problem;
     SecureString flag;
@@ -246,8 +274,14 @@ struct SubmitRequest {
     std::string policyDigest;
     std::string clientVersion;
     uint64 clientTime{ 0 };
+    // policy submission.attachWork: "work" (an attached document) or "workOmitted" follows clientTime; false: the legacy body
+    bool attachWork{ false };
+    SubmissionWork work;
 };
+// the document of an attached work is embedded as is (a JSON object): it must be canonical (ValidateWorkDocumentText)
 SecureString BuildSubmitBody(const SubmitRequest& req);
+// the same body with `work` in place of req.work (the submission sent again without its document)
+SecureString BuildSubmitBody(const SubmitRequest& req, const SubmissionWork& work);
 
 struct SubmitResult {
     bool correct{ false };
@@ -259,6 +293,8 @@ struct SubmitResult {
     int64 totalScore{ 0 };
     bool legacy{ false };
     std::string details;
+    // the server stored the attached work with the submission (absent: a server that does not report it)
+    std::optional<bool> workStored;
 };
 // handles 200 (v2 and legacy bodies) and 409 ALREADY_SOLVED; other statuses are errors
 Utils::GStatus ParseSubmitResponse(long httpStatus, BufferView body, SubmitResult& out, ServerError& err);

@@ -13,7 +13,8 @@ Implements the server side of docs/source/learning_mode_protocol.rst for end-to-
                                       X-GView-Encrypted: 1) in both delivery modes; X-GView-Delivery is "file" only
                                       when the policy storageMode is file AND the item is a file item
   POST /GView/GetResource/<name>      resource content (file / text kinds), encrypted the same way
-  POST /GView/SubmitFlag              grading with idempotency keys (a resent clientSubmissionId answers duplicate:true)
+  POST /GView/SubmitFlag              grading with idempotency keys (a resent clientSubmissionId answers duplicate:true);
+                                      the work of the task attached to it ("work" / "workOmitted", --attach-work)
   POST /GView/Telemetry               batches, de-duplicated on (sessionId, seq): {"accepted": n, "duplicates": m}
   POST /GView/WebLaunch               one-click launch of the web build (--launch-code): {"code"} -> the connection
                                       string, once; 401 afterwards; 403 without an allowed Origin; 426 below protocol 2
@@ -69,6 +70,14 @@ the course server does (a JSON object, "format": "gview-disassembly-annotations"
 most --work-max-bytes compact) and kept opaque. The work and the solutions share the rate bucket of the notes.
 
   python tools/learning_mode_stub_server.py --port 8781 --quiet --staff-token <token>   # work end-to-end (desktop)
+
+Work attached to flag submissions: --attach-work on|off (default on: "attachWork" in the policy's "submission" object;
+the client then sends the work of the task - annotations + replay journal - with every SubmitFlag, or "workOmitted"
+with the reason), --attach-work-max-bytes (the policy's "attachWorkMaxBytes", default 2 MiB; SubmitFlag bodies above
+it + 64 KiB are a 413). The document is validated like a SaveWork document (within --attach-work-max-bytes) and kept
+in memory with the submission; the answer says "workStored": true/false. A bad attachment never refuses the flag (it
+is graded, the attachment is dropped); a resent clientSubmissionId keeps the first attachment. Only sizes and step
+counts are logged, never the content.
 
 Requires: Python 3.9+, cryptography.
 """
@@ -175,6 +184,7 @@ class StubState:
         self.attempts = {}           # problem -> attempts
         self.solved = set()
         self.submissions = {}        # clientSubmissionId -> response
+        self.submission_work = {}    # clientSubmissionId (or a counter) -> the work attached to it (the first one)
         self.telemetry_seen = set()  # (sessionId, seq)
         self.telemetry_events = 0
         self.score = 0
@@ -265,7 +275,9 @@ class StubState:
             "requireScreenProtect": self.args.require_screen_protect,
             "telemetry": {"enabled": True, "flushIntervalSeconds": self.args.flush_interval, "maxBatchEvents": 500,
                           "idleThresholdSeconds": 120, "eventLevel": True},
-            "submission": {"allowInTool": True, "requireExplanation": False, "explanationMaxChars": 2000},
+            "submission": {"allowInTool": True, "requireExplanation": False, "explanationMaxChars": 2000,
+                           "attachWork": self.args.attach_work == "on",
+                           "attachWorkMaxBytes": self.args.attach_work_max_bytes},
             "contentEncryption": "aes-256-gcm-hkdf-v1",
             "contentKeyId": hashlib.sha256(self.content_key(token)).hexdigest()[:16],
         }
@@ -444,16 +456,19 @@ class Handler(BaseHTTPRequestHandler):
         st = self.state
         length = int(self.headers.get("Content-Length") or 0)
         work_body_cap = st.args.work_max_bytes + 64 * 1024  # a document + the envelope
+        submit_body_cap = st.args.attach_work_max_bytes + 64 * 1024  # the attached work + the flag and explanation
         cap = None
         if self.path in NOTE_ENDPOINTS:
             cap = 256 * 1024 if self.path in ("/GView/SaveNote", "/GView/SaveTeacherNote") else 64 * 1024
         elif self.path in WORK_ENDPOINTS:
             cap = work_body_cap if self.path in ("/GView/SaveWork", "/GView/PublishSolution") else 64 * 1024
+        elif self.path == "/GView/SubmitFlag":
+            cap = submit_body_cap
         if cap is not None and length > cap and length <= 64 * 1024 * 1024:
             self.rfile.read(length)  # drained: the client gets the answer, not a reset connection
             self.error(413, "PAYLOAD_TOO_LARGE", f"request body above {cap} bytes")
             return
-        if length > max(2 * 1024 * 1024, work_body_cap):
+        if length > max(2 * 1024 * 1024, work_body_cap, submit_body_cap):
             self.error(413, "BAD_REQUEST", "body too large")
             return
         raw = self.rfile.read(length) if length else b""
@@ -782,8 +797,11 @@ class Handler(BaseHTTPRequestHandler):
             return any("\x00" in k or Handler.has_nul(v) for k, v in value.items())
         return False
 
-    def check_document(self, doc):
-        """the server-side validation of a work document; returns (compact text, error)"""
+    def check_document(self, doc, max_bytes=None):
+        """the server-side validation of a work document (at most max_bytes compact, default --work-max-bytes);
+        returns (compact text, error)"""
+        if max_bytes is None:
+            max_bytes = self.state.args.work_max_bytes
         if not isinstance(doc, dict):
             return None, "document must be a JSON object"
         if doc.get("format") != WORK_DOCUMENT_FORMAT:
@@ -794,8 +812,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.has_nul(doc):
             return None, "NUL characters are not allowed"
         text = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        if len(text.encode("utf-8")) > self.state.args.work_max_bytes:
-            return None, f"document is larger than {self.state.args.work_max_bytes} bytes"
+        if len(text.encode("utf-8")) > max_bytes:
+            return None, f"document is larger than {max_bytes} bytes"
         return text, None
 
     @staticmethod
@@ -1061,9 +1079,36 @@ class Handler(BaseHTTPRequestHandler):
             st.solved.add(problem)
         resp = {"status": "ok", "correct": correct, "points": points, "attempts": attempts, "alreadySolved": already,
                 "duplicate": False, "details": "Correct!" if correct else "Wrong flag", "totalScore": st.score}
+        # the work of the task (policy submission.attachWork): stored with the submission; never a reason to refuse it
+        if "work" in body or "workOmitted" in body:
+            work, summary = self.submission_work(body)
+            if work is not None:
+                st.submission_work[sid or f"#{len(st.submission_work) + 1}"] = work
+            resp["workStored"] = work is not None
+            self.note(f"submit {problem} {summary}")
         if sid:
-            st.submissions[sid] = resp
+            st.submissions[sid] = resp  # a resent id gets this answer (and keeps this attachment)
         self.reply_json(200, resp)
+
+    def submission_work(self, body):
+        """(the attachment to store or None, a log line: sizes and step counts only, never the content)"""
+        work = body.get("work")
+        if work is None:
+            reason = body.get("workOmitted")
+            reason = reason if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,32}", reason) else "?"
+            return None, f"workOmitted={reason}"
+        if not isinstance(work, dict):
+            return None, "work dropped (not an object)"
+        text, err = self.check_document(work.get("document"), self.state.args.attach_work_max_bytes)
+        has_replay, steps, err2 = self.replay_fields(work)
+        replay_omitted = work.get("replayOmitted")
+        err3 = None if replay_omitted in (None, "too_large") else "unknown replayOmitted"
+        if err or err2 or err3:
+            return None, f"work dropped ({err or err2 or err3})"
+        stored = {"document": work["document"], "bytes": len(text.encode("utf-8")), "hasReplay": has_replay,
+                  "replaySteps": steps, "replayOmitted": replay_omitted, "receivedAt": int(time.time())}
+        omitted = " (replay omitted: too large)" if replay_omitted else ""
+        return stored, f"work={stored['bytes']}B replay={steps} steps{omitted}"
 
     def telemetry(self, body, token):
         st = self.state
@@ -1127,6 +1172,12 @@ def main():
                          "or absent (a server without them)")
     ap.add_argument("--work-max-bytes", type=int, default=2 * 1024 * 1024,
                     help="largest work document (compact JSON); bodies above it + 64 KiB answer 413")
+    ap.add_argument("--attach-work", choices=["on", "off"], default="on",
+                    help="the policy asks the client to attach the work of the task to every SubmitFlag "
+                         "(submission.attachWork)")
+    ap.add_argument("--attach-work-max-bytes", type=int, default=2 * 1024 * 1024,
+                    help="submission.attachWorkMaxBytes of the policy: largest attached document (compact JSON); "
+                         "SubmitFlag bodies above it + 64 KiB answer 413")
     ap.add_argument("--staff-token", help="a second access token that is course staff, served by the same process "
                                           "(its connection string is printed too)")
     ap.add_argument("--extra-weeks", type=int, default=0,
@@ -1147,6 +1198,8 @@ def main():
         ap.error("--staff-token must differ from --token and match ^[A-Za-z0-9_-]{16,256}$")
     if args.work_max_bytes < 1024:
         ap.error("--work-max-bytes must be at least 1024")
+    if args.attach_work_max_bytes < 1024:
+        ap.error("--attach-work-max-bytes must be at least 1024")
 
     tls = not args.http
     if args.server_url is None:

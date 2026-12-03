@@ -9,7 +9,7 @@ namespace GView::View::DissasmViewer
 {
 // The work document of a course (the work of a student, a solution of the teacher): the annotations document (BuildAnnotationsDocument,
 // keyed by the VAs: only the changes of the user, never the cache file) with two more keys that ImportAnnotationsDocument ignores:
-//   "meta":   {"kind": "work" | "solution", "clientVersion", "savedAt", "problem", "itemVersion", "sha256"}
+//   "meta":   {"kind": "work" | "solution" | "submission", "clientVersion", "savedAt", "problem", "itemVersion", "sha256"}
 //   "replay": {"version": 1, "startedAt", "zones": [{"fileOffset": "0x400", "addressBase": "0x401000"}], "events": [...]}
 // An event is a compact array: [tag, dt (the seconds since the previous event), ...]. A place is "zone, address (the VA, hex), anchor kind
 // (i: instruction, l: label, v: variable)[, frameOffset (v only)]":
@@ -27,7 +27,7 @@ namespace GView::View::DissasmViewer
 constexpr uint32 DISSASM_REPLAY_JSON_VERSION = 1;
 
 struct DissasmWorkMeta {
-    std::string kind; // "work" / "solution"
+    std::string kind; // "work" / "solution" / "submission" (the work attached to a flag submission)
     std::string clientVersion;
     uint64 savedAt = 0; // UNIX time
     std::string problem;

@@ -1087,6 +1087,9 @@ namespace Security
             bool allowInTool{ true };
             bool requireExplanation{ false };
             uint32 explanationMaxChars{ 2000 };
+            // the work of the task (annotations + replay journal) goes with every SubmitFlag (spec §10, LearningWork.hpp)
+            bool attachWork{ false };
+            uint32 attachWorkMaxBytes{ 2 * 1024 * 1024 }; // clamped to [64 KiB, 16 MiB]
         };
 
         // Course notes (spec §2.2 / §10.11). Absent object = a server without notes: the client shows no Notes UI.

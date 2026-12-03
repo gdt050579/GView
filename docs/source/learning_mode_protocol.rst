@@ -23,7 +23,8 @@ GView then:
 3. enforces the policy: disabled features, plugin whitelist, watermark, memory-only storage, screen protection;
 4. lists Weeks > Problems/Resources, delivers task content either into page-locked memory (``memory``) or to a
    file chosen by the student (``file``), verifying SHA-256 in both cases;
-5. submits flags (with an optional explanation) using idempotency keys;
+5. submits flags (with an optional explanation, and the work of the task when the policy asks for it) using
+   idempotency keys;
 6. sends privacy-preserving telemetry (event-level + counters) in the background;
 7. keeps the student's private notes and shows the teachers' course notes (`18. Course notes`_), when the course
    server offers them;
@@ -260,6 +261,13 @@ Fields (unknown top-level fields are ignored; a *present* field with a wrong typ
    * - ``submission.explanationMaxChars``
      - 2000
      - clamped to [0, 100000]
+   * - ``submission.attachWork``
+     - false
+     - true => the work of the task (annotations + replay journal) goes with every ``SubmitFlag`` (`10. Submission`_);
+       independent of the ``work`` object; ignored by older clients
+   * - ``submission.attachWorkMaxBytes``
+     - 2097152
+     - clamped to [64 KiB, 16 MiB]; the client cap is ``min(attachWorkMaxBytes, 2 MiB)``
    * - ``notes``
      - absent
      - optional object; absent = server without course notes => no Notes UI
@@ -501,6 +509,41 @@ Body (``application/json``)::
 * Legacy servers (no ``correct`` field): ``correct = (status == "ok")``.
 * UI: catalogue *Submit flag* button, or F10 (``[Keys.GView] LearningSubmitFlag``) in a task window.
 
+**The work of the task with the flag.** When the signed policy says ``submission.attachWork: true``, exactly one of
+these keys follows ``clientTime`` (otherwise the body is byte for byte the one above; no policy, i.e. a legacy
+session, never attaches anything)::
+
+   "work": { "document": { ..the work document, meta.kind "submission".. }, "hasReplay": true, "replaySteps": 57 }
+   "work": { "document": { .. }, "hasReplay": false, "replaySteps": 0, "replayOmitted": "too_large" }
+   "workOmitted": "no_window" | "no_disassembly" | "not_analysed" | "too_large" | "invalid"
+
+* ``document`` is the canonical compact work document embedded as a JSON object (never a string): the same document
+  as ``SaveWork`` (`19. Work documents, solutions and the replay journal`_) with ``meta.kind`` = ``"submission"``.
+  ``hasReplay`` / ``replaySteps`` are client-declared metadata as in ``SaveWork`` (``replaySteps`` is 0 without a
+  replay).
+* Fallback chain, within ``min(submission.attachWorkMaxBytes, 2 MiB)``; it never blocks or fails the submission: the
+  document with the journal if it fits; else the document without the journal (``replayOmitted: "too_large"``,
+  ``hasReplay: false``); else ``workOmitted: "too_large"``. A document that fails the validation of §19 is
+  ``workOmitted: "invalid"``; the flag is sent in every case.
+* ``workOmitted`` reasons: ``no_window`` (the task is not open in a student window), ``no_disassembly`` (that window has
+  no disassembly view), ``not_analysed`` (no code zone analysed yet), ``too_large``, ``invalid``.
+* Only the student's own windows of the problem count (never the teacher's *Solution* / *Replay* windows): the window
+  the dialog was opened from (F10, the *Course* menu), else the one with a disassembly view and the longest journal.
+* The document is built again at every click on *Submit* / *Retry*: a retry with the same ``clientSubmissionId``
+  carries the then-current document; the server keeps the first one it stored.
+* Independent of the course work feature (the ``work`` policy object, ``SaveWork`` / ``GetWork``): it works when
+  ``work`` is absent or disabled; it does not save the work, change its revision, mark the window saved or drop the
+  local resume draft.
+* A ``413`` answer to a submission that carries a document (a server, or a proxy in front of it, with a smaller body
+  cap than the policy says) grades nothing: the client sends the same submission again at once, with the same
+  ``clientSubmissionId`` and ``workOmitted: "too_large"`` in place of the document, and tells the student that the flag
+  went without the work. A ``413`` to a submission without a document is shown as any other refusal.
+* Response: optional ``"workStored": true | false`` (absent on servers that do not report it; another type is ignored).
+* UI: the *Submit flag* dialog shows one line on what goes with the flag, computed when it opens: "Sent with the flag:
+  your work in this task (57 replay steps, 12.3 KiB)." or "No work is attached: the task is not open in a disassembly
+  view."; after a verdict with ``workStored: true``: "Your work was recorded with the submission."
+* Privacy: the copies of the document are wiped when the request completes; it is never logged and never in telemetry.
+
 11. Catalogue model
 -------------------
 
@@ -698,6 +741,9 @@ All of these are additional strictness or clarifications; ``plans/LEARNING_MODE_
 12. Course notes: the clarifications listed in `18. Course notes`_ (*Clarifications of spec §10.11*).
 13. Course work and solutions: the clarifications listed in `19. Work documents, solutions and the replay journal`_
     (*Clarifications of spec §10.12*).
+14. Additive: ``submission.attachWork`` / ``submission.attachWorkMaxBytes`` in the policy, ``work`` / ``workOmitted`` in
+    the ``SubmitFlag`` body and ``workStored`` in its answer (`10. Submission`_). A client or a server that does not
+    know them ignores them; without ``attachWork: true`` the request is unchanged.
 
 15. Open questions for the server implementer
 ---------------------------------------------
@@ -719,6 +765,14 @@ All of these are additional strictness or clarifications; ``plans/LEARNING_MODE_
 8. Course notes: ``maxChars`` can be 100000 characters, but ``SaveNote`` bodies are capped at 256 KiB; 100000
    characters of non-ASCII text (2-4 bytes each in UTF-8) do not fit. The client refuses such a save locally with an
    explicit message; please raise the body cap to at least ``4 x maxChars + 4 KiB`` (or document the byte limit).
+9. The work attached to a submission (`10. Submission`_), required when the policy says ``submission.attachWork:
+   true``: accept ``work`` (or ``workOmitted``) on ``SubmitFlag``; **never refuse or delay a submission because of the
+   attachment** (grade the flag, drop a bad attachment, answer ``workStored: false``); validate ``work.document`` like a
+   ``SaveWork`` document but within ``attachWorkMaxBytes``; raise the ``SubmitFlag`` body cap to
+   ``attachWorkMaxBytes + 64 KiB``; store the document (opaque) with the submission row; on a resent
+   ``clientSubmissionId`` answer the stored response (``duplicate: true``) and keep the first attachment; show it to the
+   teacher next to each submission on the course website (its ``hasReplay`` / ``replaySteps`` / ``replayOmitted``, or the
+   ``workOmitted`` reason), and answer ``workStored``.
 
 16. Browser clients
 -------------------
@@ -1131,7 +1185,7 @@ suggestions; keyed by VA) plus two keys that older importers ignore:
 ::
 
    { "format": "gview-disassembly-annotations", "version": 1, "file": "p16.exe", "zones": [ .. ],
-     "meta":   { "kind": "work" | "solution", "clientVersion": "0.409.0", "savedAt": 1760000000,
+     "meta":   { "kind": "work" | "solution" | "submission", "clientVersion": "0.409.0", "savedAt": 1760000000,
                  "problem": "w1_stack_var", "itemVersion": 1, "sha256": "<the catalogue sha256 of the task>" },
      "replay": { "version": 1, "startedAt": 1759990000,
                  "zones":  [ { "fileOffset": "0x400", "addressBase": "0x401000" } ],
@@ -1229,14 +1283,20 @@ not written at all: the course server is then the only persistence of the journa
   *Open solution* (enabled for the selected problem), *Details* lines for the saved work and the solution.
 
 **Privacy.** Annotation text and the journal leave the machine only on an explicit *Save work* (or *Save and close*)
-and *Publish solution*, and come back only to their owner (``GetWork``) or to the intended audience (``GetSolution``).
+and *Publish solution*, and - when the teacher's signed policy asks for it (``submission.attachWork``) - with a flag
+submission, which the *Submit flag* dialog says before the student presses *Submit* (`10. Submission`_); they come back
+only to their owner (``GetWork``) or to the intended audience (``GetSolution``).
 They are never in telemetry (the whitelist is unchanged; solution windows record no item events), never in logs. A
 memory-mode task's solution window reads a copy of the task bytes in locked memory and writes nothing to disk.
 
 **Stub server.** ``tools/learning_mode_stub_server.py`` implements the five endpoints with these rules;
 ``--work on|off|absent`` (the policy object; ``off``: ``GetWork``/``SaveWork`` answer ``403`` to students),
 ``--work-max-bytes``, ``--staff-token`` (course staff), ``--group G1|G2``; the work requests share the notes rate
-bucket (``--notes-rate-limit``). State is in memory, per process.
+bucket (``--notes-rate-limit``). ``--attach-work on|off`` (default ``on``) and ``--attach-work-max-bytes`` put
+``attachWork`` / ``attachWorkMaxBytes`` into the policy's ``submission`` object; ``SubmitFlag`` validates
+``work.document`` like ``SaveWork`` (within ``--attach-work-max-bytes``), keeps it with the submission, answers
+``workStored`` and never refuses a flag because of the attachment (a resent ``clientSubmissionId`` keeps the first
+one); it logs sizes and step counts only. State is in memory, per process.
 
 **Clarifications of spec §10.12** (written back to ``plans/LEARNING_MODE_PROTOCOL_SPEC.md``):
 

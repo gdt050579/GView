@@ -1,4 +1,5 @@
 #include "LearningCourse.hpp"
+#include "Learning/LearningProtocol.hpp"
 #include "DissasmReplayEditor.hpp"
 
 #include <catch.hpp>
@@ -217,6 +218,39 @@ TEST_CASE("CourseMenuResetTaskFile", "[learningcourse]")
         for (const auto& row : BuildCourseMenuRows(ctx))
             REQUIRE(row.action != CourseAction::ResetTaskFile);
     }
+}
+
+//================================================================================== the Submit flag dialog ===
+TEST_CASE("SubmitDialogWorkLine", "[learningcourse]")
+{
+    namespace L = GView::Security::Learning;
+    L::SubmissionWork work;
+    work.document    = std::string(12595, 'x'); // the size is what counts here
+    work.hasReplay   = true;
+    work.replaySteps = 57;
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (57 replay steps, 12.3 KiB).");
+    work.hasReplay   = false;
+    work.replaySteps = 0;
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (annotations only, 12.3 KiB).");
+    work.replayOmitted = "too_large";
+    REQUIRE(DescribeSubmissionWork(work, 1024 * 1024) == "Sent with the flag: your work in this task (12.3 KiB, without the replay: too large).");
+    REQUIRE(DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NO_WINDOW), 0) == "No work is attached: the task is not open in a window.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NO_DISASSEMBLY), 0) ==
+          "No work is attached: the task is not open in a disassembly view.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_NOT_ANALYSED), 0) ==
+          "No work is attached: nothing is analysed in the disassembly yet.");
+    REQUIRE(
+          DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_TOO_LARGE), 2 * 1024 * 1024) ==
+          "No work is attached: your work exceeds the 2.0 MiB limit.");
+    REQUIRE(DescribeSubmissionWork(L::SubmissionWork::Omitted(L::SUBMISSION_WORK_INVALID), 0) == "No work is attached: the work document could not be built.");
+    // every line fits the dialog (88 columns)
+    work.replaySteps = 4000000000u;
+    work.hasReplay   = true;
+    work.replayOmitted.clear();
+    work.document = std::string(2 * 1024 * 1024 - 1, 'x');
+    REQUIRE(DescribeSubmissionWork(work, 2 * 1024 * 1024).size() <= 88);
 }
 
 //================================================================================== the replay editor rows ===

@@ -125,6 +125,28 @@ std::vector<CourseMenuRow> GView::App::Course::BuildCourseMenuRows(const CourseM
     return rows;
 }
 
+std::string GView::App::Course::DescribeSubmissionWork(const Learning::SubmissionWork& work, size_t maxBytes)
+{
+    if (work.Attached()) {
+        const std::string size = Learning::FormatSize(work.document.size());
+        if (!work.replayOmitted.empty())
+            return "Sent with the flag: your work in this task (" + size + ", without the replay: too large).";
+        if (work.hasReplay && work.replaySteps > 0)
+            return "Sent with the flag: your work in this task (" + std::to_string(work.replaySteps) + " replay steps, " + size + ").";
+        return "Sent with the flag: your work in this task (annotations only, " + size + ").";
+    }
+    const std::string_view reason = work.omitted;
+    if (reason == Learning::SUBMISSION_WORK_NO_WINDOW)
+        return "No work is attached: the task is not open in a window.";
+    if (reason == Learning::SUBMISSION_WORK_NO_DISASSEMBLY)
+        return "No work is attached: the task is not open in a disassembly view.";
+    if (reason == Learning::SUBMISSION_WORK_NOT_ANALYSED)
+        return "No work is attached: nothing is analysed in the disassembly yet.";
+    if (reason == Learning::SUBMISSION_WORK_TOO_LARGE)
+        return "No work is attached: your work exceeds the " + Learning::FormatSize(maxBytes) + " limit.";
+    return "No work is attached: the work document could not be built.";
+}
+
 namespace
 {
 constexpr int BTN_FIRST  = 1;
@@ -1114,6 +1136,43 @@ std::string GView::App::Course::BuildDraftDocument(FileWindow* window, bool incl
     if (!GetTaskWindow(window, task) || task.role != WorkspaceRole::Student || task.view == nullptr || !task.view->HasAnalysedCodeZones())
         return {};
     return BuildDocument(task, "work", includeReplay); // the same document as Save work to course
+}
+
+Learning::SubmissionWork GView::App::Course::BuildSubmissionWork(std::string_view problem, const GView::Object* preferred, size_t maxBytes)
+{
+    // the student's windows of the problem (never the teacher's Solution / Replay windows): the one the dialog came from
+    // first, else one with a disassembly view, the longest journal first
+    std::optional<TaskWindow> chosen;
+    auto desktop = AppCUI::Application::GetDesktop();
+    if (desktop.IsValid()) {
+        for (uint32 index = 0; index < desktop->GetChildrenCount(); index++) {
+            TaskWindow task;
+            if (!GetTaskWindow(AsFileWindow(desktop->GetChild(index)), task) || task.role != WorkspaceRole::Student || task.item != problem)
+                continue;
+            if (preferred != nullptr && task.object == preferred) {
+                chosen = task;
+                break;
+            }
+            if (!chosen.has_value() || (chosen->view == nullptr && task.view != nullptr) ||
+                (chosen->view != nullptr && task.view != nullptr && ReplayStepsOf(task.view) > ReplayStepsOf(chosen->view)))
+                chosen = task;
+        }
+    }
+    if (!chosen.has_value())
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NO_WINDOW);
+    if (chosen->view == nullptr)
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NO_DISASSEMBLY);
+    if (!chosen->view->HasAnalysedCodeZones())
+        return Learning::SubmissionWork::Omitted(Learning::SUBMISSION_WORK_NOT_ANALYSED);
+    const uint32 steps     = ReplayStepsOf(chosen->view);
+    std::string withReplay = BuildDocument(*chosen, "submission", true);
+    std::string withoutReplay;
+    if (withReplay.size() > maxBytes) // the canonical text is the same compact dump: too large with the journal
+        withoutReplay = BuildDocument(*chosen, "submission", false);
+    auto work = Learning::PrepareSubmissionWork(withReplay, withoutReplay, steps, maxBytes);
+    Learning::WipeString(withReplay);
+    Learning::WipeString(withoutReplay);
+    return work;
 }
 
 void GView::App::Course::OfferResumeCourseWork(std::string_view itemName, bool ask)

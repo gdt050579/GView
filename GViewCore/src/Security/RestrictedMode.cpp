@@ -565,6 +565,10 @@ namespace
             uint64_t v = p.submission.explanationMaxChars;
             POLICY_TRY(ReadUInt(*it, "explanationMaxChars", v, false));
             p.submission.explanationMaxChars = ClampToRange(v, 0, 100000);
+            POLICY_TRY(ReadBool(*it, "attachWork", p.submission.attachWork));
+            v = p.submission.attachWorkMaxBytes;
+            POLICY_TRY(ReadUInt(*it, "attachWorkMaxBytes", v, false));
+            p.submission.attachWorkMaxBytes = ClampToRange(v, 64 * 1024, 16 * 1024 * 1024);
         }
 
         // course notes (optional object; absent = server without notes => no Notes UI)

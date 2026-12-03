@@ -63,6 +63,9 @@ struct SubmitOutcome {
     ServerError error;
     SubmitResult result;
     bool definitive{ false }; // the server graded (or refused) the answer: the idempotency key is consumed
+    // 413 to a submission that carried the work of the task: it was sent again without it ("workOmitted":"too_large");
+    // the other fields are those of that second request
+    bool workDropped{ false };
 };
 
 // Course notes (spec §10.11) as seen by the UI
@@ -166,6 +169,8 @@ class LearningSession
         bool submissionAllowed{ false };
         bool requireExplanation{ false };
         uint32 explanationMaxChars{ 0 };
+        bool attachWork{ false };       // policy submission.attachWork: the work of the task goes with every flag
+        uint32 attachWorkMaxBytes{ 0 }; // the cap of that document (SubmissionWorkCap); 0 without a policy
         NotesAvailability notes{ NotesAvailability::Absent };
         uint32 notesMaxChars{ 0 };
         WorkAvailability work{ WorkAvailability::Absent };
@@ -309,7 +314,16 @@ class LearningSession
     Utils::GStatus ApplyConnectResult(ConnectionInfo&& newInfo, std::shared_ptr<IHttpTransport> newTransport, ConnectResult&& result);
     Utils::GStatus RefreshCatalogue(StatusCallback done);
     Utils::GStatus Download(const CatalogueItem& item, DownloadCallback done);
+    // The legacy form: with policy submission.attachWork on, the body says "workOmitted":"no_window"
     Utils::GStatus Submit(std::string_view problem, SecureString flag, SecureString explanation, SubmitCallback done);
+    // work: the work of the task (PrepareSubmissionWork; std::nullopt = the task is not open in a student window). Sent only
+    // when the policy asks for it (checked again: a document that fails becomes "workOmitted":"invalid", the flag is sent
+    // anyway); ignored (and wiped) otherwise. The course work state (revisions, "saved" marks, drafts) is not touched.
+    Utils::GStatus Submit(std::string_view problem, SecureString flag, SecureString explanation, std::optional<SubmissionWork> work, SubmitCallback done);
+    // policy submission.attachWork (a session with a policy only)
+    bool AttachesWorkToSubmissions() const noexcept;
+    // the cap of the work attached to a submission: min(policy submission.attachWorkMaxBytes, MAX_WORK_DOCUMENT_BYTES)
+    size_t SubmissionWorkCap() const noexcept;
 
     // ---------------- course notes (UI thread) ----------------
     NotesAvailability GetNotesAvailability() const noexcept;
