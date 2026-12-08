@@ -42,6 +42,7 @@ constexpr int BTN_NOTES   = 8;
 constexpr int BTN_OPEN_WITH_WORK = 9;
 constexpr int BTN_OPEN_SOLUTION  = 10;
 constexpr int BTN_WEEK_ORDER     = 11;
+constexpr int BTN_POINTS         = 12;
 
 constexpr std::string_view DEFAULT_HINT      = "Click an item to preview its description below the list; press Details for the full explanation.";
 constexpr std::string_view UPDATED_WEEK_MARK = "  [updated]";
@@ -77,31 +78,8 @@ std::u8string_view AsU8(std::string_view utf8)
     return std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
 }
 
-// number of terminal cells of a UTF-8 string (one per code point; good enough for names and descriptions)
-size_t Utf8Cells(std::string_view s)
-{
-    size_t n = 0;
-    for (unsigned char c : s)
-        if ((c & 0xC0) != 0x80)
-            n++;
-    return n;
-}
-
-// at most maxCells code points of s, never cutting a UTF-8 sequence
-std::string_view Utf8Head(std::string_view s, size_t maxCells)
-{
-    size_t cells = 0;
-    for (size_t i = 0; i < s.size(); i++)
-    {
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80)
-        {
-            if (cells == maxCells)
-                return s.substr(0, i);
-            cells++;
-        }
-    }
-    return s;
-}
+using Learning::Utf8Cells;
+using Learning::Utf8Head;
 
 // first non-empty line of a (multi-line) description, whitespace collapsed at both ends
 std::string FirstLine(std::string_view text)
@@ -327,16 +305,48 @@ std::string KindLabel(const Learning::CatalogueItem& item)
 // ---------------------------------------------------------------- read-only text dialog
 class TextDialog : public Window
 {
+    std::string text;
+    Reference<TextArea> area;
+    int wrappedFor{ -1 }; // the text area width the text was wrapped for
+
+    // AppCUI has no word wrap: the text is wrapped to the columns of the text area (its width without the border and the
+    // column kept for the cursor at the end of a line)
+    void Wrap()
+    {
+        if (!area.IsValid() || area->GetWidth() == wrappedFor)
+            return;
+        wrappedFor         = area->GetWidth();
+        const int columns  = std::max(wrappedFor - 3, 1);
+        const auto wrapped = Learning::JoinLines(Learning::WrapUtf8(text, static_cast<uint32>(columns)));
+        area->SetText(AsU8(wrapped));
+    }
+
+    // 90 x 24, smaller on a terminal that does not have the room (the text is wrapped to what is left)
+    static std::string Layout()
+    {
+        AppCUI::Graphics::Size desktop{ 92, 26 };
+        AppCUI::Application::GetDesktopSize(desktop);
+        const uint32 width  = std::clamp<uint32>(desktop.Width, 40, 90);
+        const uint32 height = std::clamp<uint32>(desktop.Height, 12, 24);
+        return "d:c,w:" + std::to_string(width) + ",h:" + std::to_string(height);
+    }
+
   public:
-    TextDialog(std::string_view title, std::string_view text) : Window(title, "d:c,w:90,h:24", WindowFlags::Sizeable)
+    TextDialog(std::string_view title, std::string_view body) : Window(title, Layout(), WindowFlags::Sizeable), text(body)
     {
         // DisableAutoSelectOnFocus: AppCUI selects the whole text when a text area gets the focus
-        Factory::TextArea::Create(
+        area = Factory::TextArea::Create(
               this,
-              AsU8(text),
+              "",
               "l:1,t:1,r:1,b:3",
               TextAreaFlags::Readonly | TextAreaFlags::ScrollBars | TextAreaFlags::Border | TextAreaFlags::DisableAutoSelectOnFocus);
         Factory::Button::Create(this, "&Close", "r:1,b:0,w:12", 1, ButtonFlags::Flat);
+        Wrap();
+    }
+    void OnAfterResize(int newWidth, int newHeight) override
+    {
+        Window::OnAfterResize(newWidth, newHeight);
+        Wrap(); // the children have their new size already
     }
     bool OnEvent(Reference<Control> c, Event eventType, int id) override
     {
@@ -562,7 +572,8 @@ class LearningModeWindow : public Window,
     Reference<TextField> connectionField;
     Reference<Label> lbMaskedConnection;
     Reference<Button> connectButton, reconnectButton, endButton, openButton, detailsButton, submitButton, refreshButton, notesButton;
-    Reference<Button> openWithWorkButton, openSolutionButton, weekOrderButton;
+    Reference<Button> openWithWorkButton, openSolutionButton, weekOrderButton, pointsButton;
+    std::vector<Reference<Button>> bottomRow; // left to right; Close is anchored to the right on its own
     Reference<ColoredLine> statusLine, previewLine;
     Reference<Label> lbPolicy, lbBlocked, lbMessage, lbHint;
     Reference<TreeView> tree;
@@ -644,15 +655,25 @@ class LearningModeWindow : public Window,
         tree->Handlers()->OnCurrentItemChanged = this;
         previewLine                            = this->CreateChildControl<ColoredLine>("l:1,b:2,r:1,h:1");
 
-        openButton    = Factory::Button::Create(this, "&Open", "l:1,b:0,w:12", BTN_OPEN, ButtonFlags::Flat);
-        detailsButton = Factory::Button::Create(this, "&Details", "l:14,b:0,w:12", BTN_DETAILS, ButtonFlags::Flat);
-        submitButton  = Factory::Button::Create(this, "&Submit flag", "l:27,b:0,w:15", BTN_SUBMIT, ButtonFlags::Flat);
-        refreshButton = Factory::Button::Create(this, "&Refresh", "l:43,b:0,w:12", BTN_REFRESH, ButtonFlags::Flat);
-        notesButton   = Factory::Button::Create(this, "&Notes", "l:56,b:0,w:11", BTN_NOTES, ButtonFlags::Flat);
+        // the bottom row: each button is its caption plus one column on each side; LayoutBottomRow packs the visible ones
+        // from the left (all nine fit the 115 columns of a 120-column terminal)
+        const auto addBottom = [this](std::string_view caption, int id) {
+            const size_t width = caption.size() + 1; // the '&' of the hot key is not shown
+            auto b = Factory::Button::Create(this, caption, "l:1,b:0,w:" + std::to_string(width), id, ButtonFlags::Flat);
+            bottomRow.push_back(b);
+            return b;
+        };
+        openButton    = addBottom("&Open", BTN_OPEN);
+        detailsButton = addBottom("&Details", BTN_DETAILS);
+        submitButton  = addBottom("&Submit flag", BTN_SUBMIT);
+        refreshButton = addBottom("&Refresh", BTN_REFRESH);
+        pointsButton  = addBottom("&Points", BTN_POINTS);
+        notesButton   = addBottom("&Notes", BTN_NOTES);
         // course work (spec §10.12): the task with the saved work loaded, the teacher's solution on its own
-        openWithWorkButton = Factory::Button::Create(this, "Open with &work", "l:68,b:0,w:17", BTN_OPEN_WITH_WORK, ButtonFlags::Flat);
-        openSolutionButton = Factory::Button::Create(this, "Open sol&ution", "l:86,b:0,w:16", BTN_OPEN_SOLUTION, ButtonFlags::Flat);
-        Factory::Button::Create(this, "C&lose", "r:1,b:0,w:12", BTN_CLOSE, ButtonFlags::Flat);
+        openWithWorkButton = addBottom("Open with &work", BTN_OPEN_WITH_WORK);
+        openSolutionButton = addBottom("Open sol&ution", BTN_OPEN_SOLUTION);
+        Factory::Button::Create(this, "C&lose", "r:1,b:0,w:7", BTN_CLOSE, ButtonFlags::Flat);
+        LayoutBottomRow();
 
         UpdateStatus();
         PopulateTree();
@@ -726,6 +747,12 @@ class LearningModeWindow : public Window,
         return repaint;
     }
 
+    void OnAfterResize(int newWidth, int newHeight) override
+    {
+        Window::OnAfterResize(newWidth, newHeight);
+        LayoutBottomRow(); // the layout put the bottom buttons back where they were created
+    }
+
     void OnTreeViewItemPressed(Reference<TreeView>, TreeViewItem&) override
     {
         OpenSelected(ResumeMode::Offer);
@@ -773,6 +800,10 @@ class LearningModeWindow : public Window,
                 return true;
             case BTN_NOTES:
                 ShowNotes();
+                return true;
+            case BTN_POINTS:
+                GView::App::ShowLearningScoreDialog();
+                RefreshNow(); // GetScore refreshes the total score
                 return true;
             case BTN_WEEK_ORDER:
                 SwitchWeekOrder();
@@ -889,9 +920,26 @@ class LearningModeWindow : public Window,
         openButton->SetEnabled(Session().CanOpenItems() && !st.busy);
         submitButton->SetEnabled(Session().CanSubmit() && !st.busy);
         detailsButton->SetEnabled(Session().IsCatalogueLoaded());
+        pointsButton->SetEnabled(Session().IsCatalogueLoaded() && (active || st.state == Learning::SessionState::Legacy));
         // the Notes UI exists only while notes are on (absent object or 403 => hidden, spec §10.11)
-        notesButton->SetVisible(st.notes == Learning::NotesAvailability::Available);
+        const bool notesShown = st.notes == Learning::NotesAvailability::Available;
+        if (notesButton->HasFocus() && !notesShown)
+            tree->SetFocus(); // AppCUI keeps the focus on a hidden control
+        notesButton->SetVisible(notesShown);
         UpdateItemButtons();
+    }
+
+    // the visible buttons of the bottom row from the left, one column apart: a hidden one leaves no gap
+    void LayoutBottomRow()
+    {
+        int x = 1;
+        for (auto& b : bottomRow)
+        {
+            if (!b->IsVisible())
+                continue;
+            b->MoveTo(x, b->GetY());
+            x += b->GetWidth() + 1;
+        }
     }
 
     // Open with work / Open solution: for the selected problem, when the server keeps course work (spec §10.12)
@@ -908,6 +956,7 @@ class LearningModeWindow : public Window,
         openSolutionButton->SetVisible(shown);
         openWithWorkButton->SetEnabled(usable && problem && item->hasMe && item->me.workSavedAt != 0);
         openSolutionButton->SetEnabled(usable && problem && item->solutionAvailable);
+        LayoutBottomRow();
     }
 
     void ShowNotes()
@@ -2061,9 +2110,13 @@ void GView::App::ShowCourseQuickGuide()
                                        "   - Fold the weeks you are done with (Space on the week): they stay folded.\n"
                                        "     A folded week the teacher changed is marked [updated].\n"
                                        "   - Select a problem, then Open (Enter). Details shows its description.\n"
+                                       "   - Points shows your points per problem and week, solved or not (also\n"
+                                       "     Course > Score details).\n"
                                        "\n"
                                        "3. WORKING ON A PROBLEM\n"
                                        "   - F4 switches to the next view: press it until the disassembly is shown.\n"
+                                       "   - The REQ: line at the top of the disassembly is what the task asks:\n"
+                                       "     hover it to read all of it, click it (or press F9) for its window.\n"
                                        "   - Disassembly: Space follows a call or a jump, Ctrl+Q jumps back to\n"
                                        "     where you were (Ctrl+E forward again), N renames, C adds a comment,\n"
                                        "     F2 goes to the entry point, Ctrl+B shows the graph.\n"
@@ -2073,6 +2126,9 @@ void GView::App::ShowCourseQuickGuide()
                                        "\n"
                                        "4. THE COURSE MENU OF A PROBLEM (F12)\n"
                                        "   - Problem list: back to the list, the problem selected.\n"
+                                       "   - Task requirement: the description of the problem (also F9; the buffer\n"
+                                       "     and lexical views keep F9 for their own command).\n"
+                                       "   - Score details: your points per problem and week.\n"
                                        "   - Save work to course / Resume work from course (disassembly windows):\n"
                                        "     your names, comments and steps, kept on the course server.\n"
                                        "   - Compare with / Replay the teacher's solution, when it is published.\n"

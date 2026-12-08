@@ -192,7 +192,12 @@ namespace
                 item.me.solved           = GetBool(*me, "solved");
                 const int64 attempts     = GetInt(*me, "attempts");
                 item.me.attempts         = attempts < 0 ? 0 : static_cast<uint32>(std::min<int64>(attempts, UINT32_MAX));
-                item.me.pointsAwarded    = GetInt(*me, "pointsAwarded");
+                if (auto pa = me->find("pointsAwarded"); pa != me->end() && pa->is_number_integer())
+                {
+                    item.me.hasPointsAwarded = true;
+                    item.me.pointsAwarded    = std::clamp<int64>(GetInt(*me, "pointsAwarded"), 0, MAX_SCORE_POINTS);
+                }
+                item.me.solvedAt         = GetUInt(*me, "solvedAt");
                 item.me.firstDeliveredAt = GetUInt(*me, "firstDeliveredAt");
                 item.me.workSavedAt      = GetUInt(*me, "workSavedAt");
                 item.me.workRevision     = std::max<int64>(GetInt(*me, "workRevision"), 0);
@@ -1575,6 +1580,110 @@ Utils::GStatus ParseSubmitResponse(long httpStatus, BufferView body, SubmitResul
     {
         err.code = ErrorCode::Protocol;
         return Utils::GStatus::Error("malformed SubmitFlag response");
+    }
+}
+
+// ============================================================================ score details
+namespace
+{
+    int64 GetPoints(const json& j, const char* key, int64 lowest)
+    {
+        return std::clamp<int64>(GetInt(j, key), lowest, MAX_SCORE_POINTS);
+    }
+
+    // returns false if the entry must be dropped
+    bool ParseScoreItem(const json& j, ScoreItem& item)
+    {
+        if (!j.is_object())
+            return false;
+        auto nameIt = j.find("problem");
+        if (nameIt == j.end() || !nameIt->is_string() || !IsValidItemName(nameIt->get_ref<const std::string&>()))
+            return false;
+        item.problem = nameIt->get<std::string>();
+        item.title   = GetText(j, "title", MAX_TITLE_LENGTH, false);
+        if (item.title.empty())
+            item.title = item.problem;
+        if (auto w = j.find("week"); w != j.end() && (w->is_number_integer() || w->is_string()))
+            item.week = w->is_string() ? GetText(j, "week", MAX_ITEM_NAME_LENGTH, false) : std::to_string(GetInt(j, "week"));
+        item.weekTitle     = GetText(j, "weekTitle", MAX_TITLE_LENGTH, false);
+        item.pointsMax     = GetPoints(j, "pointsMax", 0);
+        item.pointsMin     = GetPoints(j, "pointsMin", 0);
+        item.pointsAwarded = GetPoints(j, "pointsAwarded", 0);
+        item.solved        = GetBool(j, "solved");
+        const int64 att    = GetInt(j, "attempts");
+        item.attempts      = att < 0 ? 0 : static_cast<uint32>(std::min<int64>(att, UINT32_MAX));
+        item.solvedAt      = GetUInt(j, "solvedAt");
+        return true;
+    }
+
+    bool ParseScoreAdjustment(const json& j, ScoreAdjustment& adj)
+    {
+        if (!j.is_object())
+            return false;
+        auto p = j.find("points");
+        if (p == j.end() || !p->is_number_integer())
+            return false;
+        adj.points = std::clamp<int64>(GetInt(j, "points"), -MAX_SCORE_POINTS, MAX_SCORE_POINTS);
+        adj.reason = GetText(j, "reason", MAX_ADJUSTMENT_REASON_LENGTH, false);
+        if (adj.reason.empty())
+            adj.reason = "Adjustment";
+        adj.at = GetUInt(j, "at");
+        return true;
+    }
+} // namespace
+
+Utils::GStatus ParseScoreResponse(BufferView body, ScoreReport& out)
+{
+    try
+    {
+        auto j = ParseJson(body);
+        if (!j.has_value() || !j->is_object())
+            return Utils::GStatus::Error("GetScore response is not a JSON object");
+        if (auto st = j->find("status"); st != j->end() && (!st->is_string() || st->get_ref<const std::string&>() != "ok"))
+            return Utils::GStatus::Error("GetScore status is not 'ok'");
+        auto totalIt = j->find("total");
+        if (totalIt == j->end() || !totalIt->is_number_integer())
+            return Utils::GStatus::Error("GetScore response lacks an integer 'total'");
+        auto itemsIt = j->find("items");
+        if (itemsIt == j->end() || !itemsIt->is_array())
+            return Utils::GStatus::Error("GetScore response lacks an 'items' array");
+
+        ScoreReport r;
+        r.total = std::clamp<int64>(GetInt(*j, "total"), -MAX_SCORE_TOTAL, MAX_SCORE_TOTAL);
+        std::vector<std::string> seen;
+        for (const auto& ij : *itemsIt)
+        {
+            ScoreItem item;
+            if (r.items.size() >= MAX_SCORE_ITEMS || !ParseScoreItem(ij, item) ||
+                std::find(seen.begin(), seen.end(), item.problem) != seen.end())
+            {
+                r.rejectedEntries++;
+                continue;
+            }
+            seen.push_back(item.problem);
+            r.items.push_back(std::move(item));
+        }
+        if (auto adjIt = j->find("adjustments"); adjIt != j->end() && !adjIt->is_null())
+        {
+            if (!adjIt->is_array())
+                return Utils::GStatus::Error("GetScore 'adjustments' is not an array");
+            for (const auto& aj : *adjIt)
+            {
+                ScoreAdjustment adj;
+                if (r.adjustments.size() >= MAX_SCORE_ADJUSTMENTS || !ParseScoreAdjustment(aj, adj))
+                {
+                    r.rejectedEntries++;
+                    continue;
+                }
+                r.adjustments.push_back(std::move(adj));
+            }
+        }
+        out = std::move(r);
+        return Utils::GStatus::Ok();
+    }
+    catch (...)
+    {
+        return Utils::GStatus::Error("malformed GetScore response");
     }
 }
 } // namespace GView::Security::Learning

@@ -106,6 +106,10 @@ Key                 Command (section)              What it does
                                                    connects with the saved connection string)
 ``F10``             ``LearningSubmitFlag``         Submit the flag of the student's task window
                     (``Keys.GView``)
+``F9``              ``LearningRequirement``        The requirement (description) of the problem of a task window, word
+                    (``Keys.GView``)               wrapped; ``F9``, ``Enter`` or ``Escape`` closes it. A viewer that uses the
+                                                   key keeps it (the buffer and lexical viewers): there the *Course* menu
+                                                   (``F12``) has *Task requirement*
 ``Alt+Left``        ``ReplayBack``                 Replay of a teacher's solution: one step back
                     (``Keys.View.Dissasm``)
 ``Alt+Right``       ``ReplayForward``              Replay: one step forward
@@ -114,6 +118,10 @@ Key                 Command (section)              What it does
 (none)              ``EditReplayJournal``          The replay journal editor of the disassembly view (also from the command
                     (``Keys.View.Dissasm``)        palette, ``Ctrl+P``)
 =================== ============================== ==============================================================================
+
+In the disassembly view of a task window the first row is the ``REQ:`` banner: the start of the requirement on one
+line. Hovering it shows all of it in a tooltip, a click opens the same window as ``F9``. The command bar shows
+``F9 Requirement`` only where ``F9`` opens it.
 
 The replay keys are on the command bar only in a window that plays a teacher's solution back. In such a window the
 characters ``[`` / ``]`` (one step back / forward) and ``{`` / ``}`` (to the start / end) do the same on every terminal,
@@ -130,7 +138,8 @@ as conflicts; a viewer key on the same key is still a conflict (the viewer handl
 themselves (full screen, show desktop).
 
 The **Course** menu of the menu bar (``Alt+U``) has the same commands without keys: *Problem list (server window)*,
-*Course commands of this task* (``F12`` in a task window) and *Submit flag* (``F10``). Closing the last window keeps GView
+*Course commands of this task* (``F12`` in a task window), *Task requirement* (``F9``), *Submit flag* (``F10``) and
+*Score details* (the *Points* button of the Learning window). Closing the last window keeps GView
 open on the empty desktop. ``Escape`` there closes GView; in Learning and Evaluation Mode (and always in the browser build)
 it asks first, and a second ``Escape`` answers *Cancel*. *File > Exit* (``Shift+Escape``) closes without asking.
 

@@ -3,6 +3,8 @@
 
 #include "Learning/LearningSession.hpp"
 #include "Learning/TaskFiles.hpp"
+#include "Learning/LearningFormat.hpp"
+#include "Learning/ScoreBreakdown.hpp"
 
 #include <catch.hpp>
 
@@ -3101,6 +3103,19 @@ TEST_CASE("Learning: end-to-end against the stub server (TLS, curl, Python crypt
     REQUIRE(s.Submit("w1_stack_var", SecureString("3"), SecureString("again"), cb).ok);
     REQUIRE(out.result.alreadySolved);
 
+    // score details: the points of the problem, and the server's full history (an archived week, an adjustment) that
+    // explains the whole total
+    REQUIRE(s.GetCatalogue().Find("w1_stack_var", true)->me.pointsAwarded == 100);
+    ScoreResult score;
+    REQUIRE(s.RequestScore([&](const ScoreResult& r) { score = r; }).ok);
+    INFO(score.status.message);
+    REQUIRE(score.status.ok);
+    REQUIRE(score.report.total == s.GetStatus().score);
+    REQUIRE(score.report.adjustments.size() == 1);
+    const auto details = BuildScoreBreakdown(s.GetCatalogue(), s.GetStatus().score, &score.report);
+    REQUIRE(details.other == 0);
+    REQUIRE(details.groups.size() == 3); // week 1, "No longer listed" (week 0), "Adjustments"
+
     // T6: a transport retry with the same clientSubmissionId is answered with duplicate:true and no new attempt
     ConnectionInfo ci;
     REQUIRE(ParseConnectionString(cs, false, ci).ok);
@@ -4947,4 +4962,634 @@ TEST_CASE("Learning: course work and solutions end-to-end against the stub serve
     }
     if (student)
         student->Shutdown();
+}
+
+// ------------------------------------------------------------------ text formatting (LearningFormat.hpp)
+namespace
+{
+// every line fits and no UTF-8 sequence is cut (a cut one would leave a continuation byte at the start or a lead byte at the end)
+void RequireWrapped(const std::vector<std::string>& lines, uint32 width)
+{
+    for (const auto& line : lines)
+    {
+        REQUIRE(Utf8Cells(line) <= width);
+        if (!line.empty())
+        {
+            REQUIRE((static_cast<unsigned char>(line.front()) & 0xC0) != 0x80);
+            REQUIRE((static_cast<unsigned char>(line.back()) & 0xC0) != 0xC0);
+        }
+    }
+}
+// the words of a text, in order
+std::vector<std::string> Words(std::string_view text)
+{
+    std::vector<std::string> words;
+    std::string word;
+    for (const char c : text)
+    {
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
+        {
+            if (!word.empty())
+                words.push_back(std::move(word));
+            word.clear();
+        }
+        else
+            word.push_back(c);
+    }
+    if (!word.empty())
+        words.push_back(std::move(word));
+    return words;
+}
+} // namespace
+
+TEST_CASE("WrapUtf8 wraps a bilingual requirement by words", "[learning][format]")
+{
+    constexpr std::string_view SAMPLE =
+          "Care este cea mai mare valoare initiala a primei variabile (ebp-4) pentru care, dupa terminarea buclei, a 2-a variabila (ebp-8) "
+          "va avea valoarea 6?\nWhat is the largest initial value of the first variable (ebp-4) for which, after the loop ends, the 2nd "
+          "variable (ebp-8) will have the value 6?";
+    for (const uint32 width : { 60u, 86u })
+    {
+        const auto lines = WrapUtf8(SAMPLE, width);
+        RequireWrapped(lines, width);
+        // no word is split or lost, and the two languages stay on lines of their own
+        std::string joined;
+        for (const auto& line : lines)
+            joined += line + " ";
+        REQUIRE(Words(joined) == Words(SAMPLE));
+        size_t english = 0;
+        while (english < lines.size() && lines[english].rfind("What is", 0) != 0)
+            english++;
+        REQUIRE(english < lines.size());
+        REQUIRE(lines[english - 1].find('?') != std::string::npos);
+        for (const auto& line : lines)
+        {
+            REQUIRE(line.find("  ") == std::string::npos);
+            REQUIRE((line.empty() || (line.front() != ' ' && line.back() != ' ')));
+        }
+    }
+    // 60 columns: the first line ends before the word that does not fit
+    const auto narrow = WrapUtf8(SAMPLE, 60);
+    REQUIRE(narrow[0] == "Care este cea mai mare valoare initiala a primei variabile");
+    REQUIRE(narrow.size() == 6);
+    const auto wide = WrapUtf8(SAMPLE, 86);
+    REQUIRE(wide.size() == 4);
+    REQUIRE(wide[0] == "Care este cea mai mare valoare initiala a primei variabile (ebp-4) pentru care, dupa");
+}
+
+TEST_CASE("WrapUtf8 counts code points and never cuts a UTF-8 sequence", "[learning][format]")
+{
+    // a, i, s, t with Romanian diacritics: 2 bytes each
+    const std::string text = "\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B \xC4\x83\xC3\xAE\xC8\x99\xC8\x9B \xC4\x83\xC3\xAE\xC8\x99\xC8\x9B";
+    REQUIRE(Utf8Cells(text) == 14);
+    REQUIRE(WrapUtf8(text, 14) == std::vector<std::string>{ text }); // fits: unchanged
+    const auto lines = WrapUtf8(text, 9);
+    REQUIRE(lines.size() == 2);
+    REQUIRE(lines[0] == "\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B \xC4\x83\xC3\xAE\xC8\x99\xC8\x9B");
+    REQUIRE(lines[1] == "\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B");
+    // a word longer than the width is split on code points
+    const auto split = WrapUtf8("\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B\xC4\x83\xC3\xAE\xC8\x99", 3);
+    RequireWrapped(split, 3);
+    REQUIRE(split == std::vector<std::string>{ "\xC4\x83\xC3\xAE\xC8\x99", "\xC8\x9B\xC4\x83\xC3\xAE", "\xC8\x99" });
+}
+
+TEST_CASE("WrapUtf8 edge cases", "[learning][format]")
+{
+    // empty text: no line; empty lines and paragraph breaks stay
+    REQUIRE(WrapUtf8("", 10).empty());
+    REQUIRE(WrapUtf8("a\n\nb", 10) == std::vector<std::string>{ "a", "", "b" });
+    REQUIRE(WrapUtf8("a\n", 10) == std::vector<std::string>{ "a", "" });
+    // \r\n and a lone \r are breaks, a tab is a space
+    REQUIRE(WrapUtf8("one\r\ntwo\rthree", 10) == std::vector<std::string>{ "one", "two", "three" });
+    REQUIRE(WrapUtf8("a\tb", 10) == std::vector<std::string>{ "a b" });
+    // a line that fits exactly is kept, one more cell breaks it
+    REQUIRE(WrapUtf8("abcde fghij", 11) == std::vector<std::string>{ "abcde fghij" });
+    REQUIRE(WrapUtf8("abcde fghij", 10) == std::vector<std::string>{ "abcde", "fghij" });
+    REQUIRE(WrapUtf8("abcde fghij", 5) == std::vector<std::string>{ "abcde", "fghij" });
+    // a line that fits keeps its spaces (the hand-made layout of the quick guide); the indentation of a long paragraph stays
+    REQUIRE(WrapUtf8("   - a  b", 20) == std::vector<std::string>{ "   - a  b" });
+    REQUIRE(WrapUtf8("   - one two three", 12) == std::vector<std::string>{ "   - one two", "three" });
+    // a long word after other words: the words before it stay on their line, its end goes on with the next word
+    REQUIRE(WrapUtf8("ab abcdefghij c", 4) == std::vector<std::string>{ "ab", "abcd", "efgh", "ij c" });
+    // spaces only: an empty line
+    REQUIRE(WrapUtf8("          ", 4) == std::vector<std::string>{ "" });
+    // width 1: one character per line; width 0: only the breaks (no endless loop)
+    REQUIRE(WrapUtf8("ab c", 1) == std::vector<std::string>{ "a", "b", "c" });
+    REQUIRE(WrapUtf8("ab c\nd", 0) == std::vector<std::string>{ "ab c", "d" });
+    REQUIRE(JoinLines({ "a", "", "b" }) == "a\n\nb");
+    REQUIRE(JoinLines({}).empty());
+}
+
+TEST_CASE("FlattenToLine puts a text on one line", "[learning][format]")
+{
+    REQUIRE(FlattenToLine("") == "");
+    REQUIRE(FlattenToLine(" \r\n\t ") == "");
+    REQUIRE(FlattenToLine("  Ce valoare?\r\nWhat value?\n\n\tLast  line  ") == "Ce valoare? What value? Last line");
+    REQUIRE(FlattenToLine("\xC8\x99i\n\xC8\x9B") == "\xC8\x99i \xC8\x9B");
+}
+
+TEST_CASE("RequirementBannerText fits the REQ: banner", "[learning][format]")
+{
+    REQUIRE(REQUIREMENT_BANNER_PREFIX == " REQ: ");
+    // fits: unchanged (exactly the width too)
+    REQUIRE(RequirementBannerText("abc", 20) == "abc");
+    REQUIRE(RequirementBannerText("abcdefghij", 16) == "abcdefghij");
+    // one cell too long: cut with "..."
+    REQUIRE(RequirementBannerText("abcdefghijk", 16) == "abcdefg...");
+    // no space before the dots
+    REQUIRE(RequirementBannerText("abcdef ghijk", 16) == "abcdef...");
+    // code points, never a cut UTF-8 sequence
+    const std::string diacritics = "\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B\xC4\x83\xC3\xAE\xC8\x99\xC8\x9B";
+    REQUIRE(RequirementBannerText(diacritics, 12) == "\xC4\x83\xC3\xAE\xC8\x99...");
+    // too narrow: the dots only, then nothing
+    REQUIRE(RequirementBannerText("abcdef", 9) == "...");
+    REQUIRE(RequirementBannerText("abcdef", 8) == "..");
+    REQUIRE(RequirementBannerText("abcdef", 6) == "");
+    REQUIRE(RequirementBannerText("abcdef", 0) == "");
+    REQUIRE(RequirementBannerText("", 40) == "");
+}
+
+// ======================================================================== score details (optional GetScore)
+namespace
+{
+ScoreReport ParseScoreOk(std::string_view body)
+{
+    ScoreReport r;
+    const auto st = ParseScoreResponse(BufferView(body), r);
+    INFO(st.message);
+    REQUIRE(st.ok);
+    return r;
+}
+
+CatalogueItem ScoreProblem(std::string name, std::string title, int64 pointsMax, int64 pointsCurrent)
+{
+    CatalogueItem item;
+    item.kind          = ItemKind::Problem;
+    item.name          = std::move(name);
+    item.title         = std::move(title);
+    item.pointsMax     = pointsMax;
+    item.pointsCurrent = pointsCurrent;
+    return item;
+}
+
+// week 1: p1 solved (90 points reported), p2 attempted, p3 not started; week 2: p4 solved by an older server (no
+// pointsAwarded); week 3: resources only
+Catalogue ScoreCatalogue()
+{
+    Catalogue cat;
+    Week w1;
+    w1.id    = 1;
+    w1.name  = "Week 1";
+    w1.title = "Getting started";
+    auto p1  = ScoreProblem("p1", "Stack variables", 100, 80);
+    p1.hasMe = true;
+    p1.me.solved           = true;
+    p1.me.attempts         = 2;
+    p1.me.pointsAwarded    = 90;
+    p1.me.hasPointsAwarded = true;
+    auto p2                = ScoreProblem("p2", "", 50, 40);
+    p2.hasMe               = true;
+    p2.me.attempts         = 3;
+    p2.me.hasPointsAwarded = true;
+    w1.problems            = { p1, p2, ScoreProblem("p3", "Not touched", 30, 30) };
+    Week w2;
+    w2.id   = 2;
+    w2.name = "Week 2";
+    auto p4 = ScoreProblem("p4", "Old server", 20, 20);
+    p4.hasMe       = true;
+    p4.me.solved   = true;
+    p4.me.attempts = 1;
+    w2.problems    = { p4 };
+    Week w3;
+    w3.id   = 3;
+    w3.name = "Week 3";
+    CatalogueItem link;
+    link.kind = ItemKind::ResourceLink;
+    link.name = "w3_link";
+    w3.resources = { link };
+    cat.weeks    = { w1, w2, w3 };
+    return cat;
+}
+
+constexpr std::string_view SCORE_REPORT = R"JSON({
+  "status": "ok", "total": 160, "futureField": {"x": 1},
+  "items": [
+    { "problem": "p1", "title": "Stack variables", "week": "w01", "weekTitle": "Week 1", "pointsMax": 100, "pointsMin": 30,
+      "pointsAwarded": 95, "solved": true, "attempts": 2, "solvedAt": 1759400000, "extra": [1, 2] },
+    { "problem": "p9", "title": "Loop bound", "week": 3, "weekTitle": "Week 0 - Warm-up", "pointsMax": 40,
+      "pointsAwarded": 40, "solved": true, "attempts": 1 },
+    { "problem": "p4", "pointsMax": 20, "pointsAwarded": 20, "solved": true, "attempts": 1 },
+    { "problem": "p2", "pointsMax": 50, "pointsAwarded": 0, "solved": false, "attempts": 3 }
+  ],
+  "adjustments": [
+    { "reason": "Bonus: lab activity", "points": 10, "at": 1759400000 },
+    { "reason": "Late submission", "points": -5 }
+  ]
+})JSON";
+} // namespace
+
+TEST_CASE("Learning: catalogue me.pointsAwarded and me.solvedAt", "[learning][score]")
+{
+    Catalogue cat;
+    REQUIRE(ParseWeeks(BufferView(std::string_view(R"({"weeks":[{"id":1,"problems":[
+        {"name":"a","pointsMax":10,"me":{"solved":true,"attempts":1,"pointsAwarded":7,"solvedAt":1759400000}},
+        {"name":"b","pointsMax":10,"me":{"solved":true,"attempts":1}},
+        {"name":"c","pointsMax":10,"me":{"solved":true,"pointsAwarded":"7"}},
+        {"name":"d","pointsMax":10,"me":{"solved":true,"pointsAwarded":-4}},
+        {"name":"e","pointsMax":10,"me":{"solved":true,"pointsAwarded":99999999999999}}]}]})")),
+                       cat)
+                  .ok);
+    const auto& p = cat.weeks[0].problems;
+    REQUIRE(p.size() == 5);
+    REQUIRE(p[0].me.hasPointsAwarded);
+    REQUIRE(p[0].me.pointsAwarded == 7);
+    REQUIRE(p[0].me.solvedAt == 1759400000);
+    REQUIRE_FALSE(p[1].me.hasPointsAwarded); // an older server: the points of a solved problem are unknown
+    REQUIRE(p[1].me.solvedAt == 0);
+    REQUIRE_FALSE(p[2].me.hasPointsAwarded); // not an integer: as absent
+    REQUIRE(p[3].me.hasPointsAwarded);
+    REQUIRE(p[3].me.pointsAwarded == 0); // clamped
+    REQUIRE(p[4].me.pointsAwarded == MAX_SCORE_POINTS);
+}
+
+TEST_CASE("Learning: GetScore response parsing", "[learning][score]")
+{
+    const auto r = ParseScoreOk(SCORE_REPORT);
+    REQUIRE(r.total == 160);
+    REQUIRE(r.rejectedEntries == 0);
+    REQUIRE(r.items.size() == 4);
+    REQUIRE(r.items[0].problem == "p1");
+    REQUIRE(r.items[0].week == "w01");
+    REQUIRE(r.items[0].weekTitle == "Week 1");
+    REQUIRE(r.items[0].pointsMax == 100);
+    REQUIRE(r.items[0].pointsMin == 30);
+    REQUIRE(r.items[0].pointsAwarded == 95);
+    REQUIRE(r.items[0].solved);
+    REQUIRE(r.items[0].attempts == 2);
+    REQUIRE(r.items[0].solvedAt == 1759400000);
+    REQUIRE(r.items[1].week == "3"); // an integer week id
+    REQUIRE(r.items[2].title == "p4"); // no title: the name
+    REQUIRE(r.items[2].week.empty());
+    REQUIRE(r.adjustments.size() == 2);
+    REQUIRE(r.adjustments[0].reason == "Bonus: lab activity");
+    REQUIRE(r.adjustments[0].points == 10);
+    REQUIRE(r.adjustments[0].at == 1759400000);
+    REQUIRE(r.adjustments[1].points == -5);
+    REQUIRE(r.adjustments[1].at == 0);
+
+    // adjustments are optional; items may be empty
+    const auto empty = ParseScoreOk(R"({"total":0,"items":[]})");
+    REQUIRE(empty.items.empty());
+    REQUIRE(empty.adjustments.empty());
+    REQUIRE(ParseScoreOk(R"({"status":"ok","total":5,"items":[],"adjustments":null})").total == 5);
+
+    // refused: what the client can not rely on
+    for (std::string_view bad : { std::string_view(""), std::string_view("not json"), std::string_view("[]"),
+                                  std::string_view(R"({"items":[]})"), std::string_view(R"({"total":"10","items":[]})"),
+                                  std::string_view(R"({"total":1.5,"items":[]})"), std::string_view(R"({"total":10})"),
+                                  std::string_view(R"({"total":10,"items":{}})"), std::string_view(R"({"status":"error","total":10,"items":[]})"),
+                                  std::string_view(R"({"total":10,"items":[],"adjustments":{}})") })
+    {
+        INFO(bad);
+        ScoreReport out;
+        out.total = 77;
+        REQUIRE_FALSE(ParseScoreResponse(BufferView(bad), out).ok);
+        REQUIRE(out.total == 77); // untouched
+    }
+}
+
+TEST_CASE("Learning: hostile GetScore response", "[learning][score]")
+{
+    json j;
+    j["status"] = "ok";
+    j["total"]  = 99999999999999999LL;
+    j["items"]  = json::array();
+    j["items"].push_back({ { "problem", "../etc/passwd" }, { "solved", true } });
+    j["items"].push_back({ { "problem", 5 } });
+    j["items"].push_back("p1");
+    j["items"].push_back({ { "title", "no name" } });
+    j["items"].push_back({ { "problem", "ok_1" },
+                           { "title", "\x01\x1b[31m" + std::string(5000, 'T') },
+                           { "weekTitle", "Week\nwith\tcontrols\x07" },
+                           { "week", json::array({ 1 }) },
+                           { "pointsMax", -10 },
+                           { "pointsAwarded", 99999999999999LL },
+                           { "attempts", -3 },
+                           { "solved", "yes" } });
+    j["items"].push_back({ { "problem", "ok_1" }, { "pointsAwarded", 1 } }); // repeated: the first one counts
+    for (int i = 0; i < 2100; i++)
+        j["items"].push_back({ { "problem", "bulk_" + std::to_string(i) }, { "attempts", 1 } });
+    j["adjustments"] = json::array();
+    j["adjustments"].push_back({ { "reason", "no points" } });
+    j["adjustments"].push_back({ { "reason", "text points" }, { "points", "5" } });
+    j["adjustments"].push_back({ { "points", -99999999999999LL } });
+    j["adjustments"].push_back({ { "reason", std::string(1000, 'r') }, { "points", 3 } });
+    for (int i = 0; i < 600; i++)
+        j["adjustments"].push_back({ { "reason", "bulk" }, { "points", 1 } });
+
+    const auto r = ParseScoreOk(j.dump());
+    REQUIRE(r.total == MAX_SCORE_TOTAL);
+    REQUIRE(r.items.size() == MAX_SCORE_ITEMS);
+    const auto& first = r.items[0];
+    REQUIRE(first.problem == "ok_1");
+    REQUIRE(first.title.size() <= MAX_TITLE_LENGTH);
+    REQUIRE(first.title.find('\x1b') == std::string::npos);
+    REQUIRE(first.title.find('\x01') == std::string::npos);
+    REQUIRE(first.weekTitle.find('\n') == std::string::npos);
+    REQUIRE(first.weekTitle.find('\x07') == std::string::npos);
+    REQUIRE(first.week.empty()); // neither a string nor an integer
+    REQUIRE(first.pointsMax == 0);
+    REQUIRE(first.pointsAwarded == MAX_SCORE_POINTS);
+    REQUIRE(first.attempts == 0);
+    REQUIRE_FALSE(first.solved);
+    REQUIRE(r.items.back().problem == "bulk_1998");
+    REQUIRE(r.adjustments.size() == MAX_SCORE_ADJUSTMENTS);
+    REQUIRE(r.adjustments[0].reason == "Adjustment"); // no reason
+    REQUIRE(r.adjustments[0].points == -MAX_SCORE_POINTS);
+    REQUIRE(r.adjustments[1].reason.size() == MAX_ADJUSTMENT_REASON_LENGTH);
+    // 4 malformed items + 1 repeated + 101 beyond the cap; 2 malformed adjustments + 102 beyond the cap
+    REQUIRE(r.rejectedEntries == 4 + 1 + 101 + 2 + 102);
+
+    // whatever the report says, the breakdown never overflows and still adds up
+    const auto b = BuildScoreBreakdown(ScoreCatalogue(), 0, &r);
+    REQUIRE(b.total == MAX_SCORE_TOTAL);
+    REQUIRE(b.other == b.total - (b.awarded + b.adjustments));
+    REQUIRE(b.rejectedEntries == r.rejectedEntries);
+    const auto lines = ScoreSummaryLines(b);
+    REQUIRE(lines.back().find("ignored") != std::string::npos);
+}
+
+TEST_CASE("Learning: score breakdown from the catalogue only", "[learning][score]")
+{
+    const auto b = BuildScoreBreakdown(ScoreCatalogue(), 120, nullptr);
+    REQUIRE_FALSE(b.fromReport);
+    REQUIRE(b.total == 120);
+    REQUIRE(b.groups.size() == 2); // week 3 has no problems
+    const auto& w1 = b.groups[0];
+    REQUIRE(w1.kind == ScoreGroupKind::Week);
+    REQUIRE(w1.title == "Week 1 - Getting started");
+    REQUIRE(w1.problems.size() == 3);
+    REQUIRE(w1.solved == 1);
+    REQUIRE(w1.awarded == 90);
+    REQUIRE(w1.pointsMax == 180);
+    REQUIRE(ScoreGroupCaption(w1) == "Week 1 - Getting started: 1 of 3 solved, 90 of 180 points");
+
+    const auto& p1 = w1.problems[0];
+    REQUIRE(p1.progress == ProblemProgress::Solved);
+    REQUIRE(p1.attempts == 2);
+    REQUIRE(p1.awarded == 90);
+    REQUIRE_FALSE(p1.worthNow.has_value()); // solved: nothing more to win
+    const auto& p2 = w1.problems[1];
+    REQUIRE(p2.title == "p2"); // no title: the name
+    REQUIRE(p2.progress == ProblemProgress::Attempted);
+    REQUIRE(p2.attempts == 3);
+    REQUIRE(p2.awarded == 0);
+    REQUIRE(p2.worthNow == 40);
+    const auto& p3 = w1.problems[2];
+    REQUIRE(p3.progress == ProblemProgress::NotStarted);
+    REQUIRE(p3.attempts == 0);
+    REQUIRE(p3.awarded == 0);
+    REQUIRE(p3.worthNow == 30);
+    REQUIRE(ProblemProgressName(p3.progress) == "Not started");
+
+    REQUIRE(b.problems == 4);
+    REQUIRE(b.solved == 2);
+    REQUIRE(b.awarded == 90);
+    REQUIRE(b.pointsMax == 200);
+    REQUIRE(b.adjustmentCount == 0);
+    // 120 - 90: p4 (points not reported), and whatever the visible weeks do not show
+    REQUIRE(b.other == 30);
+}
+
+TEST_CASE("Learning: score breakdown of a solved problem without pointsAwarded", "[learning][score]")
+{
+    const auto b  = BuildScoreBreakdown(ScoreCatalogue(), 110, nullptr);
+    const auto& w2 = b.groups[1];
+    REQUIRE(w2.title == "Week 2");
+    REQUIRE(w2.problems[0].progress == ProblemProgress::Solved);
+    REQUIRE_FALSE(w2.problems[0].awarded.has_value()); // unknown, not 0
+    REQUIRE(w2.unknownSolved == 1);
+    REQUIRE(ScoreGroupCaption(w2) == "Week 2: 1 of 1 solved, 0 of 20 points (+ unknown)");
+    REQUIRE(b.unknownSolved == 1);
+    REQUIRE(b.other == 20);
+    const auto lines = ScoreSummaryLines(b);
+    REQUIRE(lines.size() == 3);
+    REQUIRE(lines[0] == "Total score: 110    Solved: 2 of 4 problems");
+    REQUIRE(lines[1] == "Points from the problems above: 90 of 200 (1 solved problem without the points reported)");
+    REQUIRE(lines[2].rfind("Other points: +20 - the points of the solved problems above", 0) == 0);
+
+    // all explained: no Other line
+    const auto exact = BuildScoreBreakdown(ScoreCatalogue(), 90, nullptr);
+    REQUIRE(exact.other == 0);
+    REQUIRE(ScoreSummaryLines(exact).size() == 2);
+}
+
+TEST_CASE("Learning: score breakdown with the server's report", "[learning][score]")
+{
+    const auto report = ParseScoreOk(SCORE_REPORT);
+    const auto b      = BuildScoreBreakdown(ScoreCatalogue(), 120, &report);
+    REQUIRE(b.fromReport);
+    REQUIRE(b.total == 160); // the report's total wins over the score of the connect
+    REQUIRE(b.groups.size() == 4);
+    REQUIRE(b.groups[0].kind == ScoreGroupKind::Week);
+    REQUIRE(b.groups[1].kind == ScoreGroupKind::Week);
+    REQUIRE(b.groups[2].kind == ScoreGroupKind::NoLongerListed);
+    REQUIRE(b.groups[3].kind == ScoreGroupKind::Adjustments);
+
+    // the report overrides the catalogue's "me" data; the catalogue keeps the title
+    const auto& p1 = b.groups[0].problems[0];
+    REQUIRE(p1.title == "Stack variables");
+    REQUIRE(p1.awarded == 95);
+    const auto& p4 = b.groups[1].problems[0];
+    REQUIRE(p4.awarded == 20);
+    REQUIRE(b.groups[1].unknownSolved == 0);
+    // p3 is not in the report: not started, as the catalogue says
+    REQUIRE(b.groups[0].problems[2].progress == ProblemProgress::NotStarted);
+
+    // a week no longer visible
+    const auto& hidden = b.groups[2];
+    REQUIRE(hidden.title == "No longer listed");
+    REQUIRE(hidden.problems.size() == 1);
+    REQUIRE(hidden.problems[0].name == "p9");
+    REQUIRE(hidden.problems[0].title == "Week 0 - Warm-up: Loop bound");
+    REQUIRE(hidden.problems[0].awarded == 40);
+    REQUIRE_FALSE(hidden.problems[0].worthNow.has_value());
+    REQUIRE(ScoreGroupCaption(hidden) == "No longer listed: 1 of 1 solved, 40 of 40 points");
+
+    // adjustments, a negative one included
+    const auto& adj = b.groups[3];
+    REQUIRE(adj.adjustments.size() == 2);
+    REQUIRE(adj.awarded == 5);
+    REQUIRE(ScoreGroupCaption(adj) == "Adjustments: +5");
+    REQUIRE(FormatSignedPoints(-5) == "-5");
+    REQUIRE(FormatSignedPoints(0) == "0");
+
+    REQUIRE(b.problems == 5);
+    REQUIRE(b.solved == 3);
+    REQUIRE(b.awarded == 155);
+    REQUIRE(b.pointsMax == 240);
+    REQUIRE(b.adjustments == 5);
+    REQUIRE(b.adjustmentCount == 2);
+    REQUIRE(b.other == 0);
+    const auto lines = ScoreSummaryLines(b);
+    REQUIRE(lines.size() == 2);
+    REQUIRE(lines[0] == "Total score: 160    Solved: 3 of 5 problems");
+    REQUIRE(lines[1] == "Points from the problems above: 155 of 240    Adjustments: +5");
+}
+
+TEST_CASE("Learning: score breakdown with a total the report does not explain", "[learning][score]")
+{
+    auto report  = ParseScoreOk(SCORE_REPORT);
+    report.total = 170;
+    auto b       = BuildScoreBreakdown(ScoreCatalogue(), 0, &report);
+    REQUIRE(b.other == 10);
+    auto lines = ScoreSummaryLines(b);
+    REQUIRE(lines.size() == 3);
+    REQUIRE(lines[2].rfind("Other points: +10 - counted by the course server", 0) == 0);
+
+    report.total = 150;
+    b            = BuildScoreBreakdown(ScoreCatalogue(), 0, &report);
+    REQUIRE(b.other == -10);
+    REQUIRE(ScoreSummaryLines(b)[2].rfind("Other points: -10", 0) == 0);
+
+    // an empty catalogue: everything comes from the report
+    b = BuildScoreBreakdown(Catalogue{}, 0, &report);
+    REQUIRE(b.groups.size() == 2);
+    REQUIRE(b.groups[0].problems.size() == 4);
+}
+
+TEST_CASE("Learning: GetScore in the session", "[learning][score][session]")
+{
+    SessionFixture fx;
+    fx.ServePolicy(BuildPolicy({}));
+    REQUIRE(fx.session->GetScoreAvailability() == ScoreAvailability::Unavailable); // not connected
+    ScoreResult got;
+    int calls = 0;
+    const auto cb = [&](const ScoreResult& r) {
+        got = r;
+        calls++;
+    };
+    REQUIRE_FALSE(fx.session->RequestScore(cb).ok);
+    REQUIRE(fx.Connect().ok);
+    auto& s = *fx.session;
+
+    SECTION("supported")
+    {
+        fx.transport->routes["/GView/GetScore"] = [](const HttpRequest&) { return Response(200, SCORE_REPORT); };
+        REQUIRE(s.GetScoreAvailability() == ScoreAvailability::Available);
+        REQUIRE(s.RequestScore(cb).ok);
+        REQUIRE(calls == 1);
+        REQUIRE(got.status.ok);
+        REQUIRE(got.report.items.size() == 4);
+        REQUIRE(fx.transport->LastBody("/GView/GetScore") == "{}");
+        REQUIRE(s.GetStatus().score == 160); // the total refreshes the score of the connect (120)
+        REQUIRE(s.RequestScore(cb).ok); // asked again each time
+        REQUIRE(fx.transport->Count("/GView/GetScore") == 2);
+    }
+    for (const long status : { 404L, 405L })
+    {
+        DYNAMIC_SECTION("not supported: " << status)
+        {
+            fx.transport->routes["/GView/GetScore"] = [status](const HttpRequest&) { return ErrorResponse(status, "NOT_FOUND"); };
+            REQUIRE(s.RequestScore(cb).ok);
+            REQUIRE(calls == 1);
+            REQUIRE_FALSE(got.status.ok);
+            REQUIRE(got.notSupported);
+            REQUIRE(s.GetStatus().score == 120);
+            // remembered: the next request does not reach the server
+            REQUIRE(s.GetScoreAvailability() == ScoreAvailability::NotSupported);
+            REQUIRE_FALSE(s.RequestScore(cb).ok);
+            REQUIRE(calls == 1);
+            REQUIRE(fx.transport->Count("/GView/GetScore") == 1);
+            // a new connect asks again (the server may have been updated)
+            REQUIRE(fx.Connect().ok);
+            REQUIRE(s.GetScoreAvailability() == ScoreAvailability::Available);
+        }
+    }
+    SECTION("other failures are not remembered")
+    {
+        fx.transport->routes["/GView/GetScore"] = [](const HttpRequest&) { return ErrorResponse(503, "SERVER_ERROR"); };
+        REQUIRE(s.RequestScore(cb).ok);
+        REQUIRE_FALSE(got.status.ok);
+        REQUIRE_FALSE(got.notSupported);
+        REQUIRE(s.GetScoreAvailability() == ScoreAvailability::Available);
+        fx.transport->routes["/GView/GetScore"] = [](const HttpRequest&) { return Response(200, R"({"status":"ok","items":[]})"); };
+        REQUIRE(s.RequestScore(cb).ok);
+        REQUIRE_FALSE(got.status.ok); // no total
+        REQUIRE(got.error.code == ErrorCode::Protocol);
+        REQUIRE(s.GetStatus().score == 120);
+    }
+    SECTION("expired policy")
+    {
+        fx.transport->routes["/GView/GetScore"] = [](const HttpRequest&) { return ErrorResponse(403, "POLICY_EXPIRED"); };
+        REQUIRE(s.RequestScore(cb).ok);
+        REQUIRE_FALSE(got.status.ok);
+        REQUIRE(s.GetState() == SessionState::Expired);
+        REQUIRE(s.GetScoreAvailability() == ScoreAvailability::Unavailable);
+        REQUIRE_FALSE(s.RequestScore(cb).ok);
+        REQUIRE(fx.transport->Count("/GView/GetScore") == 1);
+    }
+    SECTION("ended session")
+    {
+        REQUIRE(s.EndSession("user").ok);
+        REQUIRE(s.GetScoreAvailability() == ScoreAvailability::Unavailable);
+        REQUIRE_FALSE(s.RequestScore(cb).ok);
+        REQUIRE(fx.transport->Count("/GView/GetScore") == 0);
+    }
+}
+
+TEST_CASE("Learning: GetScore is never asked of a legacy server", "[learning][score][session]")
+{
+    SessionFixture fx;
+    fx.transport->routes["/GView/"]         = [](const HttpRequest&) { return Response(200, ""); };
+    fx.transport->routes["/GView/GetScore"] = [](const HttpRequest&) { return Response(200, SCORE_REPORT); };
+    REQUIRE(fx.Connect().ok);
+    REQUIRE(fx.session->GetState() == SessionState::Legacy);
+    REQUIRE(fx.session->GetScoreAvailability() == ScoreAvailability::NotSupported);
+    REQUIRE_FALSE(fx.session->RequestScore([](const ScoreResult&) { FAIL("not called"); }).ok);
+    REQUIRE(fx.transport->Count("/GView/GetScore") == 0);
+}
+
+TEST_CASE("Learning: a first correct answer records the points of the problem", "[learning][score][session]")
+{
+    SessionFixture fx;
+    fx.ServePolicy(BuildPolicy({}));
+    REQUIRE(fx.Connect().ok);
+    auto& s = *fx.session;
+    fx.transport->routes["/GView/GetWeeks"] = [](const HttpRequest&) { return Response(200, WeeksFixture()); };
+    REQUIRE(s.RefreshCatalogue(nullptr).ok);
+    const auto me = [&]() { return s.GetCatalogue().Find("w1_stack_var", true)->me; };
+    REQUIRE(me().hasPointsAwarded); // the fixture sends pointsAwarded: 0
+    REQUIRE(me().pointsAwarded == 0);
+
+    std::string answer;
+    fx.transport->routes["/GView/SubmitFlag"] = [&](const HttpRequest&) { return Response(200, answer); };
+    SubmitOutcome out;
+    const auto cb = [&](const SubmitOutcome& o) { out = o; };
+
+    // a wrong answer: attempts only
+    answer = R"({"status":"ok","correct":false,"points":0,"attempts":3,"alreadySolved":false,"duplicate":false,"totalScore":120})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("1"), SecureString("x"), cb).ok);
+    REQUIRE(out.status.ok);
+    REQUIRE(me().attempts == 3);
+    REQUIRE(me().pointsAwarded == 0);
+
+    // a duplicate of a correct answer (a resent submission) does not set the points
+    answer = R"({"status":"ok","correct":true,"points":85,"attempts":4,"alreadySolved":false,"duplicate":true,"totalScore":205})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("2"), SecureString("x"), cb).ok);
+    REQUIRE(me().solved);
+    REQUIRE(me().pointsAwarded == 0);
+
+    // the first correct answer
+    answer = R"({"status":"ok","correct":true,"points":85,"attempts":4,"alreadySolved":false,"duplicate":false,"totalScore":205})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("3"), SecureString("x"), cb).ok);
+    REQUIRE(me().hasPointsAwarded);
+    REQUIRE(me().pointsAwarded == 85);
+    REQUIRE(s.GetStatus().score == 205);
+
+    // already solved: the points stay those of the first answer
+    answer = R"({"status":"ok","correct":true,"points":0,"attempts":5,"alreadySolved":true,"duplicate":false,"totalScore":205})";
+    REQUIRE(s.Submit("w1_stack_var", SecureString("4"), SecureString("x"), cb).ok);
+    REQUIRE(me().pointsAwarded == 85);
+    REQUIRE(me().attempts == 5);
 }

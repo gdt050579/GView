@@ -7,6 +7,7 @@
 #include "DissasmRtti.hpp"
 #include "DissasmReplayRecorder.hpp"
 #include "DissasmReplayController.hpp"
+#include "Learning/LearningFormat.hpp"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1571,8 +1572,10 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
     // else
     //     renderer.Clear(' ', config.Colors.Inactive);
 
-    if (Layout.textSize == 0)
+    if (Layout.textSize == 0) {
+        PaintRequirementBanner(renderer);
         return;
+    }
 
     if (Cursor.hasMovedView) {
         for (const auto& zone : asmData.zonesToClear)
@@ -1615,6 +1618,31 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
             renderer.WriteSpecialCharacter(bullet.x, bullet.y, SpecialChars::CircleFilled, bullet.color);
     }
     PaintNavigationBand(renderer);
+    PaintRequirementBanner(renderer);
+}
+
+void Instance::LoadRequirement()
+{
+    std::string title, description;
+    if (!GView::Security::Learning::Hooks::GetTaskRequirement(obj.operator->(), title, description))
+        description.clear();
+    requirementLine = GView::Security::Learning::FlattenToLine(description);
+    requirementFull = requirementLine.empty() ? std::string() : std::move(description);
+}
+
+void Instance::PaintRequirementBanner(AppCUI::Graphics::Renderer& renderer)
+{
+    if (requirementLine.empty() || GetWidth() <= 0)
+        return;
+    namespace L       = GView::Security::Learning;
+    const auto width  = static_cast<uint32>(GetWidth());
+    const auto text   = L::RequirementBannerText(requirementLine, width);
+    const auto prefix = L::REQUIREMENT_BANNER_PREFIX;
+    renderer.FillHorizontalLineSize(0, 0, width, ' ', ColorMan.Colors.Normal);
+    renderer.WriteSingleLineText(0, 0, prefix, ColorMan.Colors.Normal);
+    // UTF-8: a plain string would be shown byte per cell
+    const std::u8string_view u8text(reinterpret_cast<const char8_t*>(text.data()), text.size());
+    renderer.WriteSingleLineText(static_cast<int>(prefix.size()), 0, u8text, ColorMan.Colors.AsmLocalVariableColor);
 }
 
 AppCUI::Graphics::Color GView::View::DissasmViewer::GetDissasmBandColor(uint8 cell)
@@ -1826,6 +1854,7 @@ void Instance::OnStart()
     }
     if (IsReadOnlyRole())
         replay->Suspend(true); // nothing of a solution window is recorded
+    LoadRequirement();
 
     this->RecomputeDissasmLayout();
     this->RecomputeDissasmZones();
@@ -2593,6 +2622,8 @@ LinePosition Instance::CursorDissasm::ToLinePosition() const
 void Instance::OnFocus()
 {
     ColorMan.OnGainedFocus();
+    // the catalogue changes only while the course window (modal) is shown: it is read again when the view gets the focus back
+    LoadRequirement();
 }
 
 void Instance::RegisterThemeColors()

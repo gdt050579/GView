@@ -591,6 +591,7 @@ namespace App
         constexpr int AVAILABLE_KEYS    = 110002;
         constexpr int SHOW_TUTORIAL     = 110003;
         constexpr int COURSE_GUIDE      = 110004; // the quick guide of Learning and Evaluation Mode
+        constexpr int COURSE_SCORE      = 110005; // the score details of Learning and Evaluation Mode
 
         constexpr int OPEN_FILE         = 120000;
         constexpr int OPEN_FOLDER       = 120001;
@@ -619,6 +620,7 @@ namespace App
         constexpr int CMD_LEARNING_SUBMIT_FLAG  = 30012353;
         constexpr int CMD_LEARNING_COURSE_MENU  = 30012354;
         constexpr int CMD_HDF                   = 30012355;
+        constexpr int CMD_LEARNING_REQUIREMENT  = 30012356;
 
         using KF = GView::KeyboardControlFlags;
         // GView (window level) keys. `inline` -> one object shared by every translation unit (the key bindings
@@ -653,13 +655,18 @@ namespace App
             "Course commands of a learning task window (save, resume, solution); with no window opened: the course server window",
             CMD_LEARNING_COURSE_MENU
         };
+        // the requirement (description) of the problem of a window of the course; unlike the two keys above it yields to a focused
+        // viewer that uses the same key (F9: the buffer and lexical viewers): there the Course menu (F12) has it
+        inline GView::KeyboardControl INSTANCE_LEARNING_REQUIREMENT = {
+            Input::Key::F9, "LearningRequirement", "Show the requirement of the current learning task", CMD_LEARNING_REQUIREMENT
+        };
         inline GView::KeyboardControl INSTANCE_EXIT              = { Input::Key::Shift | Input::Key::Escape, "Exit", "Close GView", MenuCommands::EXIT_GVIEW, KF::RequiresRestart };
         // remote windows send every key to the remote GView; after this key the next one is handled locally
         inline GView::KeyboardControl REMOTE_LOCAL_KEY = {
             Input::Key::Ctrl | Input::Key::F12, "RemoteLocalKey", "Remote window: handle the next key in this GView (not in the remote one)", 0
         };
 
-        inline const std::array<GView::KeyboardControl*, 19> GViewKeys = {
+        inline const std::array<GView::KeyboardControl*, 20> GViewKeys = {
             &INSTANCE_KEY_CONFIGURATOR,
             &INSTANCE_CHANGE_VIEW,
             &INSTANCE_SWITCH_TO_VIEW,
@@ -678,6 +685,7 @@ namespace App
             &INSTANCE_EXIT,
             &INSTANCE_LEARNING_SUBMIT_FLAG,
             &INSTANCE_LEARNING_COURSE,
+            &INSTANCE_LEARNING_REQUIREMENT,
             &INSTANCE_HDF,
         };
         // registers the GView keys (section "GView")
@@ -1133,6 +1141,8 @@ namespace App
         View::DissasmViewer::Instance* FindDissasmView();
         // makes the disassembly view the shown one; false when the window has none
         bool ShowDissasmView();
+        // the requirement key is for this window now (assigned, and not kept by the focused viewer, which uses it itself)
+        bool IsRequirementKeyFree();
         // the object of the window (never null while the window exists)
         GView::Object* GetObjectPtr() const
         {
@@ -1178,9 +1188,16 @@ namespace App
     void RunLearningLaunch(const Browser::LearningLaunch& launch);
 #endif
     void ShowLearningSubmitDialog(std::string_view problemName);
+    // Score details (LearningScoreDialog.cpp): the student's points per problem and week, from the catalogue and the optional
+    // GetScore history of the server; a notice when no course is connected
+    void ShowLearningScoreDialog();
     // Course work and teacher solutions of a task window (LearningCourseDialogs.cpp, spec §10.12)
     // the "Course" menu (F12) of a window bound to a problem of the course
     void ShowLearningCourseMenu(FileWindow* window);
+    // the requirement (description) of the problem of a window of the course, word wrapped, in a window sized to it; closed by
+    // Esc, Enter and the requirement key (F9)
+    void ShowTaskRequirement(FileWindow* window);
+    void ShowTaskRequirement(const GView::Object* obj);
     // the close prompt of a student's task window with unsaved course changes: true when the window may close (saved, or the
     // user chose to close without saving), false to keep it open
     bool ConfirmCloseCourseWorkWindow(FileWindow* window);
@@ -1239,6 +1256,10 @@ namespace App
         };
         std::span<const ViewerKeys> GetAllViewerKeys();
         const ViewerKeys* GetViewerKeys(Reference<View::ViewControl> view);
+        // the keys of a viewer as the last key bindings pass left them (Instance::ApplyKeyBindings)
+        void SetViewerKeySet(std::string_view section, KeySet keys);
+        // the viewer handles `key` itself (before its window); false for a viewer whose keys are not known
+        bool ViewerUsesKey(Reference<View::ViewControl> view, Key key);
     } // namespace Keys
 
     // "Keyboard shortcuts" window (fileWindow may be null -> only the "All keys" scope is available)
@@ -1312,6 +1333,9 @@ namespace Security
         // true for objects delivered in memory-only mode: nothing derived from them may be written to disk
         bool IsMemoryOnlyObject(const GView::Object* obj) noexcept;
         bool IsLearningProblem(const GView::Object* obj) noexcept;
+        // the title and the description (the requirement) of the problem of a window of the course (any role); false when the object
+        // is not bound to a problem or the catalogue does not have it
+        bool GetTaskRequirement(const GView::Object* obj, std::string& title, std::string& description) noexcept;
         void ReportClientError(std::string_view constantMessage, bool fatal) noexcept;
         void ShowSubmitDialogForObject(const GView::Object* obj);
         // every frame of the desktop (GViewDesktop::OnFrameUpdate, called before AppCUI walks the windows): runs the

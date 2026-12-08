@@ -1,6 +1,7 @@
 target_sources(GViewCore PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/SecureMemory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/LearningProtocol.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ScoreBreakdown.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/CatalogueView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ResumeState.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/LearningHttp.cpp

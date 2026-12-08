@@ -50,6 +50,26 @@ const Keys::ViewerKeys* Keys::GetViewerKeys(Reference<ViewControl> view)
     return nullptr;
 }
 
+namespace
+{
+// section -> the keys of the viewer (UI thread only)
+std::map<std::string, Keys::KeySet, std::less<>> viewerKeySets;
+} // namespace
+
+void Keys::SetViewerKeySet(std::string_view section, KeySet keys)
+{
+    viewerKeySets[std::string(section)] = std::move(keys);
+}
+
+bool Keys::ViewerUsesKey(Reference<ViewControl> view, Key key)
+{
+    const auto* viewer = GetViewerKeys(view);
+    if (viewer == nullptr)
+        return false;
+    const auto it = viewerKeySets.find(viewer->section);
+    return it != viewerKeySets.end() && KeySetHas(it->second, key);
+}
+
 void GView::App::RegisterViewerThemeColors()
 {
     BufferViewer::Instance::RegisterThemeColors();

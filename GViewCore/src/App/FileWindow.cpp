@@ -357,7 +357,21 @@ bool FileWindow::OnKeyEvent(AppCUI::Input::Key keyCode, char16_t unicode)
         GView::App::ShowLearningCourseMenu(this);
         return true;
     }
+    if (INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode) && IsRequirementKeyFree() &&
+        GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) {
+        GView::App::ShowTaskRequirement(this);
+        return true;
+    }
     return false;
+}
+bool FileWindow::IsRequirementKeyFree()
+{
+    // a viewer key reaches the viewer through its OnKeyEvent or through the command bar (asked after this window): the requirement
+    // key is left to the focused viewer that uses it. Over the panels it wins, as the other course keys
+    if (INSTANCE_LEARNING_REQUIREMENT.Key == Key::None)
+        return false;
+    auto v = GetCurrentView();
+    return !(v.IsValid() && view->HasFocus() && Keys::ViewerUsesKey(v, INSTANCE_LEARNING_REQUIREMENT.Key));
 }
 bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
 {
@@ -423,6 +437,9 @@ bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
             else
                 GView::App::ShowNoCourseTaskWindowNotice();
             return true;
+        case CMD_LEARNING_REQUIREMENT:
+            GView::App::ShowTaskRequirement(this); // the notice when this is not a window of the course
+            return true;
         }
         if ((ID >= CMD_SHOW_HORIZONTAL_PANEL) && (ID <= CMD_SHOW_HORIZONTAL_PANEL + 100))
         {
@@ -480,6 +497,9 @@ bool FileWindow::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
     // every window of a problem of the course (a solution window too: "Close solution window")
     if (GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get()) && INSTANCE_LEARNING_COURSE.Key != Key::None)
         commandBar.SetCommand(INSTANCE_LEARNING_COURSE.Key, "Course", CMD_LEARNING_COURSE_MENU);
+    // the bar is filled from the focused control up to this window: the viewer's own command on the key stays where it keeps the key
+    if (IsRequirementKeyFree() && GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get()))
+        commandBar.SetCommand(INSTANCE_LEARNING_REQUIREMENT.Key, "Requirement", CMD_LEARNING_REQUIREMENT);
     return true;
 }
 

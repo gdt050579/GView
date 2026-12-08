@@ -56,7 +56,9 @@ constexpr GViewMenuCommand menuCourseList[] = {
     { "&Problem list (server window)", MenuCommands::OPEN_RESTRICTED_MODE, Key::None },
     { "", 0, Key::None },
     { "&Course commands of this task", InstanceCommands::CMD_LEARNING_COURSE_MENU, Key::None },
+    { "Task &requirement", InstanceCommands::CMD_LEARNING_REQUIREMENT, Key::None },
     { "&Submit flag", InstanceCommands::CMD_LEARNING_SUBMIT_FLAG, Key::None },
+    { "Score &details", MenuCommands::COURSE_SCORE, Key::None },
     { "", 0, Key::None },
     { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
 };
@@ -208,7 +210,10 @@ void Instance::ApplyKeyBindings()
     // viewers (static keys -> one pass per viewer type)
     for (const auto& viewer : Keys::GetAllViewerKeys()) {
         Keys::ApplyPass pass(this->keyBindings, viewer.section);
-        viewer.registerKeys(&pass);
+        Keys::KeySet used; // the keys the viewer handles before its window (the requirement key yields to them)
+        Keys::KeyRecorder recorder(&pass, used);
+        viewer.registerKeys(&recorder);
+        Keys::SetViewerKeySet(viewer.section, std::move(used));
         if (viewer.onKeysChanged)
             viewer.onKeysChanged();
     }
@@ -877,6 +882,9 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         case MenuCommands::COURSE_GUIDE:
             GView::App::ShowCourseQuickGuide();
             return true;
+        case MenuCommands::COURSE_SCORE:
+            GView::App::ShowLearningScoreDialog();
+            return true;
 #endif
         case MenuCommands::CHANGE_THEME:
             // the theme picker previews each theme and can keep the choice after a restart ([AppCUI] Theme in GView.ini)
@@ -892,6 +900,7 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
         // Course menu commands that need a task window: here when no window has the focus (a task window handles them itself)
         case InstanceCommands::CMD_LEARNING_COURSE_MENU:
         case InstanceCommands::CMD_LEARNING_SUBMIT_FLAG:
+        case InstanceCommands::CMD_LEARNING_REQUIREMENT:
             GView::App::ShowNoCourseTaskWindowNotice();
             return true;
 #endif

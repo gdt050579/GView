@@ -43,6 +43,8 @@ std::vector<CourseMenuRow> GView::App::Course::BuildCourseMenuRows(const CourseM
     std::vector<CourseMenuRow> rows;
     // the way back to the catalogue: works in every state (the window connects or reconnects itself)
     rows.push_back({ CourseAction::ProblemList, "Problem list (server window)", "the weeks, problems and resources of the course", true });
+    rows.push_back({ CourseAction::TaskRequirement, "Task requirement", "the description of this problem", true });
+    rows.push_back({ CourseAction::ScoreDetails, "Score details", "your points per problem and week", true });
     if (ctx.role == WorkspaceRole::Solution || ctx.role == WorkspaceRole::Replay)
     {
         rows.push_back({ CourseAction::CloseSolutionWindow,
@@ -1383,6 +1385,12 @@ void GView::App::ShowLearningCourseMenu(FileWindow* window)
     case CourseAction::ProblemList:
         GView::App::ShowLearningModeWindow("", false, task.item);
         break;
+    case CourseAction::TaskRequirement:
+        ShowTaskRequirement(task.object);
+        break;
+    case CourseAction::ScoreDetails:
+        ShowLearningScoreDialog();
+        break;
     case CourseAction::ResetTaskFile:
         // the Learning window does it (download, store, open): it asks first, closes the windows of the task, then reopens it
         GView::App::ShowLearningModeWindow("", false, task.item, true);
@@ -1416,4 +1424,101 @@ void GView::App::ShowLearningCourseMenu(FileWindow* window)
         window->RemoveMe(); // the last thing: the window is gone after this
         break;
     }
+}
+
+// ================================================================================== the requirement of a task ===
+namespace
+{
+// a read-only text area that leaves Enter, Esc and the requirement key to its window (a text area takes Enter even when read only)
+class RequirementText : public TextArea
+{
+  public:
+    RequirementText(std::string_view text, std::string_view layout, TextAreaFlags flags) : TextArea(AsU8(text), layout, flags)
+    {
+    }
+    bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 unicode) override
+    {
+        if (keyCode == AppCUI::Input::Key::Enter || keyCode == AppCUI::Input::Key::Escape ||
+            InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode))
+            return false;
+        return TextArea::OnKeyEvent(keyCode, unicode);
+    }
+};
+
+// only the description, word wrapped (AppCUI has no word wrap); no Label: an '&' of the text would become a hot key
+class RequirementDialog : public Window
+{
+  public:
+    RequirementDialog(std::string_view title, std::string_view layout, std::string_view text, bool scrollBars)
+        : Window(AsU8(title), layout, WindowFlags::ProcessReturn)
+    {
+        // DisableAutoSelectOnFocus: AppCUI selects the whole text when a text area gets the focus
+        auto flags = TextAreaFlags::Readonly | TextAreaFlags::DisableAutoSelectOnFocus;
+        if (scrollBars)
+            flags = flags | TextAreaFlags::ScrollBars;
+        AddControl<RequirementText>(std::make_unique<RequirementText>(text, "l:0,t:0,r:0,b:0", flags))->SetFocus();
+    }
+    bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 unicode) override
+    {
+        // the key that opened the window closes it
+        if (InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode))
+        {
+            Exit(Dialogs::Result::Ok);
+            return true;
+        }
+        return Window::OnKeyEvent(keyCode, unicode);
+    }
+    bool OnEvent(Reference<Control> c, Event eventType, int id) override
+    {
+        if (eventType == Event::WindowClose || eventType == Event::WindowAccept)
+        {
+            Exit(Dialogs::Result::Ok);
+            return true;
+        }
+        return Window::OnEvent(c, eventType, id);
+    }
+};
+} // namespace
+
+void GView::App::ShowTaskRequirement(const GView::Object* obj)
+{
+    std::string title, description;
+    if (!Learning::Hooks::GetTaskRequirement(obj, title, description))
+    {
+        if (Learning::Hooks::IsLearningProblem(obj))
+            ShowInfo("Requirement", "The description of this problem is not available now:\nopen the problem list (F12) to load the course again.");
+        else
+            ShowNoCourseTaskWindowNotice();
+        return;
+    }
+    const std::string caption = "Requirement - " + title;
+    if (Learning::FlattenToLine(description).empty())
+    {
+        ShowInfo(caption, "The teacher did not write a description for this problem.");
+        return;
+    }
+
+    // as wide as the text needs, at most 100 columns and the desktop (2 for the frame, 1 kept by the text area after a line)
+    AppCUI::Graphics::Size desktop{ 80, 25 };
+    AppCUI::Application::GetDesktopSize(desktop);
+    const uint32 maxWidth   = std::clamp<uint32>(desktop.Width > 4 ? desktop.Width - 4 : 0, 24, 100);
+    const auto lines        = Learning::WrapUtf8(description, maxWidth - 3);
+    size_t longest          = Learning::Utf8Cells(caption) + 6; // the title on the frame
+    for (const auto& line : lines)
+        longest = std::max(longest, Learning::Utf8Cells(line));
+    const uint32 width      = static_cast<uint32>(std::clamp<size_t>(longest + 3, 24, maxWidth));
+    // as tall as the text, at most the desktop: a scroll bar only then
+    const uint32 maxLines   = std::max<uint32>(desktop.Height > 6 ? desktop.Height - 6 : 0, 3);
+    const bool capped       = lines.size() > maxLines;
+    const uint32 height     = static_cast<uint32>(capped ? maxLines : std::max<size_t>(lines.size(), 1)) + 2;
+
+    LocalString<64> layout;
+    layout.SetFormat("d:c,w:%u,h:%u", width, height);
+    RequirementDialog dlg(caption, layout.GetText(), Learning::JoinLines(lines), capped);
+    dlg.Show();
+}
+
+void GView::App::ShowTaskRequirement(FileWindow* window)
+{
+    ShowTaskRequirement(window != nullptr ? static_cast<const GView::Object*>(window->GetObjectPtr()) : nullptr);
 }

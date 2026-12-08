@@ -167,6 +167,8 @@ struct MeState {
     bool solved{ false };
     uint32 attempts{ 0 };
     int64 pointsAwarded{ 0 };
+    bool hasPointsAwarded{ false }; // the server sent pointsAwarded (older servers do not: the points of a solved problem are unknown)
+    uint64 solvedAt{ 0 };           // 0 = not sent
     uint64 firstDeliveredAt{ 0 };
     // course work saved on the server (spec §10.12): when, and its revision; 0 = none
     uint64 workSavedAt{ 0 };
@@ -298,4 +300,44 @@ struct SubmitResult {
 };
 // handles 200 (v2 and legacy bodies) and 409 ALREADY_SOLVED; other statuses are errors
 Utils::GStatus ParseSubmitResponse(long httpStatus, BufferView body, SubmitResult& out, ServerError& err);
+
+// ---------------------------------------------------------------- score details (optional POST /GView/GetScore)
+// Every problem the student solved or attempted (also of weeks no longer visible) and the manual adjustments; the
+// server keeps total == sum(items.pointsAwarded) + sum(adjustments.points). Entries beyond the caps, malformed entries
+// and repeated problems are dropped (counted in rejectedEntries); unknown fields are ignored.
+constexpr size_t MAX_SCORE_ITEMS              = 2000;
+constexpr size_t MAX_SCORE_ADJUSTMENTS        = 500;
+constexpr size_t MAX_ADJUSTMENT_REASON_LENGTH = 256;
+// every point value is clamped to +/- this (items: 0..this), so no sum of a capped report can overflow
+constexpr int64 MAX_SCORE_POINTS = 1000000000;
+// the total is clamped to +/- this
+constexpr int64 MAX_SCORE_TOTAL = 1000000000000000;
+
+struct ScoreItem {
+    std::string problem;   // a valid item name
+    std::string title;     // the problem name when the server sent none
+    std::string week;      // the server's identifier of the week (a string, or an integer as text); may be empty
+    std::string weekTitle; // may be empty
+    int64 pointsMax{ 0 };
+    int64 pointsMin{ 0 };
+    int64 pointsAwarded{ 0 };
+    bool solved{ false };
+    uint32 attempts{ 0 };
+    uint64 solvedAt{ 0 }; // 0 = not sent
+};
+
+struct ScoreAdjustment {
+    std::string reason; // plain text, "Adjustment" when the server sent none
+    int64 points{ 0 };  // may be negative
+    uint64 at{ 0 };     // 0 = not sent
+};
+
+struct ScoreReport {
+    int64 total{ 0 };
+    std::vector<ScoreItem> items;
+    std::vector<ScoreAdjustment> adjustments;
+    uint32 rejectedEntries{ 0 };
+};
+// a 2xx body; "total" (an integer) and "items" (an array) are required, "adjustments" is optional
+Utils::GStatus ParseScoreResponse(BufferView body, ScoreReport& out);
 } // namespace GView::Security::Learning

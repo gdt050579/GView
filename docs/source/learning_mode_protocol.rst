@@ -30,7 +30,9 @@ GView then:
    server offers them;
 8. saves the student's work on a task (names, comments, the replay journal) to the course server and resumes it on
    another computer, and shows the teacher's published solution side by side or replays it step by step
-   (`19. Work documents, solutions and the replay journal`_), when the course server offers it.
+   (`19. Work documents, solutions and the replay journal`_), when the course server offers it;
+9. shows the student's points per problem and week, with the history of the weeks no longer visible and the
+   teacher's adjustments when the course server offers them (`20. Score details`_).
 
 **What is guaranteed** (against a student using an unmodified GView build):
 
@@ -86,7 +88,8 @@ Key                                 Meaning
 ``LearningTrustedLaunchOrigins``    Web build only: course servers approved for the one-click launch (space separated
                                     origins, written after the first *Connect* of the trust prompt; see section 17).
 ``LearningSubmitFlag``              In ``[Keys.GView]``: shortcut of "Submit flag for this task" in a task window
-                                    (default F10; ``LearningCourse``, default F12, opens the *Course* menu).
+                                    (default F10; ``LearningCourse``, default F12, opens the *Course* menu;
+                                    ``LearningRequirement``, default F9, shows the description of the problem).
 =================================== ================================================================================
 
 3. Access token and request headers
@@ -153,6 +156,9 @@ Endpoint                       Client behaviour
 ``/GView/GetSolution``         Compare / Replay / *Open solution*: a solution with its document.
 ``/GView/PublishSolution``     Course staff only (``canPublishSolutions``); one solution per (problem, audience).
 ``/GView/DeleteSolution``      Course staff only (client support, no UI in this version).
+``/GView/GetScore``            Optional score details (`20. Score details`_): each time the *Score details* window
+                               opens. ``404``/``405`` => not supported (the window shows the catalogue alone), not
+                               asked again until the next connect; never sent in a legacy session.
 ``/GView/Heartbeat``           Not used by the client.
 ============================== =========================================================================================
 
@@ -505,7 +511,10 @@ Body (``application/json``)::
   consumes it, so the next submission is a new attempt; editing the answer creates a new id.
 * ``submit{clientSubmissionId}`` telemetry is recorded and a flush requested.
 * Response: ``correct``, ``points``, ``attempts``, ``alreadySolved``, ``duplicate``, ``details``, ``totalScore`` are
-  shown. ``409 ALREADY_SOLVED`` is informational. ``403 POLICY_EXPIRED`` expires the session.
+  shown. ``409 ALREADY_SOLVED`` is informational. ``403 POLICY_EXPIRED`` expires the session. ``points`` are the points
+  awarded by this submission: for a first correct answer (not ``alreadySolved``, not ``duplicate``, not a legacy body)
+  the client keeps them as the problem's ``me.pointsAwarded`` until the next catalogue; ``totalScore`` replaces the
+  score of the connect.
 * Legacy servers (no ``correct`` field): ``correct = (status == "ok")``.
 * UI: catalogue *Submit flag* button, or F10 (``[Keys.GView] LearningSubmitFlag``) in a task window.
 
@@ -552,6 +561,24 @@ them), items with invalid names, unknown ``kind``/``deliveryMode`` or non-http(s
 ("N entries hidden"), duplicates are dropped, strings are capped and control characters removed. Weeks are sorted by
 ``order`` then ``id``; items by ``order`` then ``name``. ``kind``: ``file`` and ``text`` are downloaded (text opens in
 the Text/Lexical viewer), ``link`` shows the URL read-only (Copy only if ``Clipboard`` is allowed).
+
+**The fields of one student.** A problem carries ``pointsCurrent`` (what a correct answer gives now; defaults to
+``pointsMax``) and the optional object ``me``; a field of a wrong type is read as absent:
+
+=========================== ============================================================================================
+``me`` field                Meaning
+=========================== ============================================================================================
+``solved``                  boolean
+``attempts``                integer >= 0
+``pointsAwarded``           integer, the points the student received for this problem (0 while unsolved); clamped to
+                            ``[0, 10^9]``. Absent (older servers): the points of a solved problem are shown as
+                            *unknown* by `20. Score details`_
+``solvedAt``                optional, unix seconds of the first correct answer
+``firstDeliveredAt``        optional, unix seconds
+``workSavedAt``             unix seconds of the saved course work, 0 = none (`19. Work documents, solutions and the
+                            replay journal`_)
+``workRevision``            revision of the saved course work, 0 = none
+=========================== ============================================================================================
 
 The window shows the weeks newest first by default (the student may switch to oldest first) and keeps the weeks the
 student folded folded. Both are client-side state, per server and per student: the section
@@ -744,6 +771,8 @@ All of these are additional strictness or clarifications; ``plans/LEARNING_MODE_
 14. Additive: ``submission.attachWork`` / ``submission.attachWorkMaxBytes`` in the policy, ``work`` / ``workOmitted`` in
     the ``SubmitFlag`` body and ``workStored`` in its answer (`10. Submission`_). A client or a server that does not
     know them ignores them; without ``attachWork: true`` the request is unchanged.
+15. Additive and optional: ``POST /GView/GetScore``, ``me.pointsAwarded`` documented, ``me.solvedAt``
+    (`20. Score details`_). A server without them keeps working: the client shows what the catalogue has.
 
 15. Open questions for the server implementer
 ---------------------------------------------
@@ -1343,4 +1372,62 @@ one); it logs sizes and step counts only. State is in memory, per process.
 4. ``GetSolution`` without ``id`` prefers the student's group over ``all``.
 5. The client never retries a ``409`` by itself: the user chooses (keep the server copy / overwrite / replace).
 6. ``DeleteSolution`` is implemented in the client session but has no UI yet (the course website manages solutions).
+
+20. Score details
+-----------------
+
+Students see their points per problem, grouped by week, with what is still to win and why the total is what it is.
+The catalogue already has part of it (``pointsMax``, ``pointsCurrent``, ``me``; `11. Catalogue model`_); the optional
+endpoint ``GetScore`` adds the problems of the weeks that are no longer visible and the manual adjustments of the
+teacher. Implementation: ``GViewCore/src/Security/Learning/LearningProtocol.{hpp,cpp}`` (``ParseScoreResponse``),
+``ScoreBreakdown.{hpp,cpp}`` (the rows, pure), ``LearningSession`` (``RequestScore``),
+``GViewCore/src/App/LearningScoreDialog.cpp`` (UI).
+
+**Endpoint** (same headers, transport rules and error envelope as every other call)::
+
+   POST /GView/GetScore        {}
+     <- { "status": "ok", "total": 120,
+          "items": [ { "problem": "p25", "title": "Loop bound", "week": "w03", "weekTitle": "Week 3",
+                       "pointsMax": 20, "pointsMin": 5, "pointsAwarded": 14,
+                       "solved": true, "attempts": 3, "solvedAt": 1759400000 } ],
+          "adjustments": [ { "reason": "Bonus: lab activity", "points": 5, "at": 1759400000 } ] }
+
+* ``total`` (integer, required) is the student's score: the same value as ``user.score`` of ``Connect`` and
+  ``totalScore`` of ``SubmitFlag``. The client shows it and uses it as the score of the session.
+* ``items`` (array, required, may be empty): every problem the student solved or attempted, **including the weeks no
+  longer visible**; the problems never attempted come from the catalogue. ``problem`` is the item name (the same
+  rules as the catalogue: ``[A-Za-z0-9_-]{1,64}``, otherwise the entry is dropped; a repeated name keeps the first);
+  ``title`` (<= 256 characters, the name when empty), ``week`` (a string or an integer: the server's identifier of the
+  week) and ``weekTitle`` (<= 256 characters) name the problem when the catalogue does not have it any more;
+  ``pointsMax``, ``pointsMin``, ``pointsAwarded`` are integers (clamped to ``[0, 10^9]``), ``solved`` a boolean,
+  ``attempts`` an integer >= 0, ``solvedAt`` optional unix seconds.
+* ``adjustments`` (array, optional): manual bonuses and penalties; ``points`` is an integer and may be negative
+  (clamped to ``[-10^9, 10^9]``; an entry without an integer ``points`` is dropped), ``reason`` plain text (<= 256
+  characters, "Adjustment" when empty), ``at`` optional unix seconds.
+* **Invariant:** ``total == sum(items.pointsAwarded) + sum(adjustments.points)``. The client shows any difference as
+  *Other points*, so a mismatch is visible to the student.
+* Limits: the answer <= 4 MiB, <= 2000 items, <= 500 adjustments; entries beyond them and malformed entries are
+  dropped (the window says how many). Unknown fields are ignored. Strings are sanitised (control characters become
+  spaces). ``status`` other than ``"ok"``, a non-integer ``total`` or a missing ``items`` array refuse the whole answer.
+* ``404`` / ``405``: the server has no score details. The client remembers it until the next connect and shows the
+  catalogue alone ("this server does not provide score details: problems of the visible weeks only").
+  ``403 POLICY_EXPIRED`` expires the session as everywhere else; any other failure is shown in the window and asked
+  again the next time it opens. Never sent in a legacy session, nor without an *Active* one.
+
+**What the window shows** (*Points* button of the Learning window, *Course > Score details*, *Score details* in the
+*Course* menu of a task window): who, the total and where the data comes from ("Full history from the course server."
+/ loading / not supported / the error); a list *Problem | Status | Attempts | Points | Max | Worth now* with one row
+per week (``name - title: n of m solved, a of b points``) in the catalogue's order, then *No longer listed* (the
+report's problems that the catalogue does not have, titled ``weekTitle: title``), then *Adjustments* (reason, date,
+signed points). Status is *Solved* / *Attempted* / *Not started*; the report's data wins over the catalogue's ``me`` for
+the same problem (the catalogue keeps the title and *Worth now*, its ``pointsCurrent``, shown for unsolved problems
+only). A solved problem without ``pointsAwarded`` shows *unknown*. Under the list: the total, solved n of m, the
+points of the problems above (a of b), the adjustments, and - only when it is not zero - *Other points* =
+``total - (points + adjustments)`` with a short explanation. The window opens at once from the catalogue and is
+refreshed when ``GetScore`` answers; a report also updates the score of the Learning window.
+
+**Stub server.** ``tools/learning_mode_stub_server.py`` serves ``GetScore`` (``--score-details on|off``, ``off``
+answers ``404``); the student starts with a solved problem of an archived week (``w0_warmup``, 10 points, not in the
+catalogue) and a ``+5`` adjustment, so the score is 15 before any submission; the catalogue sends
+``me.pointsAwarded`` and ``me.solvedAt``.
 
