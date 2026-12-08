@@ -193,7 +193,8 @@ bool Instance::OnMouseOver(int x, int y)
     AppCUI::Graphics::Size screen;
     AppCUI::Application::GetApplicationSize(screen);
     const uint32 width = std::max<uint32>(screen.Width / 2, 12) - 2;
-    const auto text    = GView::Security::Learning::JoinLines(GView::Security::Learning::WrapUtf8(requirementFull, width));
+    using namespace GView::Security;
+    const auto text = Learning::JoinLines(Learning::WrapUtf8(requirementFull, width, Learning::WrapStyle::Prose));
     ShowToolTip(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()), std::max(x, 0), 0);
     return true;
 }

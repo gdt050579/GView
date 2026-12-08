@@ -305,7 +305,8 @@ std::string KindLabel(const Learning::CatalogueItem& item)
 // ---------------------------------------------------------------- read-only text dialog
 class TextDialog : public Window
 {
-    std::string text;
+    std::string prose; // a description: a sentence broken by hand goes on in the next line when it has to be wrapped
+    std::string lines; // under it, the lines that stay lines (fields, a hand-made layout)
     Reference<TextArea> area;
     int wrappedFor{ -1 }; // the text area width the text was wrapped for
 
@@ -315,10 +316,12 @@ class TextDialog : public Window
     {
         if (!area.IsValid() || area->GetWidth() == wrappedFor)
             return;
-        wrappedFor         = area->GetWidth();
-        const int columns  = std::max(wrappedFor - 3, 1);
-        const auto wrapped = Learning::JoinLines(Learning::WrapUtf8(text, static_cast<uint32>(columns)));
-        area->SetText(AsU8(wrapped));
+        wrappedFor        = area->GetWidth();
+        const auto width  = static_cast<uint32>(std::max(wrappedFor - 3, 1));
+        auto wrapped      = Learning::WrapUtf8(prose, width, Learning::WrapStyle::Prose);
+        const auto fields = Learning::WrapUtf8(lines, width);
+        wrapped.insert(wrapped.end(), fields.begin(), fields.end());
+        area->SetText(AsU8(Learning::JoinLines(wrapped)));
     }
 
     // 90 x 24, smaller on a terminal that does not have the room (the text is wrapped to what is left)
@@ -332,7 +335,8 @@ class TextDialog : public Window
     }
 
   public:
-    TextDialog(std::string_view title, std::string_view body) : Window(title, Layout(), WindowFlags::Sizeable), text(body)
+    TextDialog(std::string_view title, std::string_view description, std::string_view fields)
+        : Window(title, Layout(), WindowFlags::Sizeable), prose(description), lines(fields)
     {
         // DisableAutoSelectOnFocus: AppCUI selects the whole text when a text area gets the focus
         area = Factory::TextArea::Create(
@@ -1614,14 +1618,15 @@ class LearningModeWindow : public Window,
                 std::string text = w->title.empty() ? w->name : w->name + " - " + w->title;
                 text += "\n\n";
                 text += w->description.empty() ? "(no description)" : w->description;
-                TextDialog dlg(w->name, text);
+                TextDialog dlg(w->name, text, {});
                 dlg.Show();
             }
             return;
         }
-        std::string text = item->title + "\n\n";
-        text += item->description.empty() ? "(no description)" : item->description;
-        text += "\n\n----\nWeek: " + weekName + "\nKind: " + KindLabel(*item);
+        std::string description = item->title + "\n\n";
+        description += item->description.empty() ? "(no description)" : item->description;
+        // the fields under the description: every one stays on its own line(s)
+        std::string text = "\n----\nWeek: " + weekName + "\nKind: " + KindLabel(*item);
         if (item->IsProblem())
         {
             text += "\nPoints: " + std::to_string(item->pointsCurrent) + " (max " + std::to_string(item->pointsMax) + ", min " +
@@ -1660,7 +1665,7 @@ class LearningModeWindow : public Window,
             else
                 text += "\nWill be saved in: " + Learning::PathToUtf8(store.Folder());
         }
-        TextDialog dlg(item->name, text);
+        TextDialog dlg(item->name, description, text);
         dlg.Show();
     }
 
@@ -2140,7 +2145,7 @@ void GView::App::ShowCourseQuickGuide()
                                        "   - F12 with no window open always brings back the problem list.\n"
                                        "   - Windows > Windows manager (Alt+0) lists the open windows.\n"
                                        "   - Help > Tutorial shows the basics of GView again.\n";
-    TextDialog dlg("Course quick guide", GUIDE);
+    TextDialog dlg("Course quick guide", {}, GUIDE);
     dlg.Show();
 }
 

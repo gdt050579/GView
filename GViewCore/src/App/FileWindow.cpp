@@ -371,7 +371,11 @@ bool FileWindow::IsRequirementKeyFree()
     if (INSTANCE_LEARNING_REQUIREMENT.Key == Key::None)
         return false;
     auto v = GetCurrentView();
-    return !(v.IsValid() && view->HasFocus() && Keys::ViewerUsesKey(v, INSTANCE_LEARNING_REQUIREMENT.Key));
+    if (!v.IsValid() || !Keys::ViewerUsesKey(v, INSTANCE_LEARNING_REQUIREMENT.Key))
+        return true;
+    // asked for the panels, not for the viewer: a window that has no focus yet (the command bar of a task opened under the
+    // course page) answers as its viewer will
+    return verticalPanels->HasFocus() || horizontalPanels->HasFocus();
 }
 bool FileWindow::OnEvent(Reference<Control> ctrl, Event eventType, int ID)
 {

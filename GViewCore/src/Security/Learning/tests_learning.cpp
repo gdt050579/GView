@@ -5080,6 +5080,44 @@ TEST_CASE("WrapUtf8 edge cases", "[learning][format]")
     REQUIRE(JoinLines({}).empty());
 }
 
+TEST_CASE("WrapUtf8 joins the end of a wrapped line with a hand-made continuation", "[learning][format]")
+{
+    // a description split by hand for a wider window: the word that does not fit goes on in the next line, not alone on a row
+    constexpr std::string_view SPLIT = "What is the largest initial value of the first variable (ebp-4) for which, after the\n"
+                                       "loop ends, the 2nd variable (ebp-8) will have the value 6?";
+    REQUIRE(
+          WrapUtf8(SPLIT, 83, WrapStyle::Prose) == std::vector<std::string>{ "What is the largest initial value of the first variable (ebp-4) for which, after",
+                                                           "the loop ends, the 2nd variable (ebp-8) will have the value 6?" });
+    // the lines that fit stay as they were written
+    REQUIRE(
+          WrapUtf8(SPLIT, 84, WrapStyle::Prose) ==
+          std::vector<std::string>{ "What is the largest initial value of the first variable (ebp-4) for which, after the",
+                                    "loop ends, the 2nd variable (ebp-8) will have the value 6?" });
+    REQUIRE(WrapUtf8("aaa bbb\nccc", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc" });
+    // the joined line is wrapped too, and what is left of it goes on again
+    REQUIRE(WrapUtf8("aaa bbb ccc\nddd eee", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc ddd", "eee" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\nddd eee\nfff", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc ddd", "eee fff" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\r\n12 ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc 12", "ddd" });
+    const auto narrow = WrapUtf8(SPLIT, 40, WrapStyle::Prose);
+    RequireWrapped(narrow, 40);
+    REQUIRE(narrow == std::vector<std::string>{ "What is the largest initial value of the", "first variable (ebp-4) for which, after",
+                                                "the loop ends, the 2nd variable (ebp-8)", "will have the value 6?" });
+    // not after the end of a sentence, nor into an empty line, an indented line or a list item
+    REQUIRE(WrapUtf8("aaa bbb ccc.\nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc.", "ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc?  \nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc?", "ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc:\nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc:", "ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n\nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "", "ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n  ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "  ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n- ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "- ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n1. ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "1. ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n2) ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "2) ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\n\xE2\x80\xA2 ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc", "\xE2\x80\xA2 ddd" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\nddd", 0, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb ccc", "ddd" });
+    // only a description: the lines of a list of fields are never joined
+    REQUIRE(WrapUtf8("aaa bbb ccc\nddd eee", 8) == std::vector<std::string>{ "aaa bbb", "ccc", "ddd eee" });
+    REQUIRE(WrapUtf8("aaa bbb ccc\nddd eee", 8, WrapStyle::Lines) == std::vector<std::string>{ "aaa bbb", "ccc", "ddd eee" });
+}
+
 TEST_CASE("FlattenToLine puts a text on one line", "[learning][format]")
 {
     REQUIRE(FlattenToLine("") == "");

@@ -1502,7 +1502,7 @@ void GView::App::ShowTaskRequirement(const GView::Object* obj)
     AppCUI::Graphics::Size desktop{ 80, 25 };
     AppCUI::Application::GetDesktopSize(desktop);
     const uint32 maxWidth   = std::clamp<uint32>(desktop.Width > 4 ? desktop.Width - 4 : 0, 24, 100);
-    const auto lines        = Learning::WrapUtf8(description, maxWidth - 3);
+    const auto lines        = Learning::WrapUtf8(description, maxWidth - 3, Learning::WrapStyle::Prose);
     size_t longest          = Learning::Utf8Cells(caption) + 6; // the title on the frame
     for (const auto& line : lines)
         longest = std::max(longest, Learning::Utf8Cells(line));
