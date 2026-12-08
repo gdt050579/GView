@@ -1,6 +1,7 @@
 #include "DissasmViewer.hpp"
 #include "DissasmReplayRecorder.hpp"
 #include "DissasmReplayController.hpp"
+#include "Learning/LearningFormat.hpp"
 #include <chrono>
 #include <cmath>
 
@@ -176,8 +177,46 @@ void Instance::SaveColumnWidths()
     AppCUI::Application::SaveAppSettings(); // the web version keeps the settings file in the browser (BrowserHost.cpp)
 }
 
+bool Instance::OnMouseOver(int x, int y)
+{
+    // the full requirement over the REQ: banner, shown once when the mouse comes on the row (AppCUI hides it on a click and when the
+    // mouse goes to another control); true: repaint
+    const bool onBanner = (y == 0) && !requirementLine.empty();
+    if (onBanner == mouseOnBanner)
+        return false;
+    mouseOnBanner = onBanner;
+    if (!onBanner) {
+        HideToolTip();
+        return true;
+    }
+    // AppCUI wraps the tooltip by characters at half of the screen: the lines are wrapped by words a little narrower
+    AppCUI::Graphics::Size screen;
+    AppCUI::Application::GetApplicationSize(screen);
+    const uint32 width = std::max<uint32>(screen.Width / 2, 12) - 2;
+    using namespace GView::Security;
+    const auto text = Learning::JoinLines(Learning::WrapUtf8(requirementFull, width, Learning::WrapStyle::Prose));
+    ShowToolTip(std::u8string_view(reinterpret_cast<const char8_t*>(text.data()), text.size()), std::max(x, 0), 0);
+    return true;
+}
+
+bool Instance::OnMouseLeave()
+{
+    if (!mouseOnBanner)
+        return false;
+    mouseOnBanner = false;
+    HideToolTip();
+    return true;
+}
+
 void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Key keyCode)
 {
+    // a click on the REQ: banner opens the requirement window (the tooltip may not have room for all of it)
+    // (AppCUI hid the tooltip on the click; it comes back only once the mouse leaves the row and comes on it again)
+    if (y == 0 && !requirementLine.empty()) {
+        if (button == MouseButton::Left)
+            GView::App::ShowTaskRequirement(obj.operator->());
+        return;
+    }
     NoteUserInput();
     NoteReplayActivity();
     if (button == MouseButton::Left && ShowNavigationBandRow(x, y, true))

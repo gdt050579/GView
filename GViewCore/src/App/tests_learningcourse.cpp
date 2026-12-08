@@ -46,14 +46,18 @@ TEST_CASE("CourseMenuStudentWithoutSavedWork", "[learningcourse]")
     ctx.replaySteps  = 57;
     const auto rows  = BuildCourseMenuRows(ctx);
     REQUIRE(
-          Actions(rows) ==
-          std::vector<CourseAction>{ CourseAction::ProblemList, CourseAction::SaveWork, CourseAction::ResumeWork, CourseAction::ResetTaskFile });
-    REQUIRE(rows[1].enabled);
-    REQUIRE(rows[1].caption == "Save work to course");
-    REQUIRE(rows[1].detail == "12.3 KiB, 57 replay steps");
+          Actions(rows) == std::vector<CourseAction>{ CourseAction::ProblemList,
+                                                      CourseAction::TaskRequirement,
+                                                      CourseAction::ScoreDetails,
+                                                      CourseAction::SaveWork,
+                                                      CourseAction::ResumeWork,
+                                                      CourseAction::ResetTaskFile });
+    REQUIRE(rows[3].enabled);
+    REQUIRE(rows[3].caption == "Save work to course");
+    REQUIRE(rows[3].detail == "12.3 KiB, 57 replay steps");
     // nothing saved on the server: Resume is shown, disabled, and says why
-    REQUIRE_FALSE(rows[2].enabled);
-    REQUIRE(rows[2].detail == "(no saved work)");
+    REQUIRE_FALSE(rows[4].enabled);
+    REQUIRE(rows[4].detail == "(no saved work)");
 }
 
 TEST_CASE("CourseMenuStudentWithSolution", "[learningcourse]")
@@ -67,6 +71,8 @@ TEST_CASE("CourseMenuStudentWithSolution", "[learningcourse]")
     const auto rows       = BuildCourseMenuRows(ctx);
     REQUIRE(
           Actions(rows) == std::vector<CourseAction>{ CourseAction::ProblemList,
+                                                      CourseAction::TaskRequirement,
+                                                      CourseAction::ScoreDetails,
                                                       CourseAction::SaveWork,
                                                       CourseAction::ResumeWork,
                                                       CourseAction::CompareSolution,
@@ -80,7 +86,7 @@ TEST_CASE("CourseMenuStudentWithSolution", "[learningcourse]")
     REQUIRE(RowOf(rows, CourseAction::CompareSolution).caption == "Compare with the teacher's solution");
     REQUIRE(RowOf(rows, CourseAction::ReplaySolution).caption == "Replay the teacher's solution");
     // no staff rows for a student
-    REQUIRE(Actions(rows).size() == 8);
+    REQUIRE(Actions(rows).size() == 10);
 
     // a solution without a replay: no Replay row
     ctx.solutionHasReplay = false;
@@ -98,6 +104,8 @@ TEST_CASE("CourseMenuStaff", "[learningcourse]")
     const auto rows         = BuildCourseMenuRows(ctx);
     REQUIRE(
           Actions(rows) == std::vector<CourseAction>{ CourseAction::ProblemList,
+                                                      CourseAction::TaskRequirement,
+                                                      CourseAction::ScoreDetails,
                                                       CourseAction::SaveWork,
                                                       CourseAction::ResumeWork,
                                                       CourseAction::PublishSolution,
@@ -110,9 +118,13 @@ TEST_CASE("CourseMenuStaff", "[learningcourse]")
     ctx.canPublishSolutions = false;
     const auto notesStaff   = BuildCourseMenuRows(ctx);
     REQUIRE(
-          Actions(notesStaff) ==
-          std::vector<CourseAction>{
-                CourseAction::ProblemList, CourseAction::SaveWork, CourseAction::ResumeWork, CourseAction::EditReplayJournal, CourseAction::ResetTaskFile });
+          Actions(notesStaff) == std::vector<CourseAction>{ CourseAction::ProblemList,
+                                                            CourseAction::TaskRequirement,
+                                                            CourseAction::ScoreDetails,
+                                                            CourseAction::SaveWork,
+                                                            CourseAction::ResumeWork,
+                                                            CourseAction::EditReplayJournal,
+                                                            CourseAction::ResetTaskFile });
 
     // a window without a disassembly view: the rows that need it are disabled with the reason
     ctx.canPublishSolutions = true;
@@ -131,7 +143,10 @@ TEST_CASE("CourseMenuWorkStates", "[learningcourse]")
     ctx.work              = WorkState::Hidden;
     ctx.solutionAvailable = true;
     ctx.canSubmit         = true;
-    REQUIRE(Actions(BuildCourseMenuRows(ctx)) == std::vector<CourseAction>{ CourseAction::ProblemList, CourseAction::SubmitFlag, CourseAction::ResetTaskFile });
+    REQUIRE(
+          Actions(BuildCourseMenuRows(ctx)) ==
+          std::vector<CourseAction>{
+                CourseAction::ProblemList, CourseAction::TaskRequirement, CourseAction::ScoreDetails, CourseAction::SubmitFlag, CourseAction::ResetTaskFile });
 
     // turned off by the teacher: shown, disabled, with the reason
     ctx.work        = WorkState::Disabled;
@@ -139,6 +154,8 @@ TEST_CASE("CourseMenuWorkStates", "[learningcourse]")
     auto rows       = BuildCourseMenuRows(ctx);
     REQUIRE(
           Actions(rows) == std::vector<CourseAction>{ CourseAction::ProblemList,
+                                                      CourseAction::TaskRequirement,
+                                                      CourseAction::ScoreDetails,
                                                       CourseAction::SaveWork,
                                                       CourseAction::ResumeWork,
                                                       CourseAction::CompareSolution,
@@ -172,9 +189,11 @@ TEST_CASE("CourseMenuSolutionWindows", "[learningcourse]")
         ctx.notesAvailable      = true;
         ctx.canSubmit           = true;
         const auto rows         = BuildCourseMenuRows(ctx);
-        REQUIRE(Actions(rows) == std::vector<CourseAction>{ CourseAction::ProblemList, CourseAction::CloseSolutionWindow });
-        REQUIRE(rows[1].enabled);
-        REQUIRE(rows[1].caption == "Close solution window");
+        REQUIRE(
+              Actions(rows) == std::vector<CourseAction>{
+                                     CourseAction::ProblemList, CourseAction::TaskRequirement, CourseAction::ScoreDetails, CourseAction::CloseSolutionWindow });
+        REQUIRE(rows[3].enabled);
+        REQUIRE(rows[3].caption == "Close solution window");
     }
 }
 
@@ -191,6 +210,42 @@ TEST_CASE("CourseMenuProblemListFirst", "[learningcourse]")
             REQUIRE(rows[0].action == CourseAction::ProblemList);
             REQUIRE(rows[0].enabled);
             REQUIRE(rows[0].caption == "Problem list (server window)");
+        }
+}
+
+TEST_CASE("CourseMenuTaskRequirementSecond", "[learningcourse]")
+{
+    // the way to the requirement where F9 belongs to the viewer: second in every window, enabled in every state
+    for (const auto role : { WorkspaceRole::Student, WorkspaceRole::Solution, WorkspaceRole::Replay })
+        for (const auto work : { WorkState::Hidden, WorkState::Disabled, WorkState::NotConnected, WorkState::Available }) {
+            auto ctx           = StudentContext();
+            ctx.role           = role;
+            ctx.work           = work;
+            ctx.hasDissasmView = false;
+            ctx.canOpenItems   = false;
+            const auto rows    = BuildCourseMenuRows(ctx);
+            REQUIRE(rows.size() >= 2);
+            REQUIRE(rows[1].action == CourseAction::TaskRequirement);
+            REQUIRE(rows[1].enabled);
+            REQUIRE(rows[1].caption == "Task requirement");
+        }
+}
+
+TEST_CASE("CourseMenuScoreDetailsThird", "[learningcourse]")
+{
+    // the points of the whole course: third in every window, enabled in every state (the dialog says what it can show)
+    for (const auto role : { WorkspaceRole::Student, WorkspaceRole::Solution, WorkspaceRole::Replay })
+        for (const auto work : { WorkState::Hidden, WorkState::Disabled, WorkState::NotConnected, WorkState::Available }) {
+            auto ctx           = StudentContext();
+            ctx.role           = role;
+            ctx.work           = work;
+            ctx.hasDissasmView = false;
+            ctx.canOpenItems   = false;
+            const auto rows    = BuildCourseMenuRows(ctx);
+            REQUIRE(rows.size() >= 3);
+            REQUIRE(rows[2].action == CourseAction::ScoreDetails);
+            REQUIRE(rows[2].enabled);
+            REQUIRE(rows[2].caption == "Score details");
         }
 }
 

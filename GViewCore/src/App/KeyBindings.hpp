@@ -4,6 +4,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -117,6 +118,27 @@ class Collector : public KeyboardControlsInterface
     bool RegisterKeyText(std::string_view keys, std::string_view caption, std::string_view explanation) override;
 };
 
+// the keys a set of bindings reacts to (Key values; the Shift selection variants included)
+using KeySet = std::set<uint32>;
+
+// Forwards every registration to `inner` (an ApplyPass, or nullptr) and keeps the keys the bindings have afterwards: what a
+// viewer reacts to, without asking the viewer again (a registration may have side effects, e.g. the Dissasm key profile)
+class KeyRecorder : public KeyboardControlsInterface
+{
+    KeyboardControlsInterface* inner;
+    KeySet& keys;
+
+  public:
+    KeyRecorder(KeyboardControlsInterface* innerInterface, KeySet& usedKeys);
+    bool RegisterKey(KeyboardControl* binding) override;
+    bool BeginCategory(std::string_view name) override;
+    bool RegisterKeyText(std::string_view keyText, std::string_view caption, std::string_view explanation) override;
+};
+inline bool KeySetHas(const KeySet& keys, Key key)
+{
+    return (key != Key::None) && (keys.count(static_cast<uint32>(key)) != 0);
+}
+
 // Recomputes every row key from (pending) overrides
 void ResolveRows(std::vector<Row>& rows, const Registry& registry);
 
@@ -125,5 +147,6 @@ void ResolveRows(std::vector<Row>& rows, const Registry& registry);
 //  - "View.X" keys are active only while viewer X has the focus, "Panel*" keys only while a panel has the focus
 //    (keys of two different panel categories are never active together)
 //  - "Type.X" keys are active only for files of type X
+//  - the course keys of a task window win over the type plugin and panel keys; LearningRequirement also leaves a viewer its keys
 void ComputeConflicts(std::vector<Row>& rows);
 } // namespace GView::App::Keys

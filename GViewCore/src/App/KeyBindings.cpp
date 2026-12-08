@@ -309,6 +309,31 @@ bool Collector::RegisterKeyText(std::string_view keys, std::string_view caption,
     return true;
 }
 
+//=============================================================================== KeyRecorder ===
+KeyRecorder::KeyRecorder(KeyboardControlsInterface* innerInterface, KeySet& usedKeys) : inner(innerInterface), keys(usedKeys)
+{
+}
+bool KeyRecorder::RegisterKey(KeyboardControl* k)
+{
+    const bool result = inner != nullptr ? inner->RegisterKey(k) : true;
+    // the key the binding has once the inner pass wrote it
+    if ((k != nullptr) && (k->Key != Key::None)) {
+        keys.insert(static_cast<uint32>(k->Key));
+        if (k->HasFlag(KeyboardControlFlags::ShiftExtendsSelection))
+            keys.insert(static_cast<uint32>(k->Key | Key::Shift));
+    }
+    return result;
+}
+bool KeyRecorder::BeginCategory(std::string_view name)
+{
+    return inner != nullptr ? inner->BeginCategory(name) : true;
+}
+bool KeyRecorder::RegisterKeyText(std::string_view keyText, std::string_view caption, std::string_view explanation)
+{
+    // display-only entries ("0-9") are not single keys: nothing to keep
+    return inner != nullptr ? inner->RegisterKeyText(keyText, caption, explanation) : true;
+}
+
 //====================================================================================== Rows ===
 void ResolveRows(std::vector<Row>& rows, const Registry& registry)
 {
@@ -331,16 +356,23 @@ namespace
         ContextKind kind;
         std::string_view owner;    // section
         std::string_view category; // for panels: keys of different panel groups are never active together
+        bool yieldsToViewer = false; // a course key that a viewer using the same key keeps for itself (no conflict with it)
     };
-    // GView keys handled by a window of the course only (FileWindow), before the viewer / panel / type plugin keys
+    // GView keys handled by a window of the course only (FileWindow), before the panel / type plugin keys
     constexpr std::string_view COURSE_WINDOW_CAPTIONS[] = { "LearningSubmitFlag", "LearningCourse" };
+    // the same, but a viewer with the same key keeps it (the window then has the command only in the Course menu)
+    constexpr std::string_view COURSE_WINDOW_YIELDING_CAPTIONS[] = { "LearningRequirement" };
     Context GetContext(const Row& r)
     {
         const std::string_view section = r.section;
-        if (EqualsIgnoreCase(section, SECTION_GVIEW))
+        if (EqualsIgnoreCase(section, SECTION_GVIEW)) {
             for (const auto caption : COURSE_WINDOW_CAPTIONS)
                 if (EqualsIgnoreCase(r.caption, caption))
                     return { ContextKind::CourseWindow, section, {} };
+            for (const auto caption : COURSE_WINDOW_YIELDING_CAPTIONS)
+                if (EqualsIgnoreCase(r.caption, caption))
+                    return { ContextKind::CourseWindow, section, {}, true };
+        }
         if (StartsWithIgnoreCase(section, SECTION_VIEW_PREFIX))
             return { ContextKind::Viewer, section, {} };
         if (StartsWithIgnoreCase(section, SECTION_TYPE_PREFIX))
@@ -355,10 +387,13 @@ namespace
     {
         // the course keys win over the command bar keys of a course window (type plugin commands, panel keys), not over a viewer
         // key (a viewer handles its keys before the window): a conflict with the keys that are always active, the viewers and each
-        // other
+        // other. A yielding course key leaves the viewer its key on purpose: no conflict with a viewer
         if ((a.kind == ContextKind::CourseWindow) || (b.kind == ContextKind::CourseWindow)) {
-            const auto other = (a.kind == ContextKind::CourseWindow) ? b.kind : a.kind;
-            return (other == ContextKind::Global) || (other == ContextKind::CourseWindow) || (other == ContextKind::Viewer);
+            const auto& course = (a.kind == ContextKind::CourseWindow) ? a : b;
+            const auto& other  = (a.kind == ContextKind::CourseWindow) ? b : a;
+            if (other.kind == ContextKind::Viewer)
+                return !course.yieldsToViewer;
+            return (other.kind == ContextKind::Global) || (other.kind == ContextKind::CourseWindow);
         }
         if ((a.kind == ContextKind::Global) || (b.kind == ContextKind::Global))
             return true;

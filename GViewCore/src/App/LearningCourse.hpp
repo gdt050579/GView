@@ -23,6 +23,8 @@ using GView::Security::Learning::WorkspaceRole;
 
 enum class CourseAction : uint8 {
     ProblemList,         // Problem list (server window): the Learning window, this task selected
+    TaskRequirement,     // Task requirement: the description of the problem (ShowTaskRequirement, also F9)
+    ScoreDetails,        // Score details: the student's points per problem and week (ShowLearningScoreDialog)
     SaveWork,            // Save work to course
     ResumeWork,          // Resume work from course
     CompareSolution,     // Compare with the teacher's solution
@@ -67,7 +69,8 @@ struct CourseMenuRow {
     bool enabled{ true }; // a disabled row is shown grayed out; choosing it shows the detail
 };
 
-// The rows of the Course menu, in order. Every window starts with Problem list (back to the catalogue). Student windows:
+// The rows of the Course menu, in order. Every window starts with Problem list (back to the catalogue), Task requirement
+// (the only way to it in the viewers that keep F9 for themselves) and Score details. Student windows:
 // Save / Resume (when the server has course work), Compare / Replay (when a solution is published for the student / it has a
 // replay), Course note (notes on), Submit flag (submissions on), Reset the task file (last; disabled while nothing can be
 // downloaded); course staff add Publish solution... and Edit replay journal... before it. Solution / Replay windows: Close

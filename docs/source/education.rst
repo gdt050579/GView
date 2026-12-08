@@ -40,7 +40,15 @@ workflow is not impacted.
 The window lists the published **weeks**; each week contains **problems** (graded tasks,
 with current points and the student's attempts) and **resources** (files, text notes and
 links shared by the teacher). Disabled weeks and items are never shown. *Details* shows the
-description; *Open* (or Enter) downloads the selected item.
+description, word wrapped to the window (the description may be one long paragraph per
+language); *Open* (or Enter) downloads the selected item.
+
+Once a problem is open, its description stays at hand. The first row of the disassembly view
+is the ``REQ:`` banner (in every window of the problem: the student's, the teacher's solution
+and its replay): the description on one line, cut with ``...``; hovering it shows all of it in
+a tooltip and a click opens it in a window of its own, word wrapped. ``F9`` opens the same
+window, and *Task requirement* in the ``F12`` *Course* menu (the second row, every window)
+reaches it from the views that keep ``F9`` for themselves (buffer, lexical).
 
 The newest week is listed first; the *Weeks: newest first* / *Weeks: oldest first* button
 (``Alt+K``) switches the order. GView remembers the order and the weeks the student folded,
@@ -165,6 +173,13 @@ together with a short explanation of the reasoning:
   can try again.
 * If the solution is correct, the server returns a success response and the number
   of points assigned for that task.
+* *Points* in the Learning window (also *Course* > *Score details*, and the ``F12`` *Course*
+  menu of a task window) lists the student's points per problem, grouped by week: solved,
+  attempted or not started, the attempts, the points received, the maximum and what an
+  unsolved problem is worth now, with a subtotal per week. When the course server offers
+  score details (``GetScore``), the list also has the problems of the weeks that are no longer
+  visible and the teacher's manual adjustments, and the total is fully explained; otherwise
+  it shows the visible weeks and names the rest of the total *Other points*.
 * If the network fails, *Retry* resends the same submission (same submission id), so a
   retry is never counted as an extra attempt.
 * When the course policy asks for it (``submission.attachWork``), the student's work in the

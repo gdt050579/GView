@@ -1130,6 +1130,14 @@ namespace View
 
             void AnalyzeMousePosition(int x, int y, MousePositionInfo& mpInfo);
 
+            // the REQ: banner on row 0 (never used by the lines) of a window of a problem of the course (any role): the requirement on one
+            // line, all of it in a tooltip on hover, its window on a click. Empty: not a window of the course, row 0 is left as it is
+            std::string requirementLine; // FlattenToLine of the description
+            std::string requirementFull; // the description as the teacher wrote it
+            bool mouseOnBanner = false;
+            void LoadRequirement();
+            void PaintRequirementBanner(AppCUI::Graphics::Renderer& renderer);
+
             void MoveTo(int32 offset = 0, int32 lines = 0, AppCUI::Input::Key key = AppCUI::Input::Key::None, bool select = false);
             void MoveScrollTo(int32 offset, int32 lines);
 
@@ -1521,6 +1529,8 @@ namespace View
             virtual bool OnMouseDrag(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual void OnMouseReleased(int x, int y, Input::MouseButton button, Input::Key) override;
             virtual bool OnMouseWheel(int x, int y, Input::MouseWheel direction, Input::Key) override;
+            bool OnMouseOver(int x, int y) override;
+            bool OnMouseLeave() override;
 
             // Events
             virtual bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 characterCode) override;

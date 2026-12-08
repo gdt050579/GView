@@ -1,6 +1,7 @@
 #include "LearningSession.hpp"
 #include "CatalogueView.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace GView::Security::Learning
@@ -503,6 +504,30 @@ DeleteSolutionOutcome LearningSession::PerformDeleteSolution(IHttpTransport& t, 
     return o;
 }
 
+// ---------------------------------------------------------------------------- score details (optional)
+ScoreResult LearningSession::PerformGetScore(IHttpTransport& t, const std::atomic<bool>* cancel)
+{
+    ScoreResult r;
+    HttpRequest req;
+    req.path             = "/GView/GetScore";
+    req.maxResponseBytes = MAX_JSON_RESPONSE_BYTES;
+    req.cancel           = cancel;
+    auto resp            = t.Post(req);
+    if (!resp.IsSuccess()) {
+        r.notSupported = resp.transportOk && (resp.status == 404 || resp.status == 405);
+        r.error        = resp.ToError();
+        r.status       = Utils::GStatus::Error(DescribeError(r.error));
+        return r;
+    }
+    r.status = ParseScoreResponse(ToView(resp.body), r.report);
+    if (!r.status.ok) {
+        r.error.code       = ErrorCode::Protocol;
+        r.error.httpStatus = resp.status;
+        r.error.details    = r.status.message;
+    }
+    return r;
+}
+
 // ============================================================================ lifecycle
 LearningSession::LearningSession() : LearningSession(Dependencies{})
 {
@@ -827,6 +852,7 @@ Utils::GStatus LearningSession::ApplyConnectResult(ConnectionInfo&& newInfo, std
         // replaced by every GetWork answer
         workDisabledByServer = false;
         workServerMaxBytes   = 0;
+        scoreNotSupported    = false; // the server may have been updated: asked again after every connect
         if (result.response.canPublishSolutions.has_value())
             canPublishSolutions = *result.response.canPublishSolutions;
         if (result.response.audiences.has_value())
@@ -928,6 +954,48 @@ size_t LearningSession::SubmissionWorkCap() const noexcept
     return policy.has_value() ? SubmissionWorkMaxBytes(policy->submission.attachWorkMaxBytes) : 0;
 }
 
+ScoreAvailability LearningSession::GetScoreAvailability() const noexcept
+{
+    if (state == SessionState::Legacy)
+        return ScoreAvailability::NotSupported; // a pre-v2 server has no GetScore: never asked
+    if (state != SessionState::Active || !transport)
+        return ScoreAvailability::Unavailable;
+    return scoreNotSupported ? ScoreAvailability::NotSupported : ScoreAvailability::Available;
+}
+
+Utils::GStatus LearningSession::RequestScore(ScoreCallback done)
+{
+    switch (GetScoreAvailability()) {
+    case ScoreAvailability::Available:
+        break;
+    case ScoreAvailability::NotSupported:
+        return Utils::GStatus::Error("this course server does not provide score details");
+    default:
+        return Utils::GStatus::Error(state == SessionState::Expired ? "the course policy has expired; reconnect first" : "not connected to the course");
+    }
+    auto t           = transport;
+    const uint64 gen = generation;
+    // a read-only fetch: it does not make the course window busy
+    RunJob(
+          [this, t, gen, done]() -> BackgroundWorker::Completion {
+              auto result = std::make_shared<ScoreResult>(PerformGetScore(*t, &cancelJobs));
+              return [this, gen, result, done]() {
+                  if (gen != generation)
+                      return;
+                  if (result->status.ok)
+                      lastConnect.score = result->report.total;
+                  else if (result->notSupported)
+                      scoreNotSupported = true;
+                  else if (result->error.code == ErrorCode::PolicyExpired)
+                      ExpireLocally("policy_expired");
+                  if (done)
+                      done(*result);
+              };
+          },
+          false);
+    return Utils::GStatus::Ok();
+}
+
 Utils::GStatus LearningSession::Submit(std::string_view problem, SecureString flag, SecureString explanation, SubmitCallback done)
 {
     return Submit(problem, std::move(flag), std::move(explanation), std::nullopt, std::move(done));
@@ -1012,6 +1080,9 @@ Utils::GStatus LearningSession::Submit(
                 submissions.Consume(shared->problem);
             if (outcome->status.ok && (outcome->result.correct || outcome->result.alreadySolved))
             {
+                const auto& r = outcome->result;
+                // the points of this submission are the problem's only for the first correct answer (a legacy body has none)
+                const bool firstSolve = r.correct && !r.alreadySolved && !r.duplicate && !r.legacy;
                 for (auto& w : catalogue.weeks)
                 {
                     for (auto& p : w.problems)
@@ -1020,8 +1091,12 @@ Utils::GStatus LearningSession::Submit(
                         {
                             p.hasMe     = true;
                             p.me.solved = true;
-                            if (outcome->result.attempts > 0)
-                                p.me.attempts = outcome->result.attempts;
+                            if (r.attempts > 0)
+                                p.me.attempts = r.attempts;
+                            if (firstSolve) {
+                                p.me.pointsAwarded    = std::clamp<int64>(r.points, 0, MAX_SCORE_POINTS);
+                                p.me.hasPointsAwarded = true;
+                            }
                         }
                     }
                 }
@@ -1071,6 +1146,7 @@ Utils::GStatus LearningSession::EndSession(std::string_view reason)
     lastConnect            = {};
     catalogue              = {};
     catalogueLoaded        = false;
+    scoreNotSupported      = false;
     sessionId.clear();
     submissions.Clear();
     pendingBinding.reset();

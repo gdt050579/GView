@@ -30,6 +30,9 @@ Implements the server side of docs/source/learning_mode_protocol.rst for end-to-
   POST /GView/PublishSolution         course staff only; one solution per (problem, audience): a second create is a
                                       409 naming the existing one ("id" / "revision" in the envelope)
   POST /GView/DeleteSolution          course staff only
+  POST /GView/GetScore                score details: every problem solved or attempted (also the archived week 0 that
+                                      the catalogue no longer lists) and the manual adjustments, "total" equal to the
+                                      Connect score; --score-details off answers 404 (a server without it)
   OPTIONS *                         CORS preflight for browser clients (--cors-origin)
 
 Transport: HTTPS by default, with a self-signed certificate generated at start-up; the printed connection string
@@ -78,6 +81,12 @@ it + 64 KiB are a 413). The document is validated like a SaveWork document (with
 in memory with the submission; the answer says "workStored": true/false. A bad attachment never refuses the flag (it
 is graded, the attachment is dropped); a resent clientSubmissionId keeps the first attachment. Only sizes and step
 counts are logged, never the content.
+
+Score details: the student starts with a solved problem of an archived week ("w0_warmup", 10 points, not in the
+catalogue) and one adjustment (+5, "Bonus: lab activity"), so the score is 15 before any submission. The catalogue
+sends me.pointsAwarded (0 while unsolved) and me.solvedAt; --score-details on|off (default on) serves or hides
+POST /GView/GetScore (off: 404, the client then shows the catalogue alone and the 15 points as "Other points").
+w1_xor_key has a long bilingual description (word wrap of the Details and requirement windows).
 
 Requires: Python 3.9+, cryptography.
 """
@@ -183,18 +192,35 @@ class StubState:
         self.ca_pem = None  # set when the server uses its own self-signed certificate
         self.attempts = {}           # problem -> attempts
         self.solved = set()
+        self.solved_at = {}          # problem -> unix time of the first correct answer
+        self.awarded = {}            # problem -> points of the first correct answer
         self.submissions = {}        # clientSubmissionId -> response
         self.submission_work = {}    # clientSubmissionId (or a counter) -> the work attached to it (the first one)
         self.telemetry_seen = set()  # (sessionId, seq)
         self.telemetry_events = 0
-        self.score = 0
+        # score details: a week that is no longer listed in the catalogue, and a manual adjustment by the teacher
+        now = int(time.time())
+        self.archived_items = [
+            {"problem": "w0_warmup", "title": "Warm-up: the first disassembly", "week": "w0",
+             "weekTitle": "Week 0 - Warm-up", "pointsMax": 10, "pointsMin": 10, "pointsAwarded": 10, "solved": True,
+             "attempts": 1, "solvedAt": now - 14 * 86400},
+        ]
+        self.adjustments = [{"reason": "Bonus: lab activity", "points": 5, "at": now - 7 * 86400}]
+        # the invariant of GetScore: total == sum(items.pointsAwarded) + sum(adjustments.points)
+        self.score = sum(i["pointsAwarded"] for i in self.archived_items) + sum(a["points"] for a in self.adjustments)
         self.weeks_served = 0        # GetWeeks answers (--change-week-after)
         # week 1 (visible) + an item that is disabled; week 2 is not visible yet and is never sent
         self.items = {
             "w1_stack_var": {"problem": True, "mode": "memory", "flag": "3", "points": 100, "fileName": "stack_var.exe",
-                             "content": make_mz("w1_stack_var", 3), "title": "Count the stack variables", "explain": True},
+                             "content": make_mz("w1_stack_var", 3), "title": "Count the stack variables", "explain": True,
+                             "description": "How many local variables does the main function keep on the stack?"},
             "w1_xor_key": {"problem": True, "mode": "file", "flag": "0x5a", "points": 50, "fileName": "xor_key.exe",
-                           "content": make_mz("w1_xor_key", 2), "title": "Find the XOR key"},
+                           "content": make_mz("w1_xor_key", 2), "title": "Find the XOR key",
+                           # one long paragraph per language: the client word wraps it
+                           "description": "Care este cea mai mare valoare initiala a primei variabile (ebp-4) pentru "
+                                          "care, dupa terminarea buclei, a 2-a variabila (ebp-8) va avea valoarea 6?\n"
+                                          "What is the largest initial value of the first variable (ebp-4) for which, "
+                                          "after the loop ends, the 2nd variable (ebp-8) will have the value 6?"},
             "w1_notes": {"problem": False, "kind": "text", "mode": "file", "fileName": "notes.md",
                          "content": b"# Lab notes\n\nWeek 1: the stack, the heap and the first sections of a PE file.\n",
                          "title": "Lab notes"},
@@ -327,10 +353,15 @@ class StubState:
             entry = {"name": name, "title": it["title"], "order": order, "deliveryMode": self.delivery_mode(it),
                      "fileName": it["fileName"], "size": len(it["content"]),
                      "sha256": hashlib.sha256(it["content"]).hexdigest()}
+            if "description" in it:
+                entry["description"] = it["description"]
             if it["problem"]:
-                entry.update({"pointsMax": it["points"], "pointsCurrent": it["points"],
+                entry.update({"pointsMax": it["points"], "pointsCurrent": it["points"], "pointsMin": it["points"],
                               "submission": {"requireExplanation": self.args.require_explanation and it.get("explain", False)},
-                              "me": {"solved": name in self.solved, "attempts": self.attempts.get(name, 0)}})
+                              "me": {"solved": name in self.solved, "attempts": self.attempts.get(name, 0),
+                                     "pointsAwarded": self.awarded.get(name, 0)}})
+                if name in self.solved_at:
+                    entry["me"]["solvedAt"] = self.solved_at[name]
                 if self.args.work != "absent":
                     work = self.work.get((subject_of(token), name))
                     entry["me"].update({"workSavedAt": work["updatedAt"] if work else 0,
@@ -361,6 +392,22 @@ class StubState:
                                           "url": "https://gdt050579.github.io/GView/"})
             weeks.append(week)
         return {"status": "ok", "weeks": weeks}
+
+    def score_report(self) -> dict:
+        """POST /GView/GetScore: the archived problems, then every problem of the catalogue solved or attempted"""
+        items = [dict(i) for i in self.archived_items]
+        for name, it in self.items.items():
+            if not it["problem"] or name in self.disabled:
+                continue
+            if name not in self.solved and self.attempts.get(name, 0) == 0:
+                continue
+            item = {"problem": name, "title": it["title"], "week": "w1", "weekTitle": "Week 1",
+                    "pointsMax": it["points"], "pointsMin": it["points"], "pointsAwarded": self.awarded.get(name, 0),
+                    "solved": name in self.solved, "attempts": self.attempts.get(name, 0)}
+            if name in self.solved_at:
+                item["solvedAt"] = self.solved_at[name]
+            items.append(item)
+        return {"status": "ok", "total": self.score, "items": items, "adjustments": [dict(a) for a in self.adjustments]}
 
     def delivery_mode(self, it: dict) -> str:
         """catalogue deliveryMode and X-GView-Delivery: "file" only when the policy stores files AND the teacher set
@@ -515,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.submit(body)
             elif path == "/GView/Telemetry":
                 self.telemetry(body, token)
+            elif path == "/GView/GetScore" and st.args.score_details == "on":
+                self.reply_json(200, st.score_report())
             elif path in NOTE_ENDPOINTS and st.args.notes != "absent":
                 self.notes_endpoint(path, body)
             elif path in WORK_ENDPOINTS and st.args.work != "absent":
@@ -1077,6 +1126,8 @@ class Handler(BaseHTTPRequestHandler):
             points = it["points"]
             st.score += points
             st.solved.add(problem)
+            st.solved_at[problem] = int(time.time())
+            st.awarded[problem] = points
         resp = {"status": "ok", "correct": correct, "points": points, "attempts": attempts, "alreadySolved": already,
                 "duplicate": False, "details": "Correct!" if correct else "Wrong flag", "totalScore": st.score}
         # the work of the task (policy submission.attachWork): stored with the submission; never a reason to refuse it
@@ -1187,6 +1238,8 @@ def main():
     ap.add_argument("--problem-file", action="append", default=[], metavar="NAME=PATH",
                     help="serve the content of problem NAME from the file PATH (e.g. a real executable, to test the "
                          "disassembly view); may be repeated")
+    ap.add_argument("--score-details", choices=["on", "off"], default="on",
+                    help="serve POST /GView/GetScore (off: 404, as a server without score details)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     if args.launch_code is not None and not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", args.launch_code):

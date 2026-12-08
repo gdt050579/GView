@@ -40,6 +40,9 @@ Each week has **problems** (graded) and **resources** (files, notes and links fr
 * Fold the weeks you are done with (``Space`` on the week): GView remembers it. When the teacher changes a folded
   week, it is marked ``[updated]`` until you unfold it.
 * Select a problem and press *Open* (``Enter``). *Details* shows its full description.
+* *Points* (also *Course > Score details*) lists your points per problem and week: solved, attempted or not started,
+  your attempts, the points you got, the maximum and what an unsolved problem is worth now. When the course server
+  provides it, the list also has the weeks that are no longer shown and the bonuses or penalties of your teacher.
 
 A worked example
 ----------------
@@ -47,7 +50,8 @@ A worked example
 Say the problem asks for the XOR key a program uses.
 
 1. Open the problem. GView shows the file with the best viewer for its type.
-2. ``F4`` switches to the next view: press it until the disassembly is shown.
+2. ``F4`` switches to the next view: press it until the disassembly is shown. Its first row, ``REQ:``, is what the
+   problem asks: hover it to read all of it, click it (or press ``F9``) to open it in a window of its own.
 3. ``F2`` goes to the entry point. Move with the arrows; ``Space`` follows the call or the jump under the cursor,
    ``Ctrl+Q`` jumps back to where you were (``Ctrl+E`` forward again).
 4. Name what you understand: ``N`` renames a function, a label or a variable, ``C`` adds a comment. The name under
@@ -67,6 +71,9 @@ Save your work and come back to it
 ``F12`` in a problem window opens its *Course* menu:
 
 * **Problem list** - back to the list, with this problem selected.
+* **Task requirement** - the description of the problem (``F9`` in the disassembly; the buffer and lexical views
+  keep ``F9`` for their own command).
+* **Score details** - your points per problem and week (as *Points* in the problem list).
 * **Save work to course** (windows with a disassembly view) - your names, comments and the steps you took, kept on
   the course server. On another
   computer or in the browser, *Resume work from course* (or *Open with work* in the list) brings them back.

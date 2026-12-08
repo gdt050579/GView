@@ -68,6 +68,20 @@ struct SubmitOutcome {
     bool workDropped{ false };
 };
 
+struct ScoreResult {
+    Utils::GStatus status;
+    ServerError error;
+    bool notSupported{ false }; // 404 / 405: the server has no GetScore (the UI shows the catalogue alone)
+    ScoreReport report;
+};
+
+// Score details (optional GetScore) as seen by the UI
+enum class ScoreAvailability : uint8 {
+    Unavailable,  // no Active session (disconnected, connecting, expired, error)
+    NotSupported, // a legacy server, or GetScore answered 404 / 405 in this session (not asked again)
+    Available,
+};
+
 // Course notes (spec §10.11) as seen by the UI
 enum class NotesAvailability : uint8 {
     Absent,           // no policy, or a policy without a "notes" object (server without notes): no Notes UI
@@ -131,6 +145,7 @@ class LearningSession
     using StatusCallback   = std::function<void(const Utils::GStatus&)>;
     using DownloadCallback = std::function<void(DownloadResult&)>;
     using SubmitCallback   = std::function<void(const SubmitOutcome&)>;
+    using ScoreCallback          = std::function<void(const ScoreResult&)>;
     using NoteOpCallback   = std::function<void(const NoteOpOutcome&)>;
     using WorkCallback           = std::function<void(WorkResult&)>;
     using SaveWorkCallback       = std::function<void(const SaveWorkOutcome&)>;
@@ -237,6 +252,8 @@ class LearningSession
     bool workDisabledByServer{ false };         // 403 FORBIDDEN from GetWork / SaveWork for a student
     uint32 workServerMaxBytes{ 0 };             // "maxBytes" of the last GetWork (0 = not known yet)
 
+    bool scoreNotSupported{ false }; // GetScore answered 404 / 405 since the last connect: not asked again
+
     // activity / time accounting (monotonic ms)
     std::atomic<uint64> lastActivityMs{ 0 };
     bool idle{ false };
@@ -306,6 +323,8 @@ class LearningSession
           IHttpTransport& t, std::string_view problem, std::optional<int64> id, const std::atomic<bool>* cancel = nullptr);
     static PublishOutcome PerformPublishSolution(IHttpTransport& t, const PublishSolutionRequest& req, const std::atomic<bool>* cancel = nullptr);
     static DeleteSolutionOutcome PerformDeleteSolution(IHttpTransport& t, int64 id, const std::atomic<bool>* cancel = nullptr);
+    // score details: one Post of "{}"; 404 / 405 => notSupported
+    static ScoreResult PerformGetScore(IHttpTransport& t, const std::atomic<bool>* cancel = nullptr);
 
     // ---------------- UI thread state machine ----------------
     // Parses the connection string and starts the connect job. done() runs on the UI thread.
@@ -322,6 +341,13 @@ class LearningSession
     Utils::GStatus Submit(std::string_view problem, SecureString flag, SecureString explanation, std::optional<SubmissionWork> work, SubmitCallback done);
     // policy submission.attachWork (a session with a policy only)
     bool AttachesWorkToSubmissions() const noexcept;
+
+    // ---------------- score details (UI thread) ----------------
+    ScoreAvailability GetScoreAvailability() const noexcept;
+    // GetScore when Available (the returned status refuses it otherwise; done() is then not called). done() runs on the UI
+    // thread (not at all when the session ended or reconnected in the meantime). A report also refreshes the score of
+    // GetStatus() from its total; 404 / 405 makes the availability NotSupported until the next connect.
+    Utils::GStatus RequestScore(ScoreCallback done);
     // the cap of the work attached to a submission: min(policy submission.attachWorkMaxBytes, MAX_WORK_DOCUMENT_BYTES)
     size_t SubmissionWorkCap() const noexcept;
 

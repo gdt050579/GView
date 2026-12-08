@@ -352,3 +352,89 @@ TEST_CASE("The course keys win over the type plugin and panel keys of a course w
     REQUIRE(others[3].conflictWith == 2);
     REQUIRE(others[4].conflictWith == -1);
 }
+
+TEST_CASE("The requirement key yields to the viewer keys, not to the other keys", "[KeyBindings]")
+{
+    std::vector<Row> rows = {
+        MakeRow("GView", "", "LearningRequirement", Key::F9),       // 0
+        MakeRow("View.Buffer", "", "ChangeSelectionType", Key::F9), // 1 viewer: the viewer keeps the key, no conflict
+        MakeRow("View.Lexical", "", "FoldAll", Key::F9),            // 2
+        MakeRow("Type.PE", "Panels", "PanelSelect", Key::F9),       // 3 panel: the course key wins
+    };
+    ComputeConflicts(rows);
+    for (const auto& r : rows)
+        REQUIRE(r.conflictWith == -1);
+    // a type plugin command (a viewer key on it would conflict with it by itself): the course key wins
+    std::vector<Row> plugin = {
+        MakeRow("GView", "", "LearningRequirement", Key::F9), // 0
+        MakeRow("Type.ELF", "", "PluginOnF9", Key::F9),       // 1
+    };
+    ComputeConflicts(plugin);
+    REQUIRE(plugin[0].conflictWith == -1);
+    REQUIRE(plugin[1].conflictWith == -1);
+
+    // the keys that are always active and the other course keys: conflicts
+    std::vector<Row> others = {
+        MakeRow("GView", "", "LearningRequirement", Key::F10), // 0
+        MakeRow("GView", "", "LearningSubmitFlag", Key::F10),  // 1 another course key
+        MakeRow("GView", "", "LearningRequirement", Key::F8),  // 2 (a second row, as after a rebind in the window)
+        MakeRow("Generic.Dropper", "", "Dropper", Key::F8),    // 3 a generic plugin: always active
+        MakeRow("GView", "", "FindDialog", Key::F7),           // 4
+        MakeRow("GView", "", "LearningRequirement", Key::F7),  // 5 a GView key
+    };
+    ComputeConflicts(others);
+    REQUIRE(others[0].conflictWith == 1);
+    REQUIRE(others[1].conflictWith == 0);
+    REQUIRE(others[2].conflictWith == 3);
+    REQUIRE(others[3].conflictWith == 2);
+    REQUIRE(others[4].conflictWith == 5);
+    REQUIRE(others[5].conflictWith == 4);
+
+    // the other course keys still conflict with a viewer key
+    std::vector<Row> submit = {
+        MakeRow("GView", "", "LearningSubmitFlag", Key::F9),        // 0
+        MakeRow("View.Buffer", "", "ChangeSelectionType", Key::F9), // 1
+    };
+    ComputeConflicts(submit);
+    REQUIRE(submit[0].conflictWith == 1);
+    REQUIRE(submit[1].conflictWith == 0);
+}
+
+TEST_CASE("KeyRecorder keeps the keys the bindings have after the inner pass", "[KeyBindings]")
+{
+    Registry registry;
+    registry.SetOverride("View.Test", "Moved", Key::Ctrl | Key::M);
+    registry.SetOverride("View.Test", "Removed", Key::None);
+    GView::KeyboardControl moved    = { Key::F9, "Moved", "", 1 };
+    GView::KeyboardControl removed  = { Key::F8, "Removed", "", 2 };
+    GView::KeyboardControl kept     = { Key::F7, "Kept", "", 3 };
+    GView::KeyboardControl selector = { Key::Down, "MoveDown", "", 4, KeyBindingFlags::ShiftExtendsSelection };
+
+    KeySet used;
+    ApplyPass pass(registry, "View.Test");
+    KeyRecorder recorder(&pass, used);
+    REQUIRE(recorder.RegisterKey(&moved));
+    REQUIRE(recorder.RegisterKey(&removed));
+    REQUIRE(recorder.RegisterKey(&kept));
+    REQUIRE(recorder.RegisterKey(&selector));
+    REQUIRE_FALSE(recorder.RegisterKey(nullptr)); // the answer of the inner pass
+    REQUIRE(recorder.BeginCategory("Navigation"));
+    REQUIRE(recorder.RegisterKeyText("0-9", "Bookmarks", "Go to a bookmark"));
+
+    REQUIRE(moved.Key == (Key::Ctrl | Key::M)); // the inner pass ran
+    REQUIRE(KeySetHas(used, Key::Ctrl | Key::M));
+    REQUIRE_FALSE(KeySetHas(used, Key::F9)); // the default key of a moved binding is free
+    REQUIRE_FALSE(KeySetHas(used, Key::F8)); // unassigned
+    REQUIRE(KeySetHas(used, Key::F7));
+    REQUIRE(KeySetHas(used, Key::Down));
+    REQUIRE(KeySetHas(used, Key::Shift | Key::Down));
+    REQUIRE_FALSE(KeySetHas(used, Key::None));
+    REQUIRE(used.size() == 4);
+
+    // without an inner pass: the keys as they are
+    KeySet plain;
+    KeyRecorder alone(nullptr, plain);
+    REQUIRE(alone.RegisterKey(&kept));
+    REQUIRE(alone.RegisterKey(nullptr));
+    REQUIRE(plain.size() == 1);
+}

@@ -169,6 +169,23 @@ bool IsLearningProblem(const GView::Object* obj) noexcept
     return b != nullptr && b->problem;
 }
 
+bool GetTaskRequirement(const GView::Object* obj, std::string& title, std::string& description) noexcept
+{
+    try {
+        const auto* b = GetSession().FindBinding(obj);
+        if (b == nullptr || !b->problem)
+            return false;
+        const auto* item = GetSession().GetCatalogue().Find(b->item, true);
+        if (item == nullptr)
+            return false;
+        title       = item->title.empty() ? item->name : item->title;
+        description = item->description;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 WorkspaceRole GetWorkspaceRole(const GView::Object* obj) noexcept
 {
     const auto* b = GetSession().FindBinding(obj);
