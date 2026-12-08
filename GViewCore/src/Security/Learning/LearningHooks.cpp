@@ -171,8 +171,7 @@ bool IsLearningProblem(const GView::Object* obj) noexcept
 
 bool GetTaskRequirement(const GView::Object* obj, std::string& title, std::string& description) noexcept
 {
-    try
-    {
+    try {
         const auto* b = GetSession().FindBinding(obj);
         if (b == nullptr || !b->problem)
             return false;
@@ -182,9 +181,7 @@ bool GetTaskRequirement(const GView::Object* obj, std::string& title, std::strin
         title       = item->title.empty() ? item->name : item->title;
         description = item->description;
         return true;
-    }
-    catch (...)
-    {
+    } catch (...) {
         return false;
     }
 }

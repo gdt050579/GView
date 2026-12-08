@@ -317,8 +317,7 @@ bool KeyRecorder::RegisterKey(KeyboardControl* k)
 {
     const bool result = inner != nullptr ? inner->RegisterKey(k) : true;
     // the key the binding has once the inner pass wrote it
-    if ((k != nullptr) && (k->Key != Key::None))
-    {
+    if ((k != nullptr) && (k->Key != Key::None)) {
         keys.insert(static_cast<uint32>(k->Key));
         if (k->HasFlag(KeyboardControlFlags::ShiftExtendsSelection))
             keys.insert(static_cast<uint32>(k->Key | Key::Shift));
@@ -366,8 +365,7 @@ namespace
     Context GetContext(const Row& r)
     {
         const std::string_view section = r.section;
-        if (EqualsIgnoreCase(section, SECTION_GVIEW))
-        {
+        if (EqualsIgnoreCase(section, SECTION_GVIEW)) {
             for (const auto caption : COURSE_WINDOW_CAPTIONS)
                 if (EqualsIgnoreCase(r.caption, caption))
                     return { ContextKind::CourseWindow, section, {} };

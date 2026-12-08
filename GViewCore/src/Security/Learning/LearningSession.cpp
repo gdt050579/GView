@@ -513,16 +513,14 @@ ScoreResult LearningSession::PerformGetScore(IHttpTransport& t, const std::atomi
     req.maxResponseBytes = MAX_JSON_RESPONSE_BYTES;
     req.cancel           = cancel;
     auto resp            = t.Post(req);
-    if (!resp.IsSuccess())
-    {
+    if (!resp.IsSuccess()) {
         r.notSupported = resp.transportOk && (resp.status == 404 || resp.status == 405);
         r.error        = resp.ToError();
         r.status       = Utils::GStatus::Error(DescribeError(r.error));
         return r;
     }
     r.status = ParseScoreResponse(ToView(resp.body), r.report);
-    if (!r.status.ok)
-    {
+    if (!r.status.ok) {
         r.error.code       = ErrorCode::Protocol;
         r.error.httpStatus = resp.status;
         r.error.details    = r.status.message;
@@ -967,15 +965,13 @@ ScoreAvailability LearningSession::GetScoreAvailability() const noexcept
 
 Utils::GStatus LearningSession::RequestScore(ScoreCallback done)
 {
-    switch (GetScoreAvailability())
-    {
+    switch (GetScoreAvailability()) {
     case ScoreAvailability::Available:
         break;
     case ScoreAvailability::NotSupported:
         return Utils::GStatus::Error("this course server does not provide score details");
     default:
-        return Utils::GStatus::Error(
-              state == SessionState::Expired ? "the course policy has expired; reconnect first" : "not connected to the course");
+        return Utils::GStatus::Error(state == SessionState::Expired ? "the course policy has expired; reconnect first" : "not connected to the course");
     }
     auto t           = transport;
     const uint64 gen = generation;
@@ -1097,8 +1093,7 @@ Utils::GStatus LearningSession::Submit(
                             p.me.solved = true;
                             if (r.attempts > 0)
                                 p.me.attempts = r.attempts;
-                            if (firstSolve)
-                            {
+                            if (firstSolve) {
                                 p.me.pointsAwarded    = std::clamp<int64>(r.points, 0, MAX_SCORE_POINTS);
                                 p.me.hasPointsAwarded = true;
                             }

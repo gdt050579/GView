@@ -21,7 +21,7 @@ struct ScoreProblemRow {
     std::string title;
     ProblemProgress progress{ ProblemProgress::NotStarted };
     uint32 attempts{ 0 };
-    std::optional<int64> awarded;  // nullopt: solved, but the server did not say how many points it gave
+    std::optional<int64> awarded; // nullopt: solved, but the server did not say how many points it gave
     int64 pointsMax{ 0 };
     std::optional<int64> worthNow; // what a correct answer gives now: the unsolved problems of the catalogue only
 };
@@ -34,7 +34,7 @@ struct ScoreGroup {
     std::vector<ScoreProblemRow> problems;
     std::vector<ScoreAdjustment> adjustments; // the Adjustments group only
     uint32 solved{ 0 };
-    int64 awarded{ 0 };   // the known points of its problems (Adjustments: their sum)
+    int64 awarded{ 0 }; // the known points of its problems (Adjustments: their sum)
     int64 pointsMax{ 0 };
     uint32 unknownSolved{ 0 }; // solved problems whose points are unknown
 };
@@ -52,7 +52,7 @@ struct ScoreBreakdown {
     uint32 unknownSolved{ 0 };
     int64 adjustments{ 0 };
     uint32 adjustmentCount{ 0 };
-    int64 other{ 0 }; // total - (awarded + adjustments): what the rows do not explain
+    int64 other{ 0 };            // total - (awarded + adjustments): what the rows do not explain
     uint32 rejectedEntries{ 0 }; // entries of the report that were dropped
 };
 

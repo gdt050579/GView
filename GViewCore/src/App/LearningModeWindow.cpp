@@ -663,7 +663,7 @@ class LearningModeWindow : public Window,
         // from the left (all nine fit the 115 columns of a 120-column terminal)
         const auto addBottom = [this](std::string_view caption, int id) {
             const size_t width = caption.size() + 1; // the '&' of the hot key is not shown
-            auto b = Factory::Button::Create(this, caption, "l:1,b:0,w:" + std::to_string(width), id, ButtonFlags::Flat);
+            auto b             = Factory::Button::Create(this, caption, "l:1,b:0,w:" + std::to_string(width), id, ButtonFlags::Flat);
             bottomRow.push_back(b);
             return b;
         };
@@ -937,8 +937,7 @@ class LearningModeWindow : public Window,
     void LayoutBottomRow()
     {
         int x = 1;
-        for (auto& b : bottomRow)
-        {
+        for (auto& b : bottomRow) {
             if (!b->IsVisible())
                 continue;
             b->MoveTo(x, b->GetY());

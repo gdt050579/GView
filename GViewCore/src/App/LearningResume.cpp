@@ -263,8 +263,10 @@ bool Track(bool force)
     const auto student = StudentKey();
     if (student.empty())
         return false;
-    if (t.student != student)
-        t = Tracker{ student }; // another student / server: nothing carried over
+    if (t.student != student) {
+        t         = Tracker{}; // another student / server: nothing carried over
+        t.student = student;
+    }
     auto* window = FocusedTaskWindow();
     if (window != nullptr) {
         const auto* binding = Learning::GetSession().FindBinding(window->GetObjectPtr());

@@ -12,18 +12,14 @@ namespace
         row.name      = item.name;
         row.title     = item.title.empty() ? item.name : item.title;
         row.pointsMax = item.pointsMax;
-        if (item.hasMe)
-        {
+        if (item.hasMe) {
             row.attempts = item.me.attempts;
             row.progress = item.me.solved ? ProblemProgress::Solved : (item.me.attempts > 0 ? ProblemProgress::Attempted : ProblemProgress::NotStarted);
         }
-        if (row.progress == ProblemProgress::Solved)
-        {
+        if (row.progress == ProblemProgress::Solved) {
             if (item.me.hasPointsAwarded)
                 row.awarded = item.me.pointsAwarded;
-        }
-        else
-        {
+        } else {
             row.awarded  = item.hasMe && item.me.hasPointsAwarded ? item.me.pointsAwarded : 0;
             row.worthNow = item.pointsCurrent;
         }
@@ -44,8 +40,7 @@ namespace
 
     void AddRow(ScoreGroup& group, ScoreProblemRow row)
     {
-        if (row.progress == ProblemProgress::Solved)
-        {
+        if (row.progress == ProblemProgress::Solved) {
             group.solved++;
             if (!row.awarded.has_value())
                 group.unknownSolved++;
@@ -63,8 +58,7 @@ namespace
 
 std::string_view ProblemProgressName(ProblemProgress p) noexcept
 {
-    switch (p)
-    {
+    switch (p) {
     case ProblemProgress::Solved:
         return "Solved";
     case ProblemProgress::Attempted:
@@ -88,15 +82,13 @@ ScoreBreakdown BuildScoreBreakdown(const Catalogue& catalogue, int64 totalScore,
     b.total      = report != nullptr ? report->total : totalScore;
 
     std::map<std::string_view, const ScoreItem*> reported;
-    if (report != nullptr)
-    {
+    if (report != nullptr) {
         b.rejectedEntries = report->rejectedEntries;
         for (const auto& item : report->items)
             reported.emplace(item.problem, &item);
     }
 
-    for (const auto& week : catalogue.weeks)
-    {
+    for (const auto& week : catalogue.weeks) {
         if (week.problems.empty())
             continue;
         ScoreGroup group;
@@ -104,11 +96,9 @@ ScoreBreakdown BuildScoreBreakdown(const Catalogue& catalogue, int64 totalScore,
         group.title = week.name;
         if (!week.title.empty())
             group.title += " - " + week.title;
-        for (const auto& item : week.problems)
-        {
+        for (const auto& item : week.problems) {
             auto row = RowFromCatalogue(item);
-            if (auto it = reported.find(item.name); it != reported.end())
-            {
+            if (auto it = reported.find(item.name); it != reported.end()) {
                 ApplyReport(row, *it->second);
                 reported.erase(it);
             }
@@ -117,14 +107,12 @@ ScoreBreakdown BuildScoreBreakdown(const Catalogue& catalogue, int64 totalScore,
         b.groups.push_back(std::move(group));
     }
 
-    if (report != nullptr)
-    {
+    if (report != nullptr) {
         // in the report's order (the map above only says what is left)
         ScoreGroup hidden;
         hidden.kind  = ScoreGroupKind::NoLongerListed;
         hidden.title = "No longer listed";
-        for (const auto& item : report->items)
-        {
+        for (const auto& item : report->items) {
             if (reported.find(item.problem) == reported.end())
                 continue;
             ScoreProblemRow row;
@@ -138,8 +126,7 @@ ScoreBreakdown BuildScoreBreakdown(const Catalogue& catalogue, int64 totalScore,
         if (!hidden.problems.empty())
             b.groups.push_back(std::move(hidden));
 
-        if (!report->adjustments.empty())
-        {
+        if (!report->adjustments.empty()) {
             ScoreGroup adj;
             adj.kind        = ScoreGroupKind::Adjustments;
             adj.title       = "Adjustments";
@@ -150,10 +137,8 @@ ScoreBreakdown BuildScoreBreakdown(const Catalogue& catalogue, int64 totalScore,
         }
     }
 
-    for (const auto& g : b.groups)
-    {
-        if (g.kind == ScoreGroupKind::Adjustments)
-        {
+    for (const auto& g : b.groups) {
+        if (g.kind == ScoreGroupKind::Adjustments) {
             b.adjustments += g.awarded;
             b.adjustmentCount += static_cast<uint32>(g.adjustments.size());
             continue;
@@ -189,8 +174,7 @@ std::vector<std::string> ScoreSummaryLines(const ScoreBreakdown& b)
     if (b.adjustmentCount > 0)
         points += "    Adjustments: " + FormatSignedPoints(b.adjustments);
     lines.push_back(std::move(points));
-    if (b.other != 0)
-    {
+    if (b.other != 0) {
         std::string other = "Other points: " + FormatSignedPoints(b.other) + " - ";
         if (b.fromReport)
             other += "counted by the course server but not in its details; ask your teacher if this looks wrong.";
@@ -201,8 +185,9 @@ std::vector<std::string> ScoreSummaryLines(const ScoreBreakdown& b)
         lines.push_back(std::move(other));
     }
     if (b.rejectedEntries > 0)
-        lines.push_back(Plural(b.rejectedEntries, "malformed entry", "malformed entries") + " of the server's details " +
-                        (b.rejectedEntries == 1 ? "was" : "were") + " ignored.");
+        lines.push_back(
+              Plural(b.rejectedEntries, "malformed entry", "malformed entries") + " of the server's details " + (b.rejectedEntries == 1 ? "was" : "were") +
+              " ignored.");
     return lines;
 }
 } // namespace GView::Security::Learning

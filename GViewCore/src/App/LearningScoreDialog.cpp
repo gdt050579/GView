@@ -68,8 +68,7 @@ class TextLine : public UserControl
     void Paint(Renderer& renderer) override
     {
         const size_t width = GetWidth() > 0 ? static_cast<size_t>(GetWidth()) : 0;
-        if (Learning::Utf8Cells(text) <= width)
-        {
+        if (Learning::Utf8Cells(text) <= width) {
             renderer.WriteSingleLineText(0, 0, AsU8(text), color);
             return;
         }
@@ -126,12 +125,10 @@ class ScoreDialog : public Window
         Factory::Button::Create(this, "&Close", "r:1,b:0,w:12", BTN_CLOSE, ButtonFlags::Flat);
 
         // the catalogue at once; the full history replaces it when the server answers
-        switch (Session().GetScoreAvailability())
-        {
+        switch (Session().GetScoreAvailability()) {
         case Learning::ScoreAvailability::Available:
             source = Source::Loading;
-            if (auto st = Session().RequestScore(Guarded([this](const Learning::ScoreResult& r) { Apply(r); })); !st.ok && source == Source::Loading)
-            {
+            if (auto st = Session().RequestScore(Guarded([this](const Learning::ScoreResult& r) { Apply(r); })); !st.ok && source == Source::Loading) {
                 source  = Source::Failed;
                 failure = st.message;
             }
@@ -169,8 +166,7 @@ class ScoreDialog : public Window
 
     bool OnEvent(Reference<Control> c, Event eventType, int id) override
     {
-        if (eventType == Event::ButtonClicked || eventType == Event::WindowClose)
-        {
+        if (eventType == Event::ButtonClicked || eventType == Event::WindowClose) {
             Exit(Dialogs::Result::Ok);
             return true;
         }
@@ -180,15 +176,12 @@ class ScoreDialog : public Window
   private:
     void Apply(const Learning::ScoreResult& r)
     {
-        if (r.status.ok)
-        {
+        if (r.status.ok) {
             report = r.report;
             source = Source::Report;
-        }
-        else if (r.notSupported)
+        } else if (r.notSupported)
             source = Source::NotSupported;
-        else
-        {
+        else {
             source  = Source::Failed;
             failure = r.status.message.empty() ? Learning::DescribeError(r.error) : r.status.message;
         }
@@ -197,8 +190,7 @@ class ScoreDialog : public Window
 
     std::string SourceText() const
     {
-        switch (source)
-        {
+        switch (source) {
         case Source::Report:
             return "Full history from the course server.";
         case Source::Loading:
@@ -209,38 +201,35 @@ class ScoreDialog : public Window
             return "Score details could not be loaded (" + failure + "): " + std::string(VISIBLE);
         default:
             return Session().GetState() == Learning::SessionState::Expired ? "The course policy has expired: " + std::string(VISIBLE)
-                                                                            : "Not connected to the course: " + std::string(VISIBLE);
+                                                                           : "Not connected to the course: " + std::string(VISIBLE);
         }
     }
 
     void Refresh()
     {
-        const auto st   = Session().GetStatus();
-        const auto data = Learning::BuildScoreBreakdown(Session().GetCatalogue(), st.score, report.has_value() ? &report.value() : nullptr);
+        const auto st         = Session().GetStatus();
+        const auto data       = Learning::BuildScoreBreakdown(Session().GetCatalogue(), st.score, report.has_value() ? &report.value() : nullptr);
         const std::string who = "Student: " + (st.displayName.empty() ? std::string("-") : st.displayName) + "    Total score: " + std::to_string(data.total);
         whoLine->Set(who, ValueTextColor());
         sourceLine->Set(SourceText(), source == Source::Report || source == Source::Loading ? NormalTextColor() : WarningTextColor());
 
         list->DeleteAllItems();
-        for (const auto& group : data.groups)
-        {
+        for (const auto& group : data.groups) {
             auto header = list->AddItem(AsU8(Learning::ScoreGroupCaption(group)));
             header.SetType(ListViewItem::Type::Category);
-            for (const auto& row : group.problems)
-            {
+            for (const auto& row : group.problems) {
                 const bool untouched       = row.progress == Learning::ProblemProgress::NotStarted && row.attempts == 0;
                 const std::string attempts = untouched ? std::string() : std::to_string(row.attempts);
                 const std::string points   = row.awarded.has_value() ? std::to_string(*row.awarded) : std::string("unknown");
                 const std::string worth    = row.worthNow.has_value() ? std::to_string(*row.worthNow) : std::string("-");
-                auto item                  = list->AddItem(
-                      { AsU8(row.title), Learning::ProblemProgressName(row.progress), attempts, points, std::to_string(row.pointsMax), worth });
+                auto item =
+                      list->AddItem({ AsU8(row.title), Learning::ProblemProgressName(row.progress), attempts, points, std::to_string(row.pointsMax), worth });
                 if (row.progress == Learning::ProblemProgress::Solved)
                     item.SetType(ListViewItem::Type::Emphasized_1); // as the solved problems of the course page
                 else if (untouched)
                     item.SetType(ListViewItem::Type::GrayedOut);
             }
-            for (const auto& adj : group.adjustments)
-            {
+            for (const auto& adj : group.adjustments) {
                 const std::string when = adj.at != 0 ? Learning::FormatLocalDate(adj.at) : std::string();
                 list->AddItem({ AsU8(adj.reason), when, "", Learning::FormatSignedPoints(adj.points), "", "" });
             }
@@ -248,7 +237,7 @@ class ScoreDialog : public Window
         if (data.groups.empty())
             list->AddItem("No problems in the catalogue yet.").SetType(ListViewItem::Type::GrayedOut);
 
-        summaryText = Learning::ScoreSummaryLines(data);
+        summaryText  = Learning::ScoreSummaryLines(data);
         summaryWidth = -1;
         ShowSummary();
     }
@@ -265,8 +254,7 @@ class ScoreDialog : public Window
             for (auto& line : Learning::WrapUtf8(text, static_cast<uint32>(std::max(summaryWidth, 10))))
                 lines.push_back(std::move(line));
         const auto normal = NormalTextColor();
-        for (size_t i = 0; i < SUMMARY_LINES; i++)
-        {
+        for (size_t i = 0; i < SUMMARY_LINES; i++) {
             std::string text = i < lines.size() ? lines[i] : std::string();
             if (i + 1 == SUMMARY_LINES && lines.size() > SUMMARY_LINES)
                 text += std::string(static_cast<size_t>(std::max(summaryWidth, 0)), ' '); // cut with "..."
@@ -279,8 +267,7 @@ class ScoreDialog : public Window
 void GView::App::ShowLearningScoreDialog()
 {
     auto& session = Learning::GetSession();
-    if (!session.HasSession() || !session.IsCatalogueLoaded())
-    {
+    if (!session.HasSession() || !session.IsCatalogueLoaded()) {
         Dialogs::MessageBox::ShowNotification("Score details", "Connect to the course first:\nCourse -> Problem list, then Connect.");
         return;
     }

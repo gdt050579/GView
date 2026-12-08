@@ -4970,11 +4970,9 @@ namespace
 // every line fits and no UTF-8 sequence is cut (a cut one would leave a continuation byte at the start or a lead byte at the end)
 void RequireWrapped(const std::vector<std::string>& lines, uint32 width)
 {
-    for (const auto& line : lines)
-    {
+    for (const auto& line : lines) {
         REQUIRE(Utf8Cells(line) <= width);
-        if (!line.empty())
-        {
+        if (!line.empty()) {
             REQUIRE((static_cast<unsigned char>(line.front()) & 0xC0) != 0x80);
             REQUIRE((static_cast<unsigned char>(line.back()) & 0xC0) != 0xC0);
         }
@@ -4985,15 +4983,12 @@ std::vector<std::string> Words(std::string_view text)
 {
     std::vector<std::string> words;
     std::string word;
-    for (const char c : text)
-    {
-        if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
-        {
+    for (const char c : text) {
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
             if (!word.empty())
                 words.push_back(std::move(word));
             word.clear();
-        }
-        else
+        } else
             word.push_back(c);
     }
     if (!word.empty())
@@ -5008,8 +5003,7 @@ TEST_CASE("WrapUtf8 wraps a bilingual requirement by words", "[learning][format]
           "Care este cea mai mare valoare initiala a primei variabile (ebp-4) pentru care, dupa terminarea buclei, a 2-a variabila (ebp-8) "
           "va avea valoarea 6?\nWhat is the largest initial value of the first variable (ebp-4) for which, after the loop ends, the 2nd "
           "variable (ebp-8) will have the value 6?";
-    for (const uint32 width : { 60u, 86u })
-    {
+    for (const uint32 width : { 60u, 86u }) {
         const auto lines = WrapUtf8(SAMPLE, width);
         RequireWrapped(lines, width);
         // no word is split or lost, and the two languages stay on lines of their own
@@ -5022,8 +5016,7 @@ TEST_CASE("WrapUtf8 wraps a bilingual requirement by words", "[learning][format]
             english++;
         REQUIRE(english < lines.size());
         REQUIRE(lines[english - 1].find('?') != std::string::npos);
-        for (const auto& line : lines)
-        {
+        for (const auto& line : lines) {
             REQUIRE(line.find("  ") == std::string::npos);
             REQUIRE((line.empty() || (line.front() != ' ' && line.back() != ' ')));
         }
@@ -5087,7 +5080,7 @@ TEST_CASE("WrapUtf8 joins the end of a wrapped line with a hand-made continuatio
                                        "loop ends, the 2nd variable (ebp-8) will have the value 6?";
     REQUIRE(
           WrapUtf8(SPLIT, 83, WrapStyle::Prose) == std::vector<std::string>{ "What is the largest initial value of the first variable (ebp-4) for which, after",
-                                                           "the loop ends, the 2nd variable (ebp-8) will have the value 6?" });
+                                                                             "the loop ends, the 2nd variable (ebp-8) will have the value 6?" });
     // the lines that fit stay as they were written
     REQUIRE(
           WrapUtf8(SPLIT, 84, WrapStyle::Prose) ==
@@ -5100,8 +5093,11 @@ TEST_CASE("WrapUtf8 joins the end of a wrapped line with a hand-made continuatio
     REQUIRE(WrapUtf8("aaa bbb ccc\r\n12 ddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc 12", "ddd" });
     const auto narrow = WrapUtf8(SPLIT, 40, WrapStyle::Prose);
     RequireWrapped(narrow, 40);
-    REQUIRE(narrow == std::vector<std::string>{ "What is the largest initial value of the", "first variable (ebp-4) for which, after",
-                                                "the loop ends, the 2nd variable (ebp-8)", "will have the value 6?" });
+    REQUIRE(
+          narrow == std::vector<std::string>{ "What is the largest initial value of the",
+                                              "first variable (ebp-4) for which, after",
+                                              "the loop ends, the 2nd variable (ebp-8)",
+                                              "will have the value 6?" });
     // not after the end of a sentence, nor into an empty line, an indented line or a list item
     REQUIRE(WrapUtf8("aaa bbb ccc.\nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc.", "ddd" });
     REQUIRE(WrapUtf8("aaa bbb ccc?  \nddd", 8, WrapStyle::Prose) == std::vector<std::string>{ "aaa bbb", "ccc?", "ddd" });
@@ -5176,11 +5172,11 @@ Catalogue ScoreCatalogue()
 {
     Catalogue cat;
     Week w1;
-    w1.id    = 1;
-    w1.name  = "Week 1";
-    w1.title = "Getting started";
-    auto p1  = ScoreProblem("p1", "Stack variables", 100, 80);
-    p1.hasMe = true;
+    w1.id                  = 1;
+    w1.name                = "Week 1";
+    w1.title               = "Getting started";
+    auto p1                = ScoreProblem("p1", "Stack variables", 100, 80);
+    p1.hasMe               = true;
     p1.me.solved           = true;
     p1.me.attempts         = 2;
     p1.me.pointsAwarded    = 90;
@@ -5191,9 +5187,9 @@ Catalogue ScoreCatalogue()
     p2.me.hasPointsAwarded = true;
     w1.problems            = { p1, p2, ScoreProblem("p3", "Not touched", 30, 30) };
     Week w2;
-    w2.id   = 2;
-    w2.name = "Week 2";
-    auto p4 = ScoreProblem("p4", "Old server", 20, 20);
+    w2.id          = 2;
+    w2.name        = "Week 2";
+    auto p4        = ScoreProblem("p4", "Old server", 20, 20);
     p4.hasMe       = true;
     p4.me.solved   = true;
     p4.me.attempts = 1;
@@ -5202,8 +5198,8 @@ Catalogue ScoreCatalogue()
     w3.id   = 3;
     w3.name = "Week 3";
     CatalogueItem link;
-    link.kind = ItemKind::ResourceLink;
-    link.name = "w3_link";
+    link.kind    = ItemKind::ResourceLink;
+    link.name    = "w3_link";
     w3.resources = { link };
     cat.weeks    = { w1, w2, w3 };
     return cat;
@@ -5229,13 +5225,14 @@ constexpr std::string_view SCORE_REPORT = R"JSON({
 TEST_CASE("Learning: catalogue me.pointsAwarded and me.solvedAt", "[learning][score]")
 {
     Catalogue cat;
-    REQUIRE(ParseWeeks(BufferView(std::string_view(R"({"weeks":[{"id":1,"problems":[
+    REQUIRE(ParseWeeks(
+                  BufferView(std::string_view(R"({"weeks":[{"id":1,"problems":[
         {"name":"a","pointsMax":10,"me":{"solved":true,"attempts":1,"pointsAwarded":7,"solvedAt":1759400000}},
         {"name":"b","pointsMax":10,"me":{"solved":true,"attempts":1}},
         {"name":"c","pointsMax":10,"me":{"solved":true,"pointsAwarded":"7"}},
         {"name":"d","pointsMax":10,"me":{"solved":true,"pointsAwarded":-4}},
         {"name":"e","pointsMax":10,"me":{"solved":true,"pointsAwarded":99999999999999}}]}]})")),
-                       cat)
+                  cat)
                   .ok);
     const auto& p = cat.weeks[0].problems;
     REQUIRE(p.size() == 5);
@@ -5265,7 +5262,7 @@ TEST_CASE("Learning: GetScore response parsing", "[learning][score]")
     REQUIRE(r.items[0].solved);
     REQUIRE(r.items[0].attempts == 2);
     REQUIRE(r.items[0].solvedAt == 1759400000);
-    REQUIRE(r.items[1].week == "3"); // an integer week id
+    REQUIRE(r.items[1].week == "3");   // an integer week id
     REQUIRE(r.items[2].title == "p4"); // no title: the name
     REQUIRE(r.items[2].week.empty());
     REQUIRE(r.adjustments.size() == 2);
@@ -5282,12 +5279,16 @@ TEST_CASE("Learning: GetScore response parsing", "[learning][score]")
     REQUIRE(ParseScoreOk(R"({"status":"ok","total":5,"items":[],"adjustments":null})").total == 5);
 
     // refused: what the client can not rely on
-    for (std::string_view bad : { std::string_view(""), std::string_view("not json"), std::string_view("[]"),
-                                  std::string_view(R"({"items":[]})"), std::string_view(R"({"total":"10","items":[]})"),
-                                  std::string_view(R"({"total":1.5,"items":[]})"), std::string_view(R"({"total":10})"),
-                                  std::string_view(R"({"total":10,"items":{}})"), std::string_view(R"({"status":"error","total":10,"items":[]})"),
-                                  std::string_view(R"({"total":10,"items":[],"adjustments":{}})") })
-    {
+    for (std::string_view bad : { std::string_view(""),
+                                  std::string_view("not json"),
+                                  std::string_view("[]"),
+                                  std::string_view(R"({"items":[]})"),
+                                  std::string_view(R"({"total":"10","items":[]})"),
+                                  std::string_view(R"({"total":1.5,"items":[]})"),
+                                  std::string_view(R"({"total":10})"),
+                                  std::string_view(R"({"total":10,"items":{}})"),
+                                  std::string_view(R"({"status":"error","total":10,"items":[]})"),
+                                  std::string_view(R"({"total":10,"items":[],"adjustments":{}})") }) {
         INFO(bad);
         ScoreReport out;
         out.total = 77;
@@ -5401,7 +5402,7 @@ TEST_CASE("Learning: score breakdown from the catalogue only", "[learning][score
 
 TEST_CASE("Learning: score breakdown of a solved problem without pointsAwarded", "[learning][score]")
 {
-    const auto b  = BuildScoreBreakdown(ScoreCatalogue(), 110, nullptr);
+    const auto b   = BuildScoreBreakdown(ScoreCatalogue(), 110, nullptr);
     const auto& w2 = b.groups[1];
     REQUIRE(w2.title == "Week 2");
     REQUIRE(w2.problems[0].progress == ProblemProgress::Solved);
@@ -5502,7 +5503,7 @@ TEST_CASE("Learning: GetScore in the session", "[learning][score][session]")
     fx.ServePolicy(BuildPolicy({}));
     REQUIRE(fx.session->GetScoreAvailability() == ScoreAvailability::Unavailable); // not connected
     ScoreResult got;
-    int calls = 0;
+    int calls     = 0;
     const auto cb = [&](const ScoreResult& r) {
         got = r;
         calls++;
@@ -5521,11 +5522,10 @@ TEST_CASE("Learning: GetScore in the session", "[learning][score][session]")
         REQUIRE(got.report.items.size() == 4);
         REQUIRE(fx.transport->LastBody("/GView/GetScore") == "{}");
         REQUIRE(s.GetStatus().score == 160); // the total refreshes the score of the connect (120)
-        REQUIRE(s.RequestScore(cb).ok); // asked again each time
+        REQUIRE(s.RequestScore(cb).ok);      // asked again each time
         REQUIRE(fx.transport->Count("/GView/GetScore") == 2);
     }
-    for (const long status : { 404L, 405L })
-    {
+    for (const long status : { 404L, 405L }) {
         DYNAMIC_SECTION("not supported: " << status)
         {
             fx.transport->routes["/GView/GetScore"] = [status](const HttpRequest&) { return ErrorResponse(status, "NOT_FOUND"); };
@@ -5593,7 +5593,7 @@ TEST_CASE("Learning: a first correct answer records the points of the problem", 
     SessionFixture fx;
     fx.ServePolicy(BuildPolicy({}));
     REQUIRE(fx.Connect().ok);
-    auto& s = *fx.session;
+    auto& s                                 = *fx.session;
     fx.transport->routes["/GView/GetWeeks"] = [](const HttpRequest&) { return Response(200, WeeksFixture()); };
     REQUIRE(s.RefreshCatalogue(nullptr).ok);
     const auto me = [&]() { return s.GetCatalogue().Find("w1_stack_var", true)->me; };

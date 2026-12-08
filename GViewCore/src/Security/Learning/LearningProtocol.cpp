@@ -192,8 +192,7 @@ namespace
                 item.me.solved           = GetBool(*me, "solved");
                 const int64 attempts     = GetInt(*me, "attempts");
                 item.me.attempts         = attempts < 0 ? 0 : static_cast<uint32>(std::min<int64>(attempts, UINT32_MAX));
-                if (auto pa = me->find("pointsAwarded"); pa != me->end() && pa->is_number_integer())
-                {
+                if (auto pa = me->find("pointsAwarded"); pa != me->end() && pa->is_number_integer()) {
                     item.me.hasPointsAwarded = true;
                     item.me.pointsAwarded    = std::clamp<int64>(GetInt(*me, "pointsAwarded"), 0, MAX_SCORE_POINTS);
                 }
@@ -1634,8 +1633,7 @@ namespace
 
 Utils::GStatus ParseScoreResponse(BufferView body, ScoreReport& out)
 {
-    try
-    {
+    try {
         auto j = ParseJson(body);
         if (!j.has_value() || !j->is_object())
             return Utils::GStatus::Error("GetScore response is not a JSON object");
@@ -1651,27 +1649,21 @@ Utils::GStatus ParseScoreResponse(BufferView body, ScoreReport& out)
         ScoreReport r;
         r.total = std::clamp<int64>(GetInt(*j, "total"), -MAX_SCORE_TOTAL, MAX_SCORE_TOTAL);
         std::vector<std::string> seen;
-        for (const auto& ij : *itemsIt)
-        {
+        for (const auto& ij : *itemsIt) {
             ScoreItem item;
-            if (r.items.size() >= MAX_SCORE_ITEMS || !ParseScoreItem(ij, item) ||
-                std::find(seen.begin(), seen.end(), item.problem) != seen.end())
-            {
+            if (r.items.size() >= MAX_SCORE_ITEMS || !ParseScoreItem(ij, item) || std::find(seen.begin(), seen.end(), item.problem) != seen.end()) {
                 r.rejectedEntries++;
                 continue;
             }
             seen.push_back(item.problem);
             r.items.push_back(std::move(item));
         }
-        if (auto adjIt = j->find("adjustments"); adjIt != j->end() && !adjIt->is_null())
-        {
+        if (auto adjIt = j->find("adjustments"); adjIt != j->end() && !adjIt->is_null()) {
             if (!adjIt->is_array())
                 return Utils::GStatus::Error("GetScore 'adjustments' is not an array");
-            for (const auto& aj : *adjIt)
-            {
+            for (const auto& aj : *adjIt) {
                 ScoreAdjustment adj;
-                if (r.adjustments.size() >= MAX_SCORE_ADJUSTMENTS || !ParseScoreAdjustment(aj, adj))
-                {
+                if (r.adjustments.size() >= MAX_SCORE_ADJUSTMENTS || !ParseScoreAdjustment(aj, adj)) {
                     r.rejectedEntries++;
                     continue;
                 }
@@ -1680,9 +1672,7 @@ Utils::GStatus ParseScoreResponse(BufferView body, ScoreReport& out)
         }
         out = std::move(r);
         return Utils::GStatus::Ok();
-    }
-    catch (...)
-    {
+    } catch (...) {
         return Utils::GStatus::Error("malformed GetScore response");
     }
 }

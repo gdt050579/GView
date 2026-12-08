@@ -1438,8 +1438,7 @@ class RequirementText : public TextArea
     }
     bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 unicode) override
     {
-        if (keyCode == AppCUI::Input::Key::Enter || keyCode == AppCUI::Input::Key::Escape ||
-            InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode))
+        if (keyCode == AppCUI::Input::Key::Enter || keyCode == AppCUI::Input::Key::Escape || InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode))
             return false;
         return TextArea::OnKeyEvent(keyCode, unicode);
     }
@@ -1461,8 +1460,7 @@ class RequirementDialog : public Window
     bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 unicode) override
     {
         // the key that opened the window closes it
-        if (InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode))
-        {
+        if (InstanceCommands::INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode)) {
             Exit(Dialogs::Result::Ok);
             return true;
         }
@@ -1470,8 +1468,7 @@ class RequirementDialog : public Window
     }
     bool OnEvent(Reference<Control> c, Event eventType, int id) override
     {
-        if (eventType == Event::WindowClose || eventType == Event::WindowAccept)
-        {
+        if (eventType == Event::WindowClose || eventType == Event::WindowAccept) {
             Exit(Dialogs::Result::Ok);
             return true;
         }
@@ -1483,8 +1480,7 @@ class RequirementDialog : public Window
 void GView::App::ShowTaskRequirement(const GView::Object* obj)
 {
     std::string title, description;
-    if (!Learning::Hooks::GetTaskRequirement(obj, title, description))
-    {
+    if (!Learning::Hooks::GetTaskRequirement(obj, title, description)) {
         if (Learning::Hooks::IsLearningProblem(obj))
             ShowInfo("Requirement", "The description of this problem is not available now:\nopen the problem list (F12) to load the course again.");
         else
@@ -1492,8 +1488,7 @@ void GView::App::ShowTaskRequirement(const GView::Object* obj)
         return;
     }
     const std::string caption = "Requirement - " + title;
-    if (Learning::FlattenToLine(description).empty())
-    {
+    if (Learning::FlattenToLine(description).empty()) {
         ShowInfo(caption, "The teacher did not write a description for this problem.");
         return;
     }
@@ -1501,16 +1496,16 @@ void GView::App::ShowTaskRequirement(const GView::Object* obj)
     // as wide as the text needs, at most 100 columns and the desktop (2 for the frame, 1 kept by the text area after a line)
     AppCUI::Graphics::Size desktop{ 80, 25 };
     AppCUI::Application::GetDesktopSize(desktop);
-    const uint32 maxWidth   = std::clamp<uint32>(desktop.Width > 4 ? desktop.Width - 4 : 0, 24, 100);
-    const auto lines        = Learning::WrapUtf8(description, maxWidth - 3, Learning::WrapStyle::Prose);
-    size_t longest          = Learning::Utf8Cells(caption) + 6; // the title on the frame
+    const uint32 maxWidth = std::clamp<uint32>(desktop.Width > 4 ? desktop.Width - 4 : 0, 24, 100);
+    const auto lines      = Learning::WrapUtf8(description, maxWidth - 3, Learning::WrapStyle::Prose);
+    size_t longest        = Learning::Utf8Cells(caption) + 6; // the title on the frame
     for (const auto& line : lines)
         longest = std::max(longest, Learning::Utf8Cells(line));
-    const uint32 width      = static_cast<uint32>(std::clamp<size_t>(longest + 3, 24, maxWidth));
+    const uint32 width = static_cast<uint32>(std::clamp<size_t>(longest + 3, 24, maxWidth));
     // as tall as the text, at most the desktop: a scroll bar only then
-    const uint32 maxLines   = std::max<uint32>(desktop.Height > 6 ? desktop.Height - 6 : 0, 3);
-    const bool capped       = lines.size() > maxLines;
-    const uint32 height     = static_cast<uint32>(capped ? maxLines : std::max<size_t>(lines.size(), 1)) + 2;
+    const uint32 maxLines = std::max<uint32>(desktop.Height > 6 ? desktop.Height - 6 : 0, 3);
+    const bool capped     = lines.size() > maxLines;
+    const uint32 height   = static_cast<uint32>(capped ? maxLines : std::max<size_t>(lines.size(), 1)) + 2;
 
     LocalString<64> layout;
     layout.SetFormat("d:c,w:%u,h:%u", width, height);

@@ -356,10 +356,10 @@ TEST_CASE("The course keys win over the type plugin and panel keys of a course w
 TEST_CASE("The requirement key yields to the viewer keys, not to the other keys", "[KeyBindings]")
 {
     std::vector<Row> rows = {
-        MakeRow("GView", "", "LearningRequirement", Key::F9),         // 0
-        MakeRow("View.Buffer", "", "ChangeSelectionType", Key::F9),   // 1 viewer: the viewer keeps the key, no conflict
-        MakeRow("View.Lexical", "", "FoldAll", Key::F9),              // 2
-        MakeRow("Type.PE", "Panels", "PanelSelect", Key::F9),         // 3 panel: the course key wins
+        MakeRow("GView", "", "LearningRequirement", Key::F9),       // 0
+        MakeRow("View.Buffer", "", "ChangeSelectionType", Key::F9), // 1 viewer: the viewer keeps the key, no conflict
+        MakeRow("View.Lexical", "", "FoldAll", Key::F9),            // 2
+        MakeRow("Type.PE", "Panels", "PanelSelect", Key::F9),       // 3 panel: the course key wins
     };
     ComputeConflicts(rows);
     for (const auto& r : rows)

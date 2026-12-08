@@ -145,7 +145,7 @@ class LearningSession
     using StatusCallback   = std::function<void(const Utils::GStatus&)>;
     using DownloadCallback = std::function<void(DownloadResult&)>;
     using SubmitCallback   = std::function<void(const SubmitOutcome&)>;
-    using ScoreCallback    = std::function<void(const ScoreResult&)>;
+    using ScoreCallback          = std::function<void(const ScoreResult&)>;
     using NoteOpCallback   = std::function<void(const NoteOpOutcome&)>;
     using WorkCallback           = std::function<void(WorkResult&)>;
     using SaveWorkCallback       = std::function<void(const SaveWorkOutcome&)>;

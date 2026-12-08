@@ -27,10 +27,8 @@ inline size_t Utf8Cells(std::string_view s)
 inline std::string_view Utf8Head(std::string_view s, size_t maxCells)
 {
     size_t cells = 0;
-    for (size_t i = 0; i < s.size(); i++)
-    {
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80)
-        {
+    for (size_t i = 0; i < s.size(); i++) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) {
             if (cells == maxCells)
                 return s.substr(0, i);
             cells++;
@@ -65,8 +63,7 @@ inline bool WrapContinues(std::string_view line, std::string_view next)
 // WrapStyle::Prose (a description, not a list of fields): the end of a wrapped line is joined with the next line of the text
 // when WrapContinues says the sentence goes on there.
 // width 0: only the '\n' breaks. An empty text gives no line.
-enum class WrapStyle
-{
+enum class WrapStyle {
     Lines, // every line of the text is wrapped on its own
     Prose
 };
@@ -77,28 +74,23 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
         return lines;
     std::string clean;
     clean.reserve(text.size());
-    for (size_t i = 0; i < text.size(); i++)
-    {
+    for (size_t i = 0; i < text.size(); i++) {
         const char c = text[i];
-        if (c == '\r')
-        {
+        if (c == '\r') {
             if (i + 1 < text.size() && text[i + 1] == '\n')
                 continue;
             clean.push_back('\n'); // a lone '\r' (old Mac text) is a break too
-        }
-        else
+        } else
             clean.push_back(c == '\t' ? ' ' : c);
     }
 
     std::string_view rest = clean;
     std::string carry; // the end of a wrapped line that goes on in the next line of the text
-    while (true)
-    {
+    while (true) {
         const size_t eol      = rest.find('\n');
         std::string_view para = rest.substr(0, eol);
         std::string joined;
-        if (!carry.empty())
-        {
+        if (!carry.empty()) {
             joined = std::move(carry);
             carry.clear();
             joined.push_back(' ');
@@ -107,14 +99,12 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
         }
         if (width == 0 || Utf8Cells(para) <= width)
             lines.emplace_back(para);
-        else
-        {
+        else {
             const size_t linesBefore = lines.size();
             std::string line;
             size_t lineCells = 0;
             size_t pos       = 0;
-            while (pos < para.size())
-            {
+            while (pos < para.size()) {
                 // the spaces before the word, then the word
                 const size_t wordStart = para.find_first_not_of(' ', pos);
                 if (wordStart == std::string_view::npos)
@@ -130,23 +120,20 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
 
                 const size_t spaceCells = keepSpaces ? spaces.size() : 0;
                 const size_t wordCells  = Utf8Cells(word);
-                if (lineCells + spaceCells + wordCells <= width)
-                {
+                if (lineCells + spaceCells + wordCells <= width) {
                     if (keepSpaces)
                         line.append(spaces);
                     line.append(word);
                     lineCells += spaceCells + wordCells;
                     continue;
                 }
-                if (!line.empty())
-                {
+                if (!line.empty()) {
                     lines.push_back(std::move(line));
                     line.clear();
                     lineCells = 0;
                 }
                 // a word longer than the width: whole lines of it, the end goes on with the next words
-                while (Utf8Cells(word) > width)
-                {
+                while (Utf8Cells(word) > width) {
                     const auto head = Utf8Head(word, width);
                     lines.emplace_back(head);
                     word.remove_prefix(head.size());
@@ -154,11 +141,9 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
                 line      = std::string(word);
                 lineCells = Utf8Cells(word);
             }
-            if (!line.empty())
-            {
+            if (!line.empty()) {
                 std::string_view next;
-                if (style == WrapStyle::Prose && eol != std::string_view::npos)
-                {
+                if (style == WrapStyle::Prose && eol != std::string_view::npos) {
                     next = rest.substr(eol + 1);
                     next = next.substr(0, next.find('\n'));
                 }
@@ -166,8 +151,7 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
                     carry = std::move(line);
                 else
                     lines.push_back(std::move(line));
-            }
-            else if (lines.size() == linesBefore)
+            } else if (lines.size() == linesBefore)
                 lines.emplace_back(); // a line of spaces only: an empty line
         }
         if (eol == std::string_view::npos)
@@ -181,8 +165,7 @@ inline std::vector<std::string> WrapUtf8(std::string_view text, AppCUI::uint32 w
 inline std::string JoinLines(const std::vector<std::string>& lines)
 {
     std::string text;
-    for (size_t i = 0; i < lines.size(); i++)
-    {
+    for (size_t i = 0; i < lines.size(); i++) {
         if (i > 0)
             text.push_back('\n');
         text.append(lines[i]);
@@ -196,10 +179,8 @@ inline std::string FlattenToLine(std::string_view text)
     std::string line;
     line.reserve(text.size());
     bool pendingSpace = false;
-    for (const char c : text)
-    {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f')
-        {
+    for (const char c : text) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
             pendingSpace = !line.empty();
             continue;
         }

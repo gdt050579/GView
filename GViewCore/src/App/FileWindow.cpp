@@ -357,8 +357,7 @@ bool FileWindow::OnKeyEvent(AppCUI::Input::Key keyCode, char16_t unicode)
         GView::App::ShowLearningCourseMenu(this);
         return true;
     }
-    if (INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode) && IsRequirementKeyFree() &&
-        GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) {
+    if (INSTANCE_LEARNING_REQUIREMENT.Matches(keyCode) && IsRequirementKeyFree() && GView::Security::Learning::Hooks::IsLearningProblem(this->obj.get())) {
         GView::App::ShowTaskRequirement(this);
         return true;
     }
