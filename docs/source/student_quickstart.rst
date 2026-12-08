@@ -52,7 +52,7 @@ Say the problem asks for the XOR key a program uses.
 1. Open the problem. GView shows the file with the best viewer for its type.
 2. ``F4`` switches to the next view: press it until the disassembly is shown. Its first row, ``REQ:``, is what the
    problem asks: hover it to read all of it, click it (or press ``F9``) to open it in a window of its own.
-3.``F2`` goes to the entry point. Move with the arrows; ``Space`` follows the call or the jump under the cursor,
+3. ``F2`` goes to the entry point. Move with the arrows; ``Space`` follows the call or the jump under the cursor,
    ``Ctrl+Q`` jumps back to where you were (``Ctrl+E`` forward again).
 4. Name what you understand: ``N`` renames a function, a label or a variable, ``C`` adds a comment. The name under
    the cursor is highlighted everywhere it is used.

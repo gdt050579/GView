@@ -99,6 +99,18 @@ class ScoreDialog : public Window
         return Learning::GetSession();
     }
 
+    // an answer that comes after the window was closed is dropped. Defined before its first use: GCC and Clang do not take a
+    // deduced return type from a function defined later in the class
+    template <typename F>
+    auto Guarded(F&& f)
+    {
+        std::weak_ptr<bool> weak = alive;
+        return [weak, f = std::forward<F>(f)](auto&&... args) {
+            if (auto a = weak.lock(); a && *a)
+                f(std::forward<decltype(args)>(args)...);
+        };
+    }
+
   public:
     explicit ScoreDialog(std::string_view layout) : Window("Score details", layout, WindowFlags::Sizeable)
     {
@@ -166,16 +178,6 @@ class ScoreDialog : public Window
     }
 
   private:
-    template <typename F>
-    auto Guarded(F&& f)
-    {
-        std::weak_ptr<bool> weak = alive;
-        return [weak, f = std::forward<F>(f)](auto&&... args) {
-            if (auto a = weak.lock(); a && *a)
-                f(std::forward<decltype(args)>(args)...);
-        };
-    }
-
     void Apply(const Learning::ScoreResult& r)
     {
         if (r.status.ok)
