@@ -5917,21 +5917,25 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                 // the registers written (the operands, the implicit ones), a copy reg <- reg
                 if (isArm64 || isArm32) {
                     const uint8 count = isArm64 ? insn->detail->arm64.op_count : insn->detail->arm.op_count;
+                    // the register of a register operand, the invalid register (0) for another kind: the union holds an immediate or a
+                    // memory operand there, and reading that as an arm64_reg is a load of an invalid enum value (undefined behaviour)
+                    const auto operandRegister = [&](uint8 i) -> unsigned int {
+                        if (isArm64)
+                            return insn->detail->arm64.operands[i].type == ARM64_OP_REG ? static_cast<unsigned int>(insn->detail->arm64.operands[i].reg) : 0u;
+                        return insn->detail->arm.operands[i].type == ARM_OP_REG ? static_cast<unsigned int>(insn->detail->arm.operands[i].reg) : 0u;
+                    };
                     for (uint8 i = 0; i < count; i++) {
-                        const bool isRegister = isArm64 ? insn->detail->arm64.operands[i].type == ARM64_OP_REG : insn->detail->arm.operands[i].type == ARM_OP_REG;
-                        const uint8 access    = isArm64 ? insn->detail->arm64.operands[i].access : insn->detail->arm.operands[i].access;
-                        const unsigned int reg = isArm64 ? static_cast<unsigned int>(insn->detail->arm64.operands[i].reg) : static_cast<unsigned int>(insn->detail->arm.operands[i].reg);
-                        if (const int index = isRegister ? registerIndex(reg) : -1; index >= 0 && index < REGISTERS && (access & CS_AC_WRITE))
+                        const uint8 access = isArm64 ? insn->detail->arm64.operands[i].access : insn->detail->arm.operands[i].access;
+                        if (const int index = registerIndex(operandRegister(i)); index >= 0 && index < REGISTERS && (access & CS_AC_WRITE))
                             step.writes |= 1u << index;
                     }
                     // a conditional move (movne r0, r4: an IT block / an ARM condition) is a write, not a copy
                     const bool conditional = isArm32 && insn->detail->arm.cc != ARM_CC_AL && insn->detail->arm.cc != ARM_CC_INVALID;
                     const bool isMove      = (isArm64 ? insn->id == ARM64_INS_MOV : insn->id == ARM_INS_MOV) && !conditional;
                     if (isMove && count == 2) {
-                        const bool registers = isArm64 ? insn->detail->arm64.operands[1].type == ARM64_OP_REG : insn->detail->arm.operands[1].type == ARM_OP_REG;
-                        const unsigned int to = isArm64 ? static_cast<unsigned int>(insn->detail->arm64.operands[0].reg) : static_cast<unsigned int>(insn->detail->arm.operands[0].reg);
-                        const unsigned int from = isArm64 ? static_cast<unsigned int>(insn->detail->arm64.operands[1].reg) : static_cast<unsigned int>(insn->detail->arm.operands[1].reg);
-                        if (registers && registerIndex(to) >= 0 && registerIndex(from) >= 0) {
+                        const unsigned int to   = operandRegister(0);
+                        const unsigned int from = operandRegister(1);
+                        if (registerIndex(to) >= 0 && registerIndex(from) >= 0) {
                             step.copyTo   = static_cast<int8>(registerIndex(to));
                             step.copyFrom = static_cast<int8>(registerIndex(from));
                         }
@@ -5941,7 +5945,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                         (insn->detail->arm64.operands[1].type == ARM64_OP_IMM ||
                          (insn->detail->arm64.operands[1].type == ARM64_OP_REG &&
                           (insn->detail->arm64.operands[1].reg == ARM64_REG_WZR || insn->detail->arm64.operands[1].reg == ARM64_REG_XZR))))
-                        if (const int index = registerIndex(static_cast<unsigned int>(insn->detail->arm64.operands[0].reg)); index >= 0 && index < REGISTERS)
+                        if (const int index = registerIndex(operandRegister(0)); index >= 0 && index < REGISTERS)
                             step.constantTo = static_cast<int8>(index);
                     // cmp w0, #0x102 / cmn x0, #1
                     if (isArm64 && count == 2 && (insn->id == ARM64_INS_CMP || insn->id == ARM64_INS_CMN) && insn->detail->arm64.operands[0].type == ARM64_OP_REG &&
@@ -6385,7 +6389,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
         step.stackOffset = offset;
         step.stackStore  = store;
         for (uint8 i = 0; i < registers; i++) {
-            const unsigned int reg = arm64.operands[i].reg;
+            const unsigned int reg = arm64.operands[i].type == ARM64_OP_REG ? static_cast<unsigned int>(arm64.operands[i].reg) : 0u;
             int index              = -1;
             if (reg >= ARM64_REG_X0 && reg <= ARM64_REG_X28)
                 index = static_cast<int>(reg - ARM64_REG_X0);
@@ -7435,7 +7439,12 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
                 if (count == 0)
                     continue;
                 const auto opType = [&](uint8 i) { return isArm64 ? static_cast<int>(current.detail->arm64.operands[i].type) : static_cast<int>(current.detail->arm.operands[i].type); };
-                const auto opReg  = [&](uint8 i) { return isArm64 ? static_cast<unsigned int>(current.detail->arm64.operands[i].reg) : static_cast<unsigned int>(current.detail->arm.operands[i].reg); };
+                // the register of a register operand, else the invalid register (0): the union of another kind holds no arm64_reg
+                const auto opReg = [&](uint8 i) -> unsigned int {
+                    if (isArm64)
+                        return current.detail->arm64.operands[i].type == ARM64_OP_REG ? static_cast<unsigned int>(current.detail->arm64.operands[i].reg) : 0u;
+                    return current.detail->arm.operands[i].type == ARM_OP_REG ? static_cast<unsigned int>(current.detail->arm.operands[i].reg) : 0u;
+                };
                 const auto opImm  = [&](uint8 i) { return isArm64 ? static_cast<int64>(current.detail->arm64.operands[i].imm) : static_cast<int64>(current.detail->arm.operands[i].imm); };
                 // the two architectures have their own enums: compared as int (GCC -Wenum-compare on a ?: of two enum types)
                 const int REG             = isArm64 ? static_cast<int>(ARM64_OP_REG) : static_cast<int>(ARM_OP_REG);

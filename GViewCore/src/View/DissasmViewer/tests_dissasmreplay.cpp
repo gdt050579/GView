@@ -395,7 +395,8 @@ TEST_CASE("ReplayVarints", "[Dissasm]Replay")
     // truncated, longer than 10 bytes, above 64 bits
     const auto fails = [](std::vector<uint8> bytes) {
         std::vector<std::byte> buffer(bytes.size());
-        memcpy(buffer.data(), bytes.data(), bytes.size());
+        if (!bytes.empty()) // the data() of an empty vector may be null, and memcpy takes no null pointer
+            memcpy(buffer.data(), bytes.data(), bytes.size());
         const std::byte* p = buffer.data();
         uint64 value       = 0;
         return !read_varint(p, buffer.data() + buffer.size(), value);
