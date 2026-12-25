@@ -227,7 +227,7 @@ TEST_CASE("FileCache: limits", "[FileCache]")
     ScratchFolder scratch;
     auto object = MakeObject(CONTENT, scratch.path / "sample.bin");
     FileCache cache;
-    for (const auto owner : { std::string(), std::string("a/b"), std::string("a b"), std::string(FileCache::MAX_OWNER_SIZE + 1, 'a') })
+    for (const auto& owner : { std::string(), std::string("a/b"), std::string("a b"), std::string(FileCache::MAX_OWNER_SIZE + 1, 'a') })
         REQUIRE(cache.Open(object.get(), owner) == FileCacheStatus::Closed);
     REQUIRE(cache.Open(nullptr, "PE") == FileCacheStatus::Closed);
 
@@ -553,8 +553,8 @@ TEST_CASE("FileCache: policy", "[FileCache]")
 
 TEST_CASE("FileCache: setting", "[FileCache]")
 {
-    constexpr std::string_view KEY = "Config.CacheSameLocationAsAnalyzedFile";
-    const auto read                = [](std::string_view text) {
+    static constexpr std::string_view KEY = "Config.CacheSameLocationAsAnalyzedFile";
+    const auto read                       = [](std::string_view text) {
         AppCUI::Utils::IniObject ini;
         REQUIRE(ini.CreateFromString(text));
         const bool value = FileCacheAccess::ReadSameLocation(ini);
