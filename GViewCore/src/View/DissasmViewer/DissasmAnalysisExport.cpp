@@ -4,7 +4,7 @@
 #include "DissasmObjC.hpp"
 #include "DissasmRtti.hpp"
 #include "DissasmAnnotations.hpp"
-#include "DissasmZoneEdit.hpp"
+#include "DissasmStructureEdit.hpp"
 #include "DissasmSignatures.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
@@ -70,8 +70,8 @@ void LoadAnalysisCache(DissasmCache& cache, Reference<GView::Object> obj, Settin
             continue;
         if (cache.LoadCacheFile(path.u16string()) && settings->ValidateCacheData(cache, obj)) {
             cache.hasCache = true;
-            if (ApplyCachedZoneEdits(*settings, cache, obj->GetData().GetSize()) == DissasmZoneEditsResult::Applied)
-                BuildAnalysisZones(*settings); // the zones edited by the user
+            if (ApplyCachedUserEdits(*settings, cache, obj).applied)
+                BuildAnalysisZones(*settings); // the zones edited by the user (they can depend on the edits of the structures)
             MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
             return;
         }

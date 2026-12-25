@@ -6,6 +6,7 @@
 #include "DissasmIOHelpers.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "DissasmReplayRecorder.hpp"
+#include "DissasmStructureEdit.hpp"
 #include "DissasmZoneEdit.hpp"
 #include "x86_x64/DissasmX86LocalVariables.hpp"
 
@@ -367,11 +368,11 @@ void Instance::LoadCacheData()
         return;
     }
     cacheData.hasCache = true;
-    // the zones edited by the user, before any of them is analyzed; the records of the zones are under their edited offsets
-    const auto editsResult = ApplyCachedZoneEdits(*settings, cacheData, obj->GetData().GetSize());
-    if (editsResult == DissasmZoneEditsResult::Applied)
+    // the zones and the structures edited by the user, before any zone is analyzed; the records of the zones are under their edited offsets
+    const auto edits = ApplyCachedUserEdits(*settings, cacheData, obj);
+    if (edits.applied)
         RecomputeDissasmZones();
-    else if (editsResult == DissasmZoneEditsResult::Rejected)
+    if (edits.rejected)
         cacheData.keepBackupOnSave = true; // the next save does not have the edits: a copy of the file does
     // the records keyed by the first line of the zone (old layout) are moved to the file offset key of their zone
     MigrateLegacyCodeZoneRecords(cacheData, settings->parseZones);
@@ -1031,10 +1032,15 @@ bool SettingsData::SaveToCache(DissasmCache& cache, Reference<GView::Object> obj
         if (!cache.AddRegion(zoneName.GetText(), buffer.data(), (uint32) buffer.size()))
             return false;
     }
-    if (zoneEdits.empty())
+    if (!zoneEdits.empty()) {
+        ZoneEditsToBuffer(zoneEdits, buffer);
+        if (!cache.AddRegion(std::string(DISSASM_ZONE_EDITS_RECORD), buffer.data(), static_cast<uint32>(buffer.size())))
+            return false;
+    }
+    if (structureEdits.empty())
         return true;
-    ZoneEditsToBuffer(zoneEdits, buffer);
-    return cache.AddRegion(std::string(DISSASM_ZONE_EDITS_RECORD), buffer.data(), static_cast<uint32>(buffer.size()));
+    StructureEditsToBuffer(structureEdits, obj->GetData().GetSize(), buffer);
+    return cache.AddRegion(std::string(DISSASM_USER_STRUCTURES_RECORD), buffer.data(), static_cast<uint32>(buffer.size()));
 }
 
 bool SettingsData::ValidateCacheData(DissasmCache& cache, Reference<GView::Object> obj)

@@ -242,8 +242,20 @@ static std::string ParseStructureField(std::string_view statement, DissasmStruct
     return {};
 }
 
+// GetExpandedSize of a field once BuildArrayCells ran for it
+static uint32 CountFieldLines(const DissasmStructureType& field)
+{
+    if (field.primaryType != InternalDissasmType::UnidimnsionalArray && field.primaryType != InternalDissasmType::BidimensionalArray)
+        return 1;
+    const uint32 cells = std::min<uint32>(field.width, DISSASM_MAX_ARRAY_LINES);
+    if (field.primaryType == InternalDissasmType::UnidimnsionalArray)
+        return 1u + cells;
+    const uint32 rowLines = 1u + cells;
+    return 1u + rowLines * std::min<uint32>(field.height, std::max<uint32>(DISSASM_MAX_ARRAY_LINES / rowLines, 1u));
+}
+
 std::optional<DissasmStructureType> SettingsData::ParseStructureDefinition(
-      std::string_view structureName, std::string_view definition, StructureAlignment alignment, std::string& error)
+      std::string_view structureName, std::string_view definition, StructureAlignment alignment, std::string& error, uint32 maxFields, uint32 maxLines)
 {
     error.clear();
     if (!IsValidStructureAlignment(alignment)) {
@@ -254,6 +266,10 @@ std::optional<DissasmStructureType> SettingsData::ParseStructureDefinition(
     DissasmStructureType result{ InternalDissasmType::UserDefined, {} };
     result.alignment = alignment;
     for (std::string_view rest = TrimBlanks(definition); !rest.empty(); rest = TrimBlanks(rest)) {
+        if (result.internalTypes.size() >= maxFields) {
+            error = "the structure has more than " + std::to_string(maxFields) + " fields";
+            return std::nullopt;
+        }
         const size_t end                 = rest.find(';');
         const std::string_view statement = TrimBlanks(rest.substr(0, end));
         auto& field                      = result.internalTypes.emplace_back();
@@ -268,6 +284,13 @@ std::optional<DissasmStructureType> SettingsData::ParseStructureDefinition(
     }
     if (result.internalTypes.empty()) {
         error = "the structure has no fields";
+        return std::nullopt;
+    }
+    uint64 lines = 1;
+    for (const auto& field : result.internalTypes)
+        lines += CountFieldLines(field);
+    if (lines > maxLines) {
+        error = "the structure has too many lines (" + std::to_string(lines) + ", at most " + std::to_string(maxLines) + " can be added)";
         return std::nullopt;
     }
 
