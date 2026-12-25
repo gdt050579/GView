@@ -184,20 +184,35 @@ void Settings::AddArmCodeMode(uint64 fileOffset, ArmCodeMode mode)
     INTERNAL_SETTINGS->armCodeModes[fileOffset] = mode;
 }
 
+static void AddArrayVariable(
+      SettingsData& settings,
+      uint64 offset,
+      std::string_view name,
+      InternalDissasmType arrayType,
+      const DissasmStructureType& cell,
+      uint32 width,
+      uint32 height)
+{
+    DissasmStructureType array{ arrayType, settings.KeepStructureName(name), static_cast<uint32>(cell.primaryType), width, height };
+    settings.BuildArrayCells(array, cell);
+    settings.dissasmTypeMapped[offset] = std::move(array);
+    settings.offsetsToSearch.push_back(offset);
+}
+
 void Settings::AddVariable(uint64 offset, std::string_view name, VariableType type)
 {
-    INTERNAL_SETTINGS->dissasmTypeMapped[offset] = { static_cast<InternalDissasmType>(type), name };
+    INTERNAL_SETTINGS->dissasmTypeMapped[offset] = { static_cast<InternalDissasmType>(type), INTERNAL_SETTINGS->KeepStructureName(name) };
     INTERNAL_SETTINGS->offsetsToSearch.push_back(offset);
 }
 void Settings::AddArray(uint64 offset, std::string_view name, VariableType type, uint32 count)
 {
-    INTERNAL_SETTINGS->dissasmTypeMapped[offset] = { InternalDissasmType::UnidimnsionalArray, name, (uint32) type, count };
-    INTERNAL_SETTINGS->offsetsToSearch.push_back(offset);
+    const DissasmStructureType cell{ static_cast<InternalDissasmType>(type), {} };
+    AddArrayVariable(*INTERNAL_SETTINGS, offset, name, InternalDissasmType::UnidimnsionalArray, cell, count, 0);
 }
 void Settings::AddBidimensionalArray(uint64 offset, std::string_view name, VariableType type, uint32 width, uint32 height)
 {
-    INTERNAL_SETTINGS->dissasmTypeMapped[offset] = { InternalDissasmType::BidimensionalArray, name, (uint32) type, width, height };
-    INTERNAL_SETTINGS->offsetsToSearch.push_back(offset);
+    const DissasmStructureType cell{ static_cast<InternalDissasmType>(type), {} };
+    AddArrayVariable(*INTERNAL_SETTINGS, offset, name, InternalDissasmType::BidimensionalArray, cell, width, height);
 }
 
 void Settings::AddVariable(uint64 offset, std::string_view name, TypeID type)
@@ -226,9 +241,15 @@ void Settings::SetOffsetTranslationList(std::initializer_list<std::string_view> 
 
 void Settings::AddArray(uint64 offset, std::string_view name, TypeID type, uint32 count)
 {
+    const auto res = INTERNAL_SETTINGS->userDesignedTypes.find(type);
+    if (res != INTERNAL_SETTINGS->userDesignedTypes.end())
+        AddArrayVariable(*INTERNAL_SETTINGS, offset, name, InternalDissasmType::UnidimnsionalArray, res->second, count, 0);
 }
 void Settings::AddBidimensionalArray(uint64 offset, std::string_view name, TypeID type, uint32 width, uint32 height)
 {
+    const auto res = INTERNAL_SETTINGS->userDesignedTypes.find(type);
+    if (res != INTERNAL_SETTINGS->userDesignedTypes.end())
+        AddArrayVariable(*INTERNAL_SETTINGS, offset, name, InternalDissasmType::BidimensionalArray, res->second, width, height);
 }
 
 SettingsData::SettingsData()

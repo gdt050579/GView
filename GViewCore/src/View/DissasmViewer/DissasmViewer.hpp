@@ -190,10 +190,13 @@ namespace View
             uint32 height{ 0 };
 
             std::vector<DissasmStructureType> internalTypes{};
+            // lines of the type when it is expanded: its own line and the ones of its fields / cells
             uint32 GetExpandedSize() const;
-            // bytes of the file covered by the type, the fields one after another as they are drawn (no padding); 0 for the types whose
-            // size depends on the data (strings)
+            // bytes of the file covered by the type, the fields one after another as they are drawn (no padding), saturated. The size of a
+            // string depends on the data, the type alone can not tell it: a string counts as 0 here, a type with strings gives only the
+            // bytes of its other fields (HasDataDependentSize). The real size comes from BuildStructureLines
             uint64 GetByteSize() const;
+            bool HasDataDependentSize() const;
 
             DissasmStructureType() = default;
             DissasmStructureType(InternalDissasmType primary, std::string_view name, uint32 secondary = 0, uint32 width = 0, uint32 height = 0)
@@ -218,14 +221,47 @@ namespace View
             DissasmParseZoneType zoneType;
         };
 
-        struct DissasmParseStructureZone : public ParseZone {
-            int16 structureIndex;
-            DissasmStructureType dissasmType;
-            std::list<std::reference_wrapper<const DissasmStructureType>> types;
-            std::list<int32> levels;
-            uint64 textFileOffset;
-            uint64 initialTextFileOffset;
+        // a zero terminated string of a structure: at most this many code units are read, the terminator included
+        static constexpr uint32 DISSASM_MAX_STRUCTURE_STRING_UNITS = 4096;
+        // lines of the rows and cells of one array: the cells after them are not expanded (the array line tells it)
+        static constexpr uint32 DISSASM_MAX_ARRAY_LINES = 16384;
+
+        enum class DissasmStringEnd : uint8 { Terminator, EndOfFile, TooLong };
+
+        struct DissasmStringExtent {
+            uint32 size          = 0; // bytes, with the terminator when there is one
+            DissasmStringEnd end = DissasmStringEnd::EndOfFile;
         };
+
+        // a line of an expanded structure zone
+        struct DissasmStructureLine {
+            const DissasmStructureType* type; // inside DissasmParseStructureZone::dissasmType
+            uint64 offset;                    // the file offset of the value
+            uint32 level;                     // 0: the structure, 1: its fields ...
+            DissasmStringExtent string;       // AsciiZ, Utf16Z, Utf32Z
+        };
+
+        struct DissasmParseStructureZone : public ParseZone {
+            DissasmStructureType dissasmType;
+            uint64 textFileOffset; // the file offset of the structure
+            // every line of the expanded structure (extendedSize + 1), computed once: the offset of a field depends on the size of the
+            // strings before it. A collapsed zone shows only the first one
+            std::vector<DissasmStructureLine> lines;
+        };
+
+        // bytes of a code unit of a string type, 0 for the other types
+        uint32 GetStringUnitSize(InternalDissasmType type);
+        // looks for the terminator of the string found at `offset`: DISSASM_MAX_STRUCTURE_STRING_UNITS, the end of the file and what the data
+        // cache returns are the limits
+        DissasmStringExtent MeasureStructureString(Reference<GView::Object> obj, uint64 offset, uint32 unitSize);
+        // the text of a string line: quoted, on at most `maxCharacters` characters (printable ASCII), "..." after a text that does not fit and
+        // a note for a string without a terminator. Little endian code units, the ones that are not printable ASCII are escaped
+        std::string FormatStructureString(const DissasmStructureLine& line, Reference<GView::Object> obj, uint32 maxCharacters);
+        // the line of an array: its dimensions, its name and a note when it has more cells than the expanded ones
+        std::string FormatArrayTitle(const DissasmStructureType& type);
+        // adds the lines of the type placed at `offset`; returns the end (exclusive) of its bytes, saturated
+        uint64 BuildStructureLines(
+              const DissasmStructureType& type, uint64 offset, Reference<GView::Object> obj, std::vector<DissasmStructureLine>& lines, uint32 level = 0);
 
         struct CollapsibleAndTextData {
             uint64 startingOffset;
@@ -720,7 +756,9 @@ namespace View
 
             DisassemblyLanguage defaultLanguage;
             std::map<uint64, DisassemblyZone> disassemblyZones;
-            std::deque<char*> buffersToDelete;
+            std::deque<std::unique_ptr<char[]>> definitionBuffers; // the names of the fields (Settings::AddType)
+            std::deque<std::string> structureNames;                // the names given to the types and to the variables
+            std::deque<std::string> arrayCellNames;                // "[0]", "[1]" ... shared by all the arrays (a deque keeps their addresses)
             uint32 availableID;
 
             std::unordered_map<uint64, MemoryMappingEntry> memoryMappings; // memory locations to functions
@@ -775,6 +813,11 @@ namespace View
             std::unordered_map<TypeID, DissasmStructureType> userDesignedTypes; // user defined types
             Reference<BufferViewer::OffsetTranslateInterface> offsetTranslateCallback;
 
+            // a copy of the name (NUL terminated) that lives as long as the settings
+            std::string_view KeepStructureName(std::string_view name);
+            // the rows and the cells of an array that has its type, width and height set, up to DISSASM_MAX_ARRAY_LINES
+            void BuildArrayCells(DissasmStructureType& array, const DissasmStructureType& cell);
+
             bool SaveToCache(DissasmCache& cache, Reference<GView::Object> obj);
             bool ValidateCacheData(DissasmCache& cache, Reference<GView::Object> obj);
             SettingsData();
@@ -789,6 +832,7 @@ namespace View
             uint64 fileSize;
             bool showFileContent; // the gap / trailing text zones are shown
             bool structuresInitialCollapsedState;
+            Reference<GView::Object> obj; // the strings of the structures are read from it (none: they are empty)
         };
         void BuildDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params);
         // lines of the text of a text zone: a collapsible zone has its title line besides them
@@ -1114,11 +1158,9 @@ namespace View
             DissasmCache cacheData;
             Reference<CommonInterfaces::QueryInterface> queryInterface;
 
-            inline void UpdateCurrentZoneIndex(const DissasmStructureType& cType, DissasmParseStructureZone* zone, bool increaseOffset);
-
             void RecomputeDissasmLayout();
             bool WriteTextLineToChars(DrawLineInfo& dli);
-            bool WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureType& currentType, uint32 spaces, DissasmParseStructureZone* structureZone);
+            bool WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureLine& line, DissasmParseStructureZone* structureZone);
             bool DrawCollapsibleAndTextZone(DrawLineInfo& dli, CollapsibleAndTextZone* zone);
             bool DrawStructureZone(DrawLineInfo& dli, DissasmParseStructureZone* structureZone);
             bool DrawDissasmZone(DrawLineInfo& dli, DissasmCodeZone* zone);
