@@ -1040,8 +1040,6 @@ namespace View
 
             struct {
                 std::vector<ButtonsData> buttons;
-                // used for collpasible zones until buttons are fixed, TODO: remove
-                std::vector<ButtonsData> bullets;
             } MyLine;
 
             struct ZoneLocation {
@@ -1105,7 +1103,7 @@ namespace View
             bool DrawDissasmJavaByteCodeZone(DrawLineInfo& dli, DissasmCodeZone* zone);
             bool PrepareDrawLineInfo(DrawLineInfo& dli);
 
-            void RegisterStructureCollapseButton(uint32 screenLine, SpecialChars c, ParseZone* zone, bool isBullet = false);
+            void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone);
             void ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line);
 
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, const char* fmt, ...);

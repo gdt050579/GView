@@ -905,8 +905,7 @@ bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureT
     case GView::View::DissasmViewer::InternalDissasmType::UserDefined:
         AddStringToChars(dli, ColorMan.Colors.StructureColor, "Structure");
         AddStringToChars(dli, ColorMan.Colors.StructureColor, " %s", currentType.name.data());
-        RegisterStructureCollapseButton(
-              dli.screenLineToDraw + 1, structureZone->isCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, structureZone);
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, structureZone->isCollapsed, structureZone);
         break;
     default:
         return false;
@@ -973,7 +972,7 @@ bool Instance::DrawCollapsibleAndTextZone(DrawLineInfo& dli, CollapsibleAndTextZ
 
     if (zone->data.canBeCollapsed && dli.textLineToDraw == 0) {
         AddStringToChars(dli, ColorMan.Colors.StructureColor, "Collapsible zone [%llu] ", zone->data.size);
-        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, zone);
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed, zone);
     } else {
         if (!zone->isCollapsed) {
             // TODO: hack-ish, maybe find another alternative or reset it down
@@ -1057,13 +1056,11 @@ bool Instance::DrawDissasmZone(DrawLineInfo& dli, DissasmCodeZone* zone)
     }
 }
 
-void Instance::RegisterStructureCollapseButton(uint32 screenLine, SpecialChars c, ParseZone* zone, bool isBullet)
+void Instance::RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone)
 {
-    const ButtonsData bData = { 3, static_cast<int>(screenLine), c, ColorMan.Colors.DataTypeColor, 3, zone };
-    if (isBullet)
-        MyLine.bullets.push_back(bData);
-    else
-        MyLine.buttons.push_back(bData);
+    // the same arrows as the tree view and the property list: right when collapsed, down when expanded
+    const SpecialChars c = isCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleDown;
+    MyLine.buttons.push_back({ 3, static_cast<int>(screenLine), c, ColorMan.Colors.DataTypeColor, 3, zone });
 }
 
 void Instance::AddStringToChars(DrawLineInfo& dli, ColorPair pair, string_view stringToAdd)
@@ -1564,8 +1561,6 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
     RefreshColorsAfterThemeChange();
     if (!MyLine.buttons.empty())
         MyLine.buttons.clear();
-    if (!MyLine.bullets.empty())
-        MyLine.bullets.clear();
     columnSeparators.clear(); // the headers drawn below add theirs
     // if (HasFocus())
     //     renderer.Clear(' ', config.Colors.Normal);
@@ -1604,7 +1599,6 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
         for (const auto& zone : asmData.zonesToClear)
             zone->asmPreCacheData.Clear();
         MyLine.buttons.clear();
-        MyLine.bullets.clear();
         columnSeparators.clear();
         renderer.Clear(' ', ColorMan.Colors.Normal);
     }
@@ -1612,10 +1606,6 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
     if (!MyLine.buttons.empty()) {
         for (const auto& btn : MyLine.buttons)
             renderer.WriteSpecialCharacter(btn.x, btn.y, btn.c, btn.color);
-    }
-    if (!MyLine.bullets.empty()) {
-        for (const auto& bullet : MyLine.bullets)
-            renderer.WriteSpecialCharacter(bullet.x, bullet.y, SpecialChars::CircleFilled, bullet.color);
     }
     PaintNavigationBand(renderer);
     PaintRequirementBanner(renderer);
