@@ -130,6 +130,8 @@ bool Instance::GoToFileOffset(uint64 fileOffset)
         // a paint (the jump reaches its place now; a data zone ends the scans of the code zones first: its labels come from them)
         if (!codeZone->isInit && !codeZone->initTried && config.EnableDeepScanDissasmOnStart && DissasmCodeZone::IsNativeCodeLanguage(details.language))
             InitDissasmCodeZone(nullptr, codeZone);
+        if (details.language == DisassemblyLanguage::JavaByteCode)
+            return MoveCursorToJavaByteCode(codeZone, fileOffset);
         if (!codeZone->isInit || !codeZone->CanReachAsmLines()) {
             // prepared when its title is drawn: the cursor goes there now, to the instruction after the zone is prepared
             pendingGoTo          = fileOffset;

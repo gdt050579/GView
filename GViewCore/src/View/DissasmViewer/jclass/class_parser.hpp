@@ -1,11 +1,23 @@
 #pragma once
 
-#include "ast.hpp"
+#include "GView.hpp"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// The class file format (JVM specification, chapter 4): every index, length and count comes from the file and is checked before it is used
 
 namespace GView::View::DissasmViewer::JClass
 {
+// a class file has no size field and its biggest parts are limited by 16 bit counts: real ones have at most a few MB. Only this much of a
+// file is read, a multi-GB file that starts with the magic of a class can not make the view read all of it
+constexpr uint32 MAX_CLASS_FILE_SIZE = 16u * 1024u * 1024u;
+constexpr uint32 CLASS_FILE_MAGIC    = 0xCAFEBABEu;
+
 enum class ConstantKind : uint8 {
-    Nothing            = 0,
+    Unusable           = 0, // the index 0 and the second slot of Long / Double
     Utf8               = 1,
     Integer            = 3,
     Float              = 4,
@@ -19,212 +31,90 @@ enum class ConstantKind : uint8 {
     NameAndType        = 12,
     MethodHandle       = 15,
     MethodType         = 16,
-    InvokeDynamic      = 18
+    Dynamic            = 17,
+    InvokeDynamic      = 18,
+    Module             = 19,
+    Package            = 20
 };
+std::string_view GetConstantKindName(ConstantKind kind);
 
-inline const char* ConstantKindNames[] = {
-    "Nothing",            //  = 0,
-    "Utf8",               //  = 1,
-    "InvalidKind2",       //  = 2,
-    "Integer",            //  = 3,
-    "Float",              //  = 4,
-    "Long",               //  = 5,
-    "Double",             //  = 6,
-    "Class",              //  = 7,
-    "String",             //  = 8,
-    "FieldRef",           //  = 9,
-    "MethodRef",          // = 10,
-    "InterfaceMethodRef", // = 11,
-    "NameAndType",        // = 12,
-    "InvalidKind13",      // = 13,
-    "InvalidKind14",      // = 14,
-    "MethodHandle",       // = 15,
-    "MethodType",         // = 16,
-    "InvalidKind14",      // = 17,
-    "InvokeDynamic",      // = 18
-};
-
-struct CONSTANT_Field_Interface_Methodref_info {
-    uint16 class_index;
-    uint16 name_and_type_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_NameAndType_info {
-    uint16 name_index;
-    uint16 descriptor_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_Class_info {
-    uint16 name_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_Utf8_info {
-    uint16 length;
-    const char* bytes;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_String_info {
-    uint16 string_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_InvokeDynamic_info {
-    uint16 bootstrap_method_attr_index;
-    uint16 name_and_type_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_Double_info {
-    double value;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_MethodHandle_info {
-    uint8 reference_kind;
-    uint16 reference_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_MethodType_info {
-    uint16 descriptor_index;
-
-    bool read(BufferReader& reader);
-};
-
-struct CONSTANT_Integer_info {
-    uint32 value;
-
-    bool read(BufferReader& reader);
-};
-
-struct ConstantData {
-    ConstantKind kind{ ConstantKind::Nothing };
-    union {
-        CONSTANT_Class_info clazz;
-        CONSTANT_NameAndType_info name_and_type;
-        CONSTANT_InvokeDynamic_info invoke_dynamic;
-        CONSTANT_Field_Interface_Methodref_info field_interface_method;
-        CONSTANT_MethodHandle_info method_handle;
-        CONSTANT_MethodType_info method_type;
-        CONSTANT_String_info string;
-        CONSTANT_Utf8_info utf8;
-        CONSTANT_Double_info double_;
-        CONSTANT_Integer_info integer;
-    };
-
-    ConstantData() : kind(ConstantKind::Nothing) {}
-    ConstantData(ConstantKind k) : kind(k) {}
-};
-
-struct ExceptionTable {
-    uint16 start_pc;
-    uint16 end_pc;
-    uint16 handler_pc;
-    uint16 catch_type;
-
-    bool read(BufferReader& reader);
-};
-
-struct AttributeInfo {
-    uint16 attribute_name_index;
-    BufferView info;
-};
-
-struct CodeAttribute {
-    uint16 max_stack;
-    uint16 max_locals;
-    BufferView code;
-    vector<ExceptionTable> exception_table;
-    vector<AttributeInfo> attributes;
-};
-
-struct FieldInfo {
-    uint16 access_flags;
-    uint16 name_index;
-    uint16 descriptor_index;
-    vector<AttributeInfo> attributes;
-};
-
-struct MethodInfo {
-    uint16 access_flags;
-    uint16 name_index;
-    uint16 descriptor_index;
-    vector<AttributeInfo> attributes;
-};
-
-class ClassParser
+// big endian values, no read leaves the data; a failed read does not move the position
+class ByteReader
 {
-  public:
-    vector<ConstantData> constant_data;
-    vector<FieldInfo> fields;
-    vector<MethodInfo> methods;
-    vector<AttributeInfo> attributes;
-
-    ClassParser();
-
-    bool parse(BufferReader& reader, vector<ColoredArea>& areas);
-    bool parse_constant_pool(BufferReader& reader);
-    bool parse_field(BufferReader& reader);
-    bool parse_method(BufferReader& reader);
-
-    bool parse_attributes(BufferReader& reader, vector<AttributeInfo>& out);
-    bool parse_attribute(BufferReader& reader, AttributeInfo& out);
-    bool parse_attribute_code(BufferView buffer, CodeAttribute& code);
-
-    static bool is_valid_constant_pool_tag(uint8 tag);
-};
-
-class Demangler
-{
-    AstContext& ctx;
-    const char* start;
-    const char* end;
-
-    Type* demangle_class_ref();
-    Type* demangle_array_ref();
-    Type* demangle();
+    BufferView data;
+    size_t position = 0;
 
   public:
-    Demangler(AstContext& ctx);
-    Type* demangle_field(string_view in);
-    Type* demangle_method(string_view in);
+    explicit ByteReader(BufferView data) : data(data)
+    {
+    }
+    size_t Position() const
+    {
+        return position;
+    }
+    size_t Available() const
+    {
+        return data.GetLength() - position;
+    }
+    bool ReadU1(uint8& value);
+    bool ReadU2(uint16& value);
+    bool ReadU4(uint32& value);
+    bool Take(size_t size, BufferView& bytes);
 };
 
-struct AstCreator {
-    ClassParser& class_parser;
-    const vector<ConstantData>& constant_data;
-    const vector<FieldInfo>& fields;
-    const vector<MethodInfo>& methods;
-    const vector<AttributeInfo>& attributes;
-    AstContext ctx;
-    Demangler demangler;
-
-    AstCreator(ClassParser& class_parse);
-
-    Class* create();
-    Field* create_field(const FieldInfo& raw_field);
-    Method* create_method(const MethodInfo& raw_method);
-    bool create_code(BufferView buffer);
-
-    bool get_utf8(string_view& out, uint16 index);
-
-    const ConstantData* get_constant(uint16 index, ConstantKind expect);
+struct Constant {
+    ConstantKind kind     = ConstantKind::Unusable;
+    uint8 reference       = 0;  // MethodHandle: the reference kind
+    uint16 first          = 0;  // the index of the name / class / bootstrap method / reference
+    uint16 second         = 0;  // the index of the name and type / descriptor
+    uint32 offset         = 0;  // from the start of the class
+    uint64 bits           = 0;  // the raw value of the numbers
+    std::string_view utf8 = {}; // modified UTF-8, not checked
 };
 
-struct AstPrinter {
-    std::string output;
-    void print(const Class* clazz);
+struct Attribute {
+    uint16 nameIndex = 0;
+    uint32 offset    = 0;  // of the attribute, its data starts ATTRIBUTE_HEADER_SIZE bytes later
+    uint32 length    = 0;  // the declared one
+    BufferView data  = {}; // shorter than `length` when the file ends inside the attribute
 };
+constexpr uint32 ATTRIBUTE_HEADER_SIZE = 6;
+
+struct Member { // a field or a method
+    uint16 accessFlags                = 0;
+    uint16 nameIndex                  = 0;
+    uint16 descriptorIndex            = 0;
+    uint32 offset                     = 0;
+    std::vector<Attribute> attributes = {};
+};
+
+// the parts that were read; they keep views of the data given to Parse
+struct ClassFile {
+    std::optional<uint16> minorVersion, majorVersion;
+    std::optional<uint16> constantPoolCount; // the number of slots, the slot 0 included
+    std::vector<Constant> constants;         // by index, `constants[0]` is unusable
+    std::optional<uint16> accessFlags, thisClass, superClass;
+    std::optional<uint16> interfacesCount, fieldsCount, methodsCount, attributesCount;
+    std::vector<uint16> interfaces;
+    std::vector<Member> fields, methods;
+    std::vector<Attribute> attributes;
+
+    std::string error;    // empty: the whole class was read
+    uint32 endOffset = 0; // the end of the class, or the place of the error
+
+    // `availableSize`: the size of the zone, bigger than `data` when only its start was read. False: `error` is set, what was read stays
+    bool Parse(BufferView data, uint64 availableSize);
+
+    // null: the index is not in the constant pool or it is an unusable slot
+    const Constant* GetConstant(uint16 index) const;
+    // the text of an Utf8 constant
+    std::optional<std::string_view> GetUtf8(uint16 index) const;
+};
+
+// the attributes at the position of the reader, with their count: false when the data ends before them (`attributes`: the ones found, the
+// last one can be incomplete). `baseOffset`: the offset of the data of the reader in the class
+bool ReadAttributes(ByteReader& reader, uint32 baseOffset, std::vector<Attribute>& attributes, std::optional<uint16>& count);
+
+// the start of the zone, at most MAX_CLASS_FILE_SIZE; `availableSize`: the bytes of the zone that are in the file
+Buffer ReadClassData(GView::Utils::DataCache& cache, uint64 zoneStart, uint64 zoneSize, uint64& availableSize);
 } // namespace GView::View::DissasmViewer::JClass

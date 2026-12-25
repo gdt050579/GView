@@ -10,12 +10,17 @@ GVIEW_PLUGIN_ENTRY_POINTS {
 PLUGIN_EXPORT bool Validate(const BufferView& buf, const std::string_view& extension)
 {
     AppCUI::Log::ToStdErr();
-    if (buf.GetLength() < sizeof(uint32))
+    // the magic, the minor and the major version (big endian)
+    if (buf.GetLength() < sizeof(uint32) + 2 * sizeof(uint16))
         return false;
 
     uint32 magic;
     memcpy(&magic, buf.GetData(), sizeof(magic));
-    return magic == Endian::NativeToBig(0xCAFEBABE);
+    if (magic != Endian::NativeToBig(0xCAFEBABE))
+        return false;
+    // the fat Mach-O files have the same magic, then the number of their architectures: a small one, where the first version of Java is 45
+    const auto version = buf.GetData() + sizeof(magic) + sizeof(uint16);
+    return ((static_cast<uint32>(version[0]) << 8) | version[1]) >= 45u;
 }
 
 PLUGIN_EXPORT GView::TypeInterface* CreateInstance()
