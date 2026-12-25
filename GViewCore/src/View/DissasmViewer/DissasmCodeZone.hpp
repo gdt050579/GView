@@ -2,6 +2,7 @@
 
 #include "DissasmViewer.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
+#include "x86_x64/X86UpxStub.hpp"
 
 #include <set>
 #include <unordered_set>
@@ -431,6 +432,12 @@ struct DissasmCodeZone : public ParseZone {
     // its vtable and the slot of the call (call [rax + 0x18], the CFG dispatch) -> "IWbemLocator::ConnectServer"; by the address of the
     // call. Recomputed by the deep scan (TrackComInterfaces), not saved
     std::unordered_map<uint64, std::string> interfaceCalls;
+    // x86/x64: the entry point is the unpacking stub of UPX (FindX86UpxStub): shown in the title of the zone, on the label of the entry point
+    // and on the jump to the original entry point. Found by InitZone, once; not saved
+    std::optional<X86UpxStub> upxStub;
+    std::optional<X86UpxStub> FindUpxStub(const DissasmCodeZoneInitData& initData) const;
+    // the comment of the entry point label (`isLabel`) / of the jump to the original entry point; empty for the other lines
+    std::string FormatUpxComment(uint64 relativeAddress, bool isLabel) const;
     // x64 structured exception handling (Settings::AddExceptionScopes, as IDA): the __try scopes marked on their first instruction
     // (__try { // __except at loc_X / __try { // __finally(sub_X$fin$0)), their last one (} // starts at sub_X+0x24) and the __except block
     // (__except(sub_X$filt$0) // owned by sub_X+0x24); the C++ ones (Settings::AddExceptionFunclets): a range of a try (try {, } // starts

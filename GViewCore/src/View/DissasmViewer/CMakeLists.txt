@@ -65,6 +65,8 @@ target_sources(
 	x86_x64/InstructionHelp.cpp
 	x86_x64/X86SwitchTables.hpp
 	x86_x64/X86SwitchTables.cpp
+	x86_x64/X86UpxStub.hpp
+	x86_x64/X86UpxStub.cpp
 
 	jclass/allocator.cpp
 	jclass/ast.cpp
@@ -83,3 +85,4 @@ target_sources(GViewCore PRIVATE jclass/GViewJClass.natvis)
 add_testing_sources(GViewCore tests_dissasm_zone_buttons.cpp)
 add_testing_sources(GViewCore tests_dissasm_file_content.cpp)
 add_testing_sources(GViewCore tests_dissasm_collapsible_zones.cpp)
+add_testing_sources(GViewCore tests_dissasm_upx.cpp)
