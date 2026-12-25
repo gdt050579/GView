@@ -725,9 +725,10 @@ bool Instance::PrepareDrawLineInfo(DrawLineInfo& dli)
         }
     } else {
         if (!config.ShowFileContent) {
+            // hidden also when there is nothing else to show: only this message, on the first line
             dli.renderer.WriteSingleLineText(
-                  Layout.startingTextLineOffset, 1, "No structures found an File content is hidden. No content to show.", ColorMan.Colors.Normal);
-            return true;
+                  Layout.startingTextLineOffset, 1, "No zones were found and the file content is hidden: there is nothing to show.", ColorMan.Colors.Normal);
+            return false;
         }
 
         dli.textLineToDraw = currentLineIndex;
@@ -1378,6 +1379,7 @@ void Instance::RecomputeDissasmZones()
     params.obj                             = this->obj;
     // it owns the code zones that are gone until the end of this function: the pointers to them are dropped below
     const auto update = UpdateDissasmParseZones(*settings.get(), params);
+    shownFileContent  = params.showFileContent;
 
     // the zones moved: their cached lines are prepared again when they are drawn, and they are added again then
     for (const auto& codeZone : asmData.zonesToClear)
@@ -1630,6 +1632,9 @@ void Instance::Paint(AppCUI::Graphics::Renderer& renderer)
         PaintRequirementBanner(renderer);
         return;
     }
+    // the options are shared: another view showed or hid the file content
+    if (shownFileContent.has_value() && shownFileContent.value() != config.ShowFileContent)
+        RecomputeDissasmZones();
 
     if (Cursor.hasMovedView) {
         for (const auto& zone : asmData.zonesToClear)

@@ -199,9 +199,11 @@ namespace View
             inline static KeyboardControl ShowOnlyDissasmCommand = {
                 Input::Key::F3, "ShowOnlyDissasm", "Show only the dissasm code", COMMAND_SHOW_ONLY_DISSASM
             };
-            // inline static DissasmCommand ShowOrHideFileContentCommand = {
-            //     Input::Key::F9, "ShowOrHideFileContent", "Show or hide file content", COMMAND_ADD_SHOW_FILE_CONTENT
-            // };
+            // not F9: the requirement of a task window (LearningRequirement) and the panels (PanelSelect) use it
+            inline static KeyboardControl ShowOrHideFileContentCommand = { Input::Key::Ctrl | Input::Key::F9,
+                                                                           "ShowOrHideFileContent",
+                                                                           "Show or hide the bytes of the file that are outside of the zones",
+                                                                           COMMAND_ADD_SHOW_FILE_CONTENT };
             inline static KeyboardControl AsmExportFileContentCommand = {
                 Input::Key::Ctrl | Input::Key::F8, "AsmExportToFile", "Export ASM content to file", COMMAND_EXPORT_ASM_FILE
             };
@@ -313,7 +315,7 @@ namespace View
                 ReplayBackCommand, ReplayForwardCommand, ReplayToStartCommand, ReplayToEndCommand
             };
 
-            inline static std::array<std::reference_wrapper<KeyboardControl>, 23> CommandBarCommands = {
+            inline static std::array<std::reference_wrapper<KeyboardControl>, 24> CommandBarCommands = {
                 /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
                 GoToAddressCommand,
                 FindCommand,
@@ -330,13 +332,14 @@ namespace View
                 ShowImportsCommand,
                 ShowStringsCommand,
                 FindNextCommand,
-                ShowOnlyDissasmCommand, /*ShowOrHideFileContentCommand,*/
+                ShowOnlyDissasmCommand,
+                ShowOrHideFileContentCommand,
                 AsmExportFileContentCommand,
                 JumpBackCommand,
                 JumpForwardCommand,
                 GotoEntrypointCommand,
                 CommandQueryFunctionName,
-                CommandQueryMITRETechnique
+                CommandQueryMITRETechnique,
             };
 
             // Other keys
@@ -482,7 +485,7 @@ namespace View
             };
             inline static Input::KeyMap Map;
 
-            inline static std::array<std::reference_wrapper<KeyboardControl>, 38> AllKeyboardCommands = {
+            inline static std::array<std::reference_wrapper<KeyboardControl>, 39> AllKeyboardCommands = {
                 /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
                 ExportAnnotationsCommand,
                 ImportAnnotationsCommand,
@@ -504,7 +507,8 @@ namespace View
                 ShowStringsCommand,
                 FindNextCommand,
                 ShowOnlyDissasmCommand,
-                /*ShowOrHideFileContentCommand,*/ AsmExportFileContentCommand,
+                ShowOrHideFileContentCommand,
+                AsmExportFileContentCommand,
                 JumpBackCommand,
                 JumpForwardCommand,
                 GotoEntrypointCommand,
@@ -520,7 +524,7 @@ namespace View
                 ReplayForwardCommand,
                 ReplayToStartCommand,
                 ReplayToEndCommand,
-                EditReplayJournalCommand
+                EditReplayJournalCommand,
             };
             bool Loaded;
 

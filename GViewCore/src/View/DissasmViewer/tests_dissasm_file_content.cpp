@@ -279,3 +279,104 @@ TEST_CASE("AlignPaddingKeepsUserEdits", "[Dissasm]FileContent")
     }
     REQUIRE(zone.GetDisplayLinesCount() == linesCount);
 }
+
+// with the content hidden: only the zones of the settings, one after another from the line 0, the same after a show / hide
+static void CheckHiddenLayout(SettingsData& settings, uint64 fileSize, size_t shownTextZones)
+{
+    const size_t zonesCount = settings.dissasmTypeMapped.size() + settings.disassemblyZones.size() + settings.collapsibleAndTextZones.size();
+    std::vector<std::pair<uint32, uint32>> lines;
+    for (const bool show : { false, true, false }) {
+        UpdateDissasmParseZones(settings, MakeParams(show, fileSize));
+        CheckContiguous(settings);
+        REQUIRE(CountTextZones(settings) == (show ? shownTextZones : 0));
+        REQUIRE(settings.parseZones.size() == zonesCount + (show ? shownTextZones : 0));
+        if (show)
+            continue;
+        std::vector<std::pair<uint32, uint32>> hiddenLines;
+        for (const auto& zone : settings.parseZones)
+            hiddenLines.push_back({ zone->startLineIndex, zone->endingLineIndex });
+        if (!lines.empty())
+            REQUIRE(hiddenLines == lines);
+        lines = std::move(hiddenLines);
+        // a resize of the view adds nothing back
+        RelayoutDissasmParseZones(settings.parseZones, 40);
+        CheckContiguous(settings);
+        REQUIRE(CountTextZones(settings) == 0);
+    }
+}
+
+TEST_CASE("HiddenFileContentHasNoTextZones", "[Dissasm]FileContent")
+{
+    SettingsData settings;
+    const auto addCode = [&](uint64 offset, uint64 size) { settings.disassemblyZones[offset] = { offset, size, offset, DisassemblyLanguage::x86 }; };
+
+    SECTION("a single zone, not at the start of the file")
+    {
+        addCode(0x400, 0x200);
+        CheckHiddenLayout(settings, 0x2000, 2);
+    }
+    SECTION("a zone that ends at the end of the file")
+    {
+        addCode(0x400, 0x1C00);
+        CheckHiddenLayout(settings, 0x2000, 1);
+    }
+    SECTION("a zone over the whole file")
+    {
+        addCode(0, 0x2000);
+        CheckHiddenLayout(settings, 0x2000, 0);
+    }
+    SECTION("adjacent zones")
+    {
+        addCode(0x400, 0x200);
+        addCode(0x600, 0x200);
+        settings.collapsibleAndTextZones[0x800] = { 0x800, 0x100, true };
+        CheckHiddenLayout(settings, 0x2000, 2);
+    }
+    SECTION("overlapping zones")
+    {
+        addCode(0x400, 0x1000);
+        addCode(0x500, 0x10); // inside of the first one
+        addCode(0x1300, 0x200);
+        CheckHiddenLayout(settings, 0x2000, 2);
+    }
+    SECTION("zones beyond the end of the file")
+    {
+        addCode(0x1F00, 0x1000);
+        addCode(0x5000, 0x100);
+        settings.collapsibleAndTextZones[UINT64_MAX] = { UINT64_MAX, UINT64_MAX, true };
+        CheckHiddenLayout(settings, 0x2000, 1);
+    }
+    SECTION("an empty file")
+    {
+        addCode(0x100, 0x100);
+        CheckHiddenLayout(settings, 0, 0);
+    }
+    SECTION("structures, code and collapsible zones")
+    {
+        AddZones(settings);
+        CheckHiddenLayout(settings, 0x2000, 3);
+        // the collapsible zone of the plugin is not file content
+        REQUIRE(settings.parseZones.back()->zoneType == DissasmParseZoneType::CollapsibleAndTextZone);
+        REQUIRE(static_cast<const CollapsibleAndTextZone*>(settings.parseZones.back().get())->data.canBeCollapsed);
+    }
+}
+
+TEST_CASE("ShowOrHideFileContentKey", "[Dissasm]FileContent")
+{
+    using namespace GView::App::InstanceCommands;
+    const auto& command = Config::ShowOrHideFileContentCommand;
+    const auto isIt     = [&](const auto& control) { return &control.get() == &command; };
+    REQUIRE(std::count_if(Config::CommandBarCommands.begin(), Config::CommandBarCommands.end(), isIt) == 1);
+    REQUIRE(std::count_if(Config::AllKeyboardCommands.begin(), Config::AllKeyboardCommands.end(), isIt) == 1); // the palette, the saved keys
+
+    // free in both key profiles and in the window
+    for (const auto profile : { Config::KeyProfile::IDA, Config::KeyProfile::Default }) {
+        ApplyKeyProfile(profile);
+        for (const auto& control : Config::AllKeyboardCommands)
+            CHECK((isIt(control) || control.get().DefaultKey != command.DefaultKey));
+        for (const auto* control : Config::KeyEventCommands)
+            CHECK(control->DefaultKey != command.DefaultKey);
+    }
+    for (const auto* control : GViewKeys)
+        CHECK(control->DefaultKey != command.DefaultKey);
+}

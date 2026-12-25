@@ -134,11 +134,12 @@ TEST_CASE("Registry resolves overrides, unassigned keys and legacy values", "[Ke
     REQUIRE(registry.Resolve("View.Buffer", "ChangeColumnsCount", Key::F6) == Key::F6);
 }
 
-TEST_CASE("Registry ignores the legacy values equal to a moved default (the Dissasm F3 / F7 / F8)", "[KeyBindings]")
+TEST_CASE("Registry ignores the legacy values equal to a moved default (the Dissasm F3 / F7 / F8 / F9)", "[KeyBindings]")
 {
     IniObject ini;
     REQUIRE(ini.CreateFromString("[View.Dissasm]\n"
                                  "Key.ShowOnlyDissasm = F7\n"
+                                 "Key.ShowOrHideFileContent = F9\n"
                                  "Key.AsmExportToFile = Alt+F8\n" // not the old default: a choice of the user
                                  "Key.ChangeAddressMode = F3\n"
                                  "[View.Buffer]\n"
@@ -147,6 +148,7 @@ TEST_CASE("Registry ignores the legacy values equal to a moved default (the Diss
     registry.Load(ini);
 
     REQUIRE(registry.Resolve("View.Dissasm", "ShowOnlyDissasm", Key::F3) == Key::F3);
+    REQUIRE(registry.Resolve("View.Dissasm", "ShowOrHideFileContent", Key::Ctrl | Key::F9) == (Key::Ctrl | Key::F9));
     REQUIRE(registry.Resolve("View.Dissasm", "ChangeAddressMode", Key::Ctrl | Key::F3) == Key::F3); // never a default: a user's value
     REQUIRE(registry.Resolve("View.Dissasm", "AsmExportToFile", Key::Ctrl | Key::F8) == (Key::Alt | Key::F8));
     REQUIRE(registry.Resolve("View.Buffer", "GoToEntryPoint", Key::F7) == Key::F9); // other viewers: unchanged
