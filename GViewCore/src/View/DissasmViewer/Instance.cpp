@@ -654,7 +654,7 @@ void Instance::RemoveLocalVariable()
     }
     selection.Clear();
     if (lineRemoved)
-        AdjustZoneExtendedSize(convertedZone, convertedZone->extendedSize - 1u);
+        AdjustZoneExtendedSize(convertedZone, convertedZone->GetDisplayLinesCount() + 1u); // +1 for the title: the line may be in a collapsed zone
     convertedZone->asmPreCacheData.Clear();
 }
 
@@ -1437,6 +1437,20 @@ CursorState DissasmZonesUpdate::MapCursorState(const CursorState& state, const s
     return mapped;
 }
 
+bool GView::View::DissasmViewer::LimitCursorToLine(uint32 line, uint32 visibleRows, uint32& startViewLine, uint32& lineInView)
+{
+    if (static_cast<uint64>(startViewLine) + lineInView <= line)
+        return false;
+    // the first row of a scrolled view shows the columns header instead of its line
+    if (startViewLine < line || startViewLine == 0) {
+        lineInView = line - startViewLine;
+        return false;
+    }
+    lineInView    = std::min<uint32>(std::min<uint32>(5, line), visibleRows > 0 ? visibleRows - 1u : 0u);
+    startViewLine = line - lineInView;
+    return true;
+}
+
 void Instance::RecomputeDissasmZones()
 {
     const CursorState cursorState = SaveCursorState(); // with the lines of the previous layout
@@ -2024,9 +2038,11 @@ void Instance::ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line)
             {
                 if (zoneToChange->zoneType == DissasmParseZoneType::DissasmCodeParseZone && zone->startLineIndex != line) {
                     auto codeZone     = static_cast<DissasmCodeZone*>(zone.get());
-                    uint32 insideLine = line - zone->startLineIndex - 2;
                     int32 difference  = 0;
-                    if (!codeZone->CollapseOrExtendZone(insideLine, DissasmCodeZone::CollapseExpandType::NegateCurrentState, difference)) {
+                    // +1 for the title, +1 for the columns header: they are in no collapsible zone
+                    const bool isAsmLine = line >= zone->startLineIndex + 2u;
+                    if (!isAsmLine || !codeZone->CollapseOrExtendZone(
+                                            line - zone->startLineIndex - 2u, DissasmCodeZone::CollapseExpandType::NegateCurrentState, difference)) {
                         Dialogs::MessageBox::ShowError("Error", "Could not process ChangeZoneCollapseState!");
                         return;
                     }
@@ -2034,6 +2050,7 @@ void Instance::ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line)
                     // `difference` is the new size of the zone (as for CommandExecuteCollapsibleZoneOperation)
                     if (difference)
                         AdjustZoneExtendedSize(codeZone, static_cast<uint32>(difference));
+                    MoveCursorUpTo(Layout.totalLinesSize);
                     break;
                 }
                 foundZone = true;
@@ -2048,7 +2065,14 @@ void Instance::ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line)
         // the zones below moved without the view moving: their cached lines no longer match the lines shown on the screen
         for (const auto& codeZone : asmData.zonesToClear)
             codeZone->asmPreCacheData.Clear();
+        MoveCursorUpTo(Layout.totalLinesSize);
     }
+}
+
+void Instance::MoveCursorUpTo(uint32 line)
+{
+    if (LimitCursorToLine(line, Layout.visibleRows, Cursor.startViewLine, Cursor.lineInView))
+        Cursor.hasMovedView = true;
 }
 
 void Instance::RefreshDrawnLines()

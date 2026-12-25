@@ -1,0 +1,259 @@
+#include "tests_dissasm_fixture.hpp"
+#include <tuple>
+
+// The scenario of issue #343: a collapsible zone is collapsed, expanded back, then the view goes to the end of the document.
+
+using CollapseExpandType = DissasmCodeZone::CollapseExpandType;
+
+// what a line shows, without its bullet (the first line of a collapsible zone has one)
+struct ShownLine {
+    uint64 address;
+    uint32 size;
+    std::string text;
+    bool operator==(const ShownLine&) const = default;
+};
+
+static ShownLine GetShownLine(DissasmTestInstance& dissasmInstance, uint32 line)
+{
+    const auto asmLine = dissasmInstance.GetCurrentAsmLine(line);
+    return { asmLine.address, asmLine.size, dissasmInstance.GetLineText(line) };
+}
+
+// every shown line, from the first one to the last one
+static std::vector<ShownLine> GetShownLines(DissasmTestInstance& dissasmInstance)
+{
+    std::vector<ShownLine> lines;
+    const uint32 count = dissasmInstance.zone->GetDisplayLinesCount();
+    lines.reserve(count);
+    for (uint32 line = 0; line < count; line++)
+        lines.push_back(GetShownLine(dissasmInstance, line));
+    return lines;
+}
+
+// the lines after the last one do not exist: an empty line, never the line of another place
+static bool HasNoLineAfterTheEnd(DissasmTestInstance& dissasmInstance)
+{
+    const uint32 count = dissasmInstance.zone->GetDisplayLinesCount();
+    for (const uint32 line : { count, count + 1u, count + 1000u, UINT32_MAX - 1u, UINT32_MAX }) {
+        if (dissasmInstance.zone->DisplayToExpanded(line).has_value())
+            return false;
+        const auto asmLine = dissasmInstance.GetCurrentAsmLine(line);
+        if (asmLine.size != 0 || asmLine.op_str != nullptr || asmLine.mnemonic[0] != 0 || asmLine.isCollapsedLine || asmLine.shouldAddButton)
+            return false;
+    }
+    return true;
+}
+
+// the shown lines when only [start, end) is collapsed: its lines are replaced by one line with the address of the first one
+static bool CheckCollapsedLines(DissasmTestInstance& dissasmInstance, const std::vector<ShownLine>& expanded, uint32 start, uint32 end)
+{
+    const uint32 hidden = end - start - 1u;
+    if (dissasmInstance.zone->GetDisplayLinesCount() != expanded.size() - hidden)
+        return false;
+    const auto lines = GetShownLines(dissasmInstance);
+    for (uint32 line = 0; line < lines.size(); line++) {
+        if (line == start) {
+            if (!dissasmInstance.GetCurrentAsmLine(line).isCollapsedLine || lines[line].address != expanded[line].address)
+                return false;
+        } else if (lines[line] != expanded[line < start ? line : line + hidden]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool SetCollapsed(DissasmCodeZone& zone, uint32 line, CollapseExpandType operation)
+{
+    int32 newSize = 0;
+    return zone.CollapseOrExtendZone(line, operation, newSize) && newSize == static_cast<int32>(zone.GetDisplayLinesCount() + 1u);
+}
+
+TEST_CASE("CollapsibleZonesExpandedBackToTheEnd", "[Dissasm]CollapsibleZones")
+{
+    DissasmTestInstance dissasmInstance(exampleTest1BinaryCode, exampleTest1BinaryCodeSize);
+    auto& zone          = *dissasmInstance.zone;
+    const auto original = GetShownLines(dissasmInstance);
+    const uint32 count  = static_cast<uint32>(original.size());
+    REQUIRE(count > 100);
+    REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+
+    const std::pair<uint32, uint32> ranges[] = {
+        { 0, 5 },              // the first lines
+        { 5, 12 },             // starts on a label
+        { 36, 90 },            // inside a function
+        { count - 20, count }, // the last lines
+        { count - 1, count },  // only the last line
+        { 0, count },          // every line
+    };
+    for (const auto& [start, end] : ranges) {
+        CAPTURE(start, end);
+        REQUIRE(zone.AddCollapsibleZone(start, end));
+        REQUIRE(GetShownLines(dissasmInstance) == original);
+        for (uint32 repeat = 0; repeat < 2; repeat++) {
+            REQUIRE(SetCollapsed(zone, end - 1, CollapseExpandType::Collapse)); // from its last line
+            REQUIRE(CheckCollapsedLines(dissasmInstance, original, start, end));
+            REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+
+            REQUIRE(SetCollapsed(zone, start, CollapseExpandType::Expand));
+            REQUIRE(zone.GetDisplayLinesCount() == count);
+            REQUIRE(GetShownLines(dissasmInstance) == original);
+            REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+        }
+        REQUIRE(zone.RemoveCollapsibleZone(start));
+        REQUIRE(zone.collapsibleZones.empty());
+    }
+    REQUIRE(GetShownLines(dissasmInstance) == original);
+}
+
+TEST_CASE("CollapsibleZonesNestedExpandedBackToTheEnd", "[Dissasm]CollapsibleZones")
+{
+    DissasmTestInstance dissasmInstance(exampleTest1BinaryCode, exampleTest1BinaryCodeSize);
+    auto& zone          = *dissasmInstance.zone;
+    const auto original = GetShownLines(dissasmInstance);
+    const uint32 count  = static_cast<uint32>(original.size());
+
+    // three levels that end with the last line, and a zone before them
+    const uint32 outer = count - 60, middle = count - 40, inner = count - 10;
+    REQUIRE(zone.AddCollapsibleZone(outer, count));
+    REQUIRE(zone.AddCollapsibleZone(middle, count));
+    REQUIRE(zone.AddCollapsibleZone(inner, count));
+    REQUIRE(zone.AddCollapsibleZone(0, 5));
+    REQUIRE(GetShownLines(dissasmInstance) == original);
+
+    for (uint32 repeat = 0; repeat < 2; repeat++) {
+        // from the innermost zone to the outermost one
+        REQUIRE(SetCollapsed(zone, count - 1, CollapseExpandType::Collapse));
+        REQUIRE(CheckCollapsedLines(dissasmInstance, original, inner, count));
+        REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+        REQUIRE(SetCollapsed(zone, middle, CollapseExpandType::Collapse));
+        REQUIRE(CheckCollapsedLines(dissasmInstance, original, middle, count));
+        REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+        REQUIRE(SetCollapsed(zone, outer, CollapseExpandType::Collapse));
+        REQUIRE(CheckCollapsedLines(dissasmInstance, original, outer, count));
+        REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+
+        // the zone before them moves their lines
+        REQUIRE(SetCollapsed(zone, 0, CollapseExpandType::Collapse));
+        REQUIRE(zone.GetDisplayLinesCount() == outer + 1 - 4);
+        REQUIRE(dissasmInstance.GetCurrentAsmLine(outer - 4).isCollapsedLine);
+        REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+        REQUIRE(SetCollapsed(zone, 0, CollapseExpandType::Expand));
+
+        // expanding a zone keeps the zones inside it collapsed
+        REQUIRE(SetCollapsed(zone, outer, CollapseExpandType::Expand));
+        REQUIRE(CheckCollapsedLines(dissasmInstance, original, middle, count));
+        REQUIRE(SetCollapsed(zone, middle, CollapseExpandType::Expand));
+        REQUIRE(CheckCollapsedLines(dissasmInstance, original, inner, count));
+        REQUIRE(SetCollapsed(zone, inner, CollapseExpandType::Expand));
+        REQUIRE(GetShownLines(dissasmInstance) == original);
+        REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+    }
+}
+
+// functions of 5 instructions (11 bytes): push rbp; mov rbp, rsp; call <next function>; pop rbp; ret
+static std::vector<unsigned char> MakeFunctions(uint32 functionsCount)
+{
+    static constexpr unsigned char FUNCTION[] = { 0x55, 0x48, 0x89, 0xE5, 0xE8, 0x02, 0x00, 0x00, 0x00, 0x5D, 0xC3 };
+    std::vector<unsigned char> file;
+    file.reserve(functionsCount * sizeof(FUNCTION) + 16);
+    for (uint32 i = 0; i < functionsCount; i++)
+        file.insert(file.end(), std::begin(FUNCTION), std::end(FUNCTION));
+    file.resize(file.size() + 16, 0xCC); // the last call goes here
+    return file;
+}
+
+TEST_CASE("CollapsibleZonesAddedDuringTheDeepScan", "[Dissasm]CollapsibleZones")
+{
+    const auto file = MakeFunctions(2000);
+    ZoneLayout layout;
+    layout.size           = file.size();
+    layout.entryPoint     = 0;
+    layout.language       = DisassemblyLanguage::x64;
+    layout.deepScanBudget = std::chrono::milliseconds(0);
+    DissasmTestInstance dissasmInstance(file.data(), file.size(), false, layout);
+    auto& zone = *dissasmInstance.zone;
+    REQUIRE(zone.IsDeepScanPending());
+    const uint32 instructions = zone.GetDisplayLinesCount();
+
+    // the body of a function and the last lines, while the zone has no labels
+    REQUIRE(zone.AddCollapsibleZone(5001, 5005));
+    REQUIRE(zone.AddCollapsibleZone(instructions - 8, instructions));
+    REQUIRE(SetCollapsed(zone, 5001, CollapseExpandType::Collapse));
+    const uint64 firstAddress = 1000ull * 11 + 1;
+    REQUIRE(dissasmInstance.GetCurrentAsmLine(5001).address == firstAddress);
+
+    while (!zone.ContinueDeepScan(std::chrono::steady_clock::time_point::max())) {
+    }
+    zone.CommitDeepScan();
+    REQUIRE_FALSE(zone.IsDeepScanPending());
+    REQUIRE(zone.GetExpandedLinesCount() > instructions); // the labels
+
+    // the zones stay on their instructions
+    REQUIRE(zone.collapsibleZones.size() == 2);
+    REQUIRE(zone.collapsibleZones[0].isCollapsed);
+    const uint32 line = zone.ExpandedToDisplay(zone.collapsibleZones[0].start);
+    REQUIRE(dissasmInstance.GetCurrentAsmLine(line).isCollapsedLine);
+    REQUIRE(dissasmInstance.GetCurrentAsmLine(line).address == firstAddress);
+    REQUIRE(zone.collapsibleZones[0].end - zone.collapsibleZones[0].start == 4);
+    REQUIRE(zone.collapsibleZones[1].end == zone.GetExpandedLinesCount());
+    REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+    REQUIRE_FALSE(zone.CanUndoEdit()); // the edits of the zones were kept by the previous lines
+
+    REQUIRE(SetCollapsed(zone, line, CollapseExpandType::Expand));
+    DissasmTestInstance fresh(file.data(), file.size(), false, [&layout]() {
+        auto oneShot = layout;
+        oneShot.deepScanBudget.reset();
+        return oneShot;
+    }());
+    REQUIRE(GetShownLines(dissasmInstance) == GetShownLines(fresh));
+}
+
+TEST_CASE("CollapsibleZonesOfDroppedLines", "[Dissasm]CollapsibleZones")
+{
+    // the zeros at the end of the code are lines only until the whole code is read
+    auto file = MakeFunctions(100);
+    file.resize(file.size() + 0x100000, 0x00);
+    ZoneLayout layout;
+    layout.size            = file.size();
+    layout.entryPoint      = 0;
+    layout.language        = DisassemblyLanguage::x64;
+    layout.lineCountBudget = std::chrono::milliseconds(0);
+    DissasmTestInstance dissasmInstance(file.data(), file.size(), false, layout);
+    auto& zone = *dissasmInstance.zone;
+    REQUIRE(zone.IsCountingLines());
+    const uint32 countedLines = zone.GetDisplayLinesCount();
+    REQUIRE(countedLines > 1000);
+    REQUIRE(zone.AddCollapsibleZone(1, 5));
+    REQUIRE(zone.AddCollapsibleZone(countedLines - 10, countedLines));
+    REQUIRE(SetCollapsed(zone, countedLines - 1, CollapseExpandType::Collapse));
+
+    zone.FinishLineCountNow();
+    REQUIRE_FALSE(zone.IsCountingLines());
+    REQUIRE(zone.GetExpandedLinesCount() < countedLines - 10);
+    REQUIRE(dissasmInstance.CheckZones({ { 1, 5 } }));
+    REQUIRE(zone.GetDisplayLinesCount() == zone.GetExpandedLinesCount());
+    REQUIRE(HasNoLineAfterTheEnd(dissasmInstance));
+}
+
+TEST_CASE("CursorAfterCollapsedLines", "[Dissasm]CollapsibleZones")
+{
+    const auto limit = [](uint32 line, uint32 visibleRows, uint32 startViewLine, uint32 lineInView) {
+        const bool moved = LimitCursorToLine(line, visibleRows, startViewLine, lineInView);
+        return std::make_tuple(moved, startViewLine, lineInView);
+    };
+    // above the line or on it: nothing changes
+    REQUIRE(limit(100, 50, 60, 10) == std::make_tuple(false, 60u, 10u));
+    REQUIRE(limit(100, 50, 60, 40) == std::make_tuple(false, 60u, 40u));
+    // below the line, the line is in the view: only the cursor moves
+    REQUIRE(limit(100, 50, 60, 49) == std::make_tuple(false, 60u, 40u));
+    REQUIRE(limit(0, 50, 0, 30) == std::make_tuple(false, 0u, 0u));
+    // the view is after the line (the end of the document): it goes back to it
+    REQUIRE(limit(100, 50, 4500, 49) == std::make_tuple(true, 95u, 5u));
+    REQUIRE(limit(100, 50, 100, 1) == std::make_tuple(true, 95u, 5u)); // the first row is the columns header
+    REQUIRE(limit(3, 50, 4500, 0) == std::make_tuple(true, 0u, 3u));
+    REQUIRE(limit(0, 50, 4500, 7) == std::make_tuple(true, 0u, 0u));
+    REQUIRE(limit(100, 3, 4500, 2) == std::make_tuple(true, 98u, 2u));
+    REQUIRE(limit(100, 0, 4500, 0) == std::make_tuple(true, 100u, 0u));
+    // no overflow of the line of the cursor
+    REQUIRE(limit(100, 50, UINT32_MAX, 10) == std::make_tuple(true, 95u, 5u));
+}

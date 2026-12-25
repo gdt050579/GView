@@ -3936,6 +3936,7 @@ void Instance::CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation o
     const uint32 zoneLinesCount = lineEnd - lineStart + 1u;
     const uint32 zoneLineEnd    = zoneLineStart + zoneLinesCount;
 
+    const auto place          = zone->DisplayToExpanded(zoneLineStart);
     int32 difference          = 0;
     const char* operationName = nullptr;
     switch (operation) {
@@ -3969,6 +3970,9 @@ void Instance::CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation o
         if (difference) {
             AdjustZoneExtendedSize(zone, difference);
         }
+        // the cursor was on a line that is hidden now: it goes to the line of the collapsed zone (the end of the document may be above it)
+        if (operation == CollapsibleZoneOperation::Collapse && place.has_value())
+            MoveCursorUpTo(zone->startLineIndex + 2u + zone->ExpandedToDisplay(place->expandedLine)); // +1 for the title, +1 for the columns header
     }
 }
 
