@@ -231,7 +231,7 @@ namespace View
             uint32 extendedSize;
             // uint32 textLinesOffset;
             uint16 zoneID; // TODO: maybe can be replaced by the index in an array
-            bool isCollapsed;
+            bool isCollapsed = false; // set by the layout; a zone created outside of it (the tests) is expanded
 
             DissasmParseZoneType zoneType;
         };
@@ -1476,7 +1476,12 @@ namespace View
             void ShowReanalyzedZone(DissasmCodeZone* zone, std::unique_ptr<DissasmReanalysis> state);
             // the properties of the zone of the cursor: its name, range, entry point and language
             void EditDissasmCodeZoneCommand();
-            // a zone replaced by one or several (DissasmZoneEdit.hpp): laid out and analyzed again with the annotations of the user, the
+            // the zone of the cursor split at its line (GetDissasmZoneSplitOffset), merged with the next part of the same zone of the plugin
+            void SplitDissasmCodeZoneCommand();
+            void MergeDissasmCodeZoneCommand();
+            // the code zone of the cursor; none (and a message: move the cursor on a zone to `action` it) on another zone
+            DissasmCodeZone* GetCursorCodeZone(std::string_view action);
+            // a zone (two for a merge) replaced by one or several (DissasmZoneEdit.hpp): laid out and analyzed again with the annotations of the user, the
             // cursor and the jumps history on their instructions. It is not an edit that can be undone nor one of the replay journal: both
             // keep their places by the zone
             void ReplaceCodeZone(DissasmZoneChangePlan& plan);

@@ -99,6 +99,20 @@ file offset and the size, hexadecimal), its entry point (a file offset, empty wh
 * It is not available in the read-only windows of Learning and Evaluation Mode, and the start of a zone can not be changed in
   the window of a task.
 
+*Split zone* in the same menu splits the zone of the cursor in two; the instruction, the data line or the ``align`` line under
+the cursor starts the second zone.
+
+* On a label or a local variable the split is at the instruction below it, on a collapsed zone at its first instruction. The
+  title, the columns header and the first instruction of the zone can not be used, a data zone can not be split.
+* A dialog shows the place of the split and asks for the names of the two zones: the first one keeps the name, the second one
+  gets the next number (``.text`` and ``.text_2``). The entry point stays in the zone that contains it.
+* The annotations stay at their addresses. A collapsible zone or a data range that crosses the split is dropped, after a
+  confirmation. A function that is called only from the other zone is kept as a function created by the user.
+* *Merge with next zone* is the inverse: the zone of the cursor and the next one become one zone, with the name of the first.
+  Only neighbouring parts of the same original zone, in the same language, can be merged.
+* Both are saved in the cache of the file, can not be undone with the undo key and are not available in the read-only windows
+  and in the window of a task.
+
 Temporary folder
 ----------------
 

@@ -83,7 +83,10 @@ GStatus ValidateFields(const DisassemblyZone& zone, const DisassemblyZone& origi
     const bool sameRange = zone.startingZonePoint == original.startingZonePoint && zone.size == original.size;
     if (zone.size == 0)
         return GStatus::Error("The size of the zone can not be 0!");
-    if (!sameRange && (zone.startingZonePoint >= fileSize || zone.size > fileSize - zone.startingZonePoint))
+    // the end the plugin gave stays valid for a part of its zone (a truncated file)
+    const uint64 moved = zone.startingZonePoint - original.startingZonePoint;
+    const bool sameEnd = zone.startingZonePoint >= original.startingZonePoint && moved < original.size && zone.size == original.size - moved;
+    if (!sameRange && (zone.startingZonePoint >= fileSize || (!sameEnd && zone.size > fileSize - zone.startingZonePoint)))
         return GStatus::Error("The zone must be inside the file: " + RangeText({ 0, fileSize }) + "!");
     if (!DissasmCodeZone::IsNativeCodeLanguage(zone.language) && (isSplit || zone.language != original.language))
         return GStatus::Error("The code of a zone can not be shown in this language!");
@@ -156,8 +159,11 @@ std::optional<uint64> AddChange(const SettingsData& settings, const DissasmZoneC
 {
     edits                  = settings.zoneEdits;
     const auto isTheZone   = [&change](const DisassemblyZone& zone) { return zone.startingZonePoint == change.zoneStart; };
+    const auto isTheNext   = [&change](const DisassemblyZone& zone) { return zone.startingZonePoint == change.nextZoneStart; };
     const auto isInTheEdit = [&isTheZone](const auto& entry) { return std::any_of(entry.second.zones.begin(), entry.second.zones.end(), isTheZone); };
     auto edit              = std::find_if(edits.begin(), edits.end(), isInTheEdit);
+    if (change.nextZoneStart.has_value() && (edit == edits.end() || std::none_of(edit->second.zones.begin(), edit->second.zones.end(), isTheNext)))
+        return {}; // not a part of the same zone
     if (edit == edits.end()) {
         const auto zone = settings.disassemblyZones.find(change.zoneStart);
         if (zone == settings.disassemblyZones.end())
@@ -165,7 +171,7 @@ std::optional<uint64> AddChange(const SettingsData& settings, const DissasmZoneC
         edit = edits.insert_or_assign(change.zoneStart, DissasmZoneEdit{ zone->second, { zone->second } }).first;
     }
     auto& zones = edit->second.zones;
-    zones.erase(std::remove_if(zones.begin(), zones.end(), isTheZone), zones.end());
+    zones.erase(std::remove_if(zones.begin(), zones.end(), [&](const auto& zone) { return isTheZone(zone) || isTheNext(zone); }), zones.end());
     zones.insert(zones.end(), change.zones.begin(), change.zones.end());
     std::sort(zones.begin(), zones.end(), [](const auto& first, const auto& second) { return first.startingZonePoint < second.startingZonePoint; });
     const uint64 pluginStart = edit->first;
@@ -191,6 +197,102 @@ const DissasmCodeZone* FindParseZone(const SettingsData& settings, uint64 start)
             static_cast<const DissasmCodeZone*>(zone.get())->zoneDetails.startingZonePoint == start)
             return static_cast<const DissasmCodeZone*>(zone.get());
     return nullptr;
+}
+
+// the zone has exactly the bytes of the two zones it replaces
+GStatus ValidateMerge(const SettingsData& settings, const DissasmZoneChange& change)
+{
+    const auto first = settings.disassemblyZones.find(change.zoneStart);
+    const auto next  = settings.disassemblyZones.find(change.nextZoneStart.value());
+    if (first == settings.disassemblyZones.end() || next == settings.disassemblyZones.end())
+        return GStatus::Error("There is no zone to change!");
+    const auto& [start, zone] = *first;
+    if (next->first <= start || next->first - start != zone.size || next->second.size > UINT64_MAX - zone.size)
+        return GStatus::Error("The zones are not next to each other!");
+    if (change.zones.size() != 1 || change.zones[0].startingZonePoint != start || change.zones[0].size != zone.size + next->second.size)
+        return GStatus::Error("The merged zone must have the bytes of the two zones!");
+    return GStatus::Ok();
+}
+
+// The parts of a split are analyzed one after another: a function that is found only by the references of another part would lose its name
+// and its label (always the ones of a part analyzed before the one that calls them). It becomes a function of the user, which is saved; a
+// label the user named inside a function becomes a label of the user.
+constexpr size_t MAX_KEPT_FUNCTIONS = 0x10000; // in a part
+void KeepReferencedPlaces(
+      const SettingsData& settings,
+      const DissasmCodeZone& previous,
+      uint64 zoneStart,
+      const std::vector<DisassemblyZone>& parts,
+      std::vector<json>& annotations)
+{
+    const auto partOf = [&](uint64 address) {
+        size_t index = 0;
+        while (index < parts.size() && !RebaseToZone(address, zoneStart, parts[index]).has_value())
+            index++;
+        return index;
+    };
+    std::map<uint64, std::string> names;
+    for (auto& [address, name] : previous.GetUserLabelNames())
+        names.emplace(address, std::move(name));
+    std::vector<size_t> functions(parts.size(), 0), labels(parts.size(), 0);
+    const auto& references = previous.xrefs.byTarget; // sorted by target
+    const uint64 base      = previous.labelAddressBase;
+    for (size_t index = 0; index < references.size();) {
+        const uint64 target = references[index].to;
+        const size_t part   = partOf(target - base); // an address before the base wraps around: in no part
+        bool isCalledInPart = false, isUsedInPart = false, isUsedByOthers = false;
+        for (; index < references.size() && references[index].to == target; index++) {
+            const bool samePart = partOf(references[index].from - base) == part;
+            isUsedInPart |= samePart;
+            isCalledInPart |= samePart && references[index].kind == DissasmXrefKind::Call;
+            isUsedByOthers |= !samePart;
+        }
+        if (part >= parts.size() || !isUsedByOthers || isCalledInPart)
+            continue;
+        const uint64 address = target - base;
+        if (std::binary_search(previous.functionStarts.begin(), previous.functionStarts.end(), address)) {
+            const auto user   = previous.userFunctions.find(address);
+            const uint8 flags = user != previous.userFunctions.end() ? user->second : uint8(0);
+            if ((flags & (USER_FUNCTION_CREATE | USER_FUNCTION_DELETE)) || settings.functionEntries.contains(zoneStart + address) ||
+                zoneStart + address == previous.zoneDetails.entryPoint || functions[part]++ >= MAX_KEPT_FUNCTIONS)
+                continue;
+            json function = { { "address", target }, { "create", true } }; // after the entry with its attributes: it replaces it
+            if (flags & (USER_FUNCTION_NORETURN | USER_FUNCTION_RETURNS))
+                function["noreturn"] = (flags & USER_FUNCTION_NORETURN) != 0;
+            annotations[part]["functions"].push_back(std::move(function));
+        } else if (const auto name = names.find(address); !isUsedInPart && name != names.end() && !previous.userLabels.contains(address)) {
+            if (labels[part]++ < MAX_KEPT_FUNCTIONS)
+                annotations[part]["labels"].push_back({ { "address", target }, { "name", name->second } });
+        }
+    }
+}
+
+// a free name for the second part of a split: .text -> .text_2, .text_2 -> .text_3
+std::string NextZoneName(const SettingsData& settings, const std::string& name)
+{
+    constexpr size_t MAX_DIGITS = 4;
+    std::string base            = name.empty() ? "zone" : name;
+    uint32 number               = 2;
+    const size_t digits         = base.find_last_not_of("0123456789") + 1u; // npos + 1: only digits
+    if (digits > 1 && base[digits - 1] == '_' && digits < base.size() && base.size() - digits <= MAX_DIGITS) {
+        uint32 current = 0;
+        for (size_t index = digits; index < base.size(); index++)
+            current = current * 10u + static_cast<uint32>(base[index] - '0');
+        number = current + 1u;
+        base.resize(digits - 1u);
+    }
+    std::set<std::string_view> used;
+    for (const auto& [start, zone] : settings.disassemblyZones)
+        used.insert(zone.name);
+    while (true) { // at most one more try than the zones
+        const std::string suffix = "_" + std::to_string(number++);
+        size_t size              = std::min(base.size(), DISSASM_MAX_ZONE_NAME_SIZE - suffix.size());
+        while (size < base.size() && size > 0 && (static_cast<uint8>(base[size]) & 0xC0) == 0x80)
+            size--; // not inside an UTF-8 character
+        auto candidate = base.substr(0, size) + suffix;
+        if (!used.contains(candidate))
+            return candidate;
+    }
 }
 
 // hexadecimal, the whole text: 400, 0x400, 400h
@@ -225,13 +327,20 @@ bool ParseHexadecimal(std::string_view text, uint64& value)
 }
 } // namespace
 
+GStatus GView::View::DissasmViewer::SetDissasmZoneName(const std::string& name, DisassemblyZone& zone)
+{
+    if (std::any_of(name.begin(), name.end(), [](char c) { return static_cast<uint8>(c) < ' ' || c == 0x7F; }))
+        return GStatus::Error("The name has an invalid character!");
+    zone.name = name;
+    return GStatus::Ok();
+}
+
 GStatus GView::View::DissasmViewer::ParseDissasmZoneText(const DissasmZoneText& text, const DisassemblyZone& current, DisassemblyZone& result)
 {
     DisassemblyZone zone = current;
     if (text.name != current.name) { // a name of the file may have any character
-        if (std::any_of(text.name.begin(), text.name.end(), [](char c) { return static_cast<uint8>(c) < ' ' || c == 0x7F; }))
-            return GStatus::Error("The name has an invalid character!");
-        zone.name = text.name;
+        if (auto status = SetDissasmZoneName(text.name, zone); !status.ok)
+            return status;
     }
     if (!ParseHexadecimal(text.start, zone.startingZonePoint))
         return GStatus::Error("The start must be a hexadecimal file offset!");
@@ -247,12 +356,90 @@ GStatus GView::View::DissasmViewer::ParseDissasmZoneText(const DissasmZoneText& 
     return GStatus::Ok();
 }
 
+GStatus GView::View::DissasmViewer::GetDissasmZoneSplitOffset(DissasmCodeZone& zone, uint32 lineInZone, uint64& splitOffset)
+{
+    if (zone.zoneDetails.isData || zone.zoneDetails.isUninitialized)
+        return GStatus::Error("A data zone can not be split!");
+    if (!DissasmCodeZone::IsNativeCodeLanguage(zone.zoneDetails.language))
+        return GStatus::Error("The code of this zone can not be split!");
+    if (zone.isCollapsed || lineInZone < 2)
+        return GStatus::Error("Please move the cursor on the instruction that starts the second zone: the title and the header can not be split!");
+    if (zone.IsDeepScanPending())
+        return GStatus::Error("The zone is still analyzed!");
+    // the address of a local variable is the start of its function, the instruction under the variables
+    const auto anchor = zone.GetAnchorOfLine(lineInZone - 2u); // +1 for the title, +1 for the columns header
+    if (!anchor.has_value() || !zone.GetExpandedLineOfAnchor({ DissasmCommentAnchor::Kind::Instruction, anchor->address, 0 }).has_value())
+        return GStatus::Error("There is no instruction on this line!");
+    const auto offset = zone.GetFileOffsetOfAddress(anchor->address);
+    if (!offset.has_value())
+        return GStatus::Error("There is no instruction on this line!");
+    if (offset.value() <= zone.zoneDetails.startingZonePoint)
+        return GStatus::Error("The zone starts here: there is nothing to split before this line!");
+    splitOffset = offset.value();
+    return GStatus::Ok();
+}
+
+GStatus GView::View::DissasmViewer::SplitDissasmZone(const SettingsData& settings, uint64 zoneStart, uint64 splitOffset, DissasmZoneChange& change)
+{
+    const auto found = settings.disassemblyZones.find(zoneStart);
+    if (found == settings.disassemblyZones.end())
+        return GStatus::Error("There is no zone to change!");
+    const auto& zone = found->second;
+    if (zone.isData || zone.isUninitialized)
+        return GStatus::Error("A data zone can not be split!");
+    if (splitOffset <= zoneStart || splitOffset - zoneStart >= zone.size)
+        return GStatus::Error("The split must be inside the zone, after its first byte!");
+    DisassemblyZone first = zone, second = zone;
+    first.size               = splitOffset - zoneStart;
+    second.startingZonePoint = splitOffset;
+    second.size              = zone.size - first.size;
+    second.name              = NextZoneName(settings, zone.name);
+    for (auto* part : { &first, &second })
+        if (!part->HasEntryPoint())
+            part->entryPoint = NO_ENTRY_POINT;
+    change = { zoneStart, { std::move(first), std::move(second) } };
+    return GStatus::Ok();
+}
+
+GStatus GView::View::DissasmViewer::MergeDissasmZones(const SettingsData& settings, uint64 zoneStart, DissasmZoneChange& change)
+{
+    for (const auto& [pluginStart, edit] : settings.zoneEdits)
+        for (size_t index = 0; index + 1 < edit.zones.size(); index++) { // sorted by their starts
+            const auto& first = edit.zones[index];
+            const auto& next  = edit.zones[index + 1];
+            if (first.startingZonePoint != zoneStart)
+                continue;
+            if (next.startingZonePoint - zoneStart != first.size)
+                return GStatus::Error("The next zone does not start where this one ends!");
+            if (first.language != next.language)
+                return GStatus::Error("The zones have different languages: edit one of them first!");
+            if (next.size > UINT64_MAX - first.size)
+                return GStatus::Error("The zones are too big!");
+            DisassemblyZone merged = first;
+            merged.size            = first.size + next.size;
+            // one entry point is left: the one of the plugin, else the first one
+            const auto& original = edit.original;
+            if (!first.HasEntryPoint() || (next.HasEntryPoint() && next.entryPoint == original.entryPoint))
+                merged.entryPoint = next.entryPoint;
+            // an entry point outside of the zone (a malformed file) was lost by the split
+            if (merged.entryPoint == NO_ENTRY_POINT && !original.HasEntryPoint() && merged.startingZonePoint == original.startingZonePoint &&
+                merged.size == original.size)
+                merged.entryPoint = original.entryPoint;
+            change = { zoneStart, { std::move(merged) }, next.startingZonePoint };
+            return GStatus::Ok();
+        }
+    return GStatus::Error("Only the parts of a zone that was split can be merged: there is no such zone after this one!");
+}
+
 GStatus GView::View::DissasmViewer::ValidateDissasmZoneChange(const SettingsData& settings, const DissasmZoneChange& change, uint64 fileSize)
 {
     if (change.zones.empty())
         return GStatus::Error("A zone can not be removed!");
     if (change.zones.size() > DISSASM_MAX_EDITED_ZONES)
         return GStatus::Error("There are too many edited zones!");
+    if (change.nextZoneStart.has_value())
+        if (auto status = ValidateMerge(settings, change); !status.ok)
+            return status;
     ZoneEdits edits;
     const auto pluginStart = AddChange(settings, change, edits);
     if (!pluginStart.has_value())
@@ -275,20 +462,36 @@ GStatus GView::View::DissasmViewer::PlanDissasmZoneChange(const SettingsData& se
         if (!HaveSameAnalysis(zone, current->second))
             analyzed.push_back(zone);
     if (!analyzed.empty()) {
-        const auto* previous = FindParseZone(settings, change.zoneStart);
-        if (previous && previous->IsDeepScanPending())
-            return GStatus::Error("The zone is still analyzed!");
+        std::vector<const DissasmCodeZone*> prepared; // the replaced zones that have an analysis: one, two for a merge
+        bool isNextMissing = false;
+        for (const auto start : { std::optional<uint64>(change.zoneStart), change.nextZoneStart }) {
+            const auto* previous = start.has_value() ? FindParseZone(settings, start.value()) : nullptr;
+            if (previous && previous->IsDeepScanPending())
+                return GStatus::Error("The zone is still analyzed!");
+            if (previous && previous->CanReachAsmLines())
+                prepared.push_back(previous);
+            else if (previous && !previous->initTried)
+                isNextMissing = true;
+        }
+        if (change.nextZoneStart.has_value() && !prepared.empty() && isNextMissing)
+            return GStatus::Error("The zones are not analyzed yet!"); // the work saved for one of them would be lost
         std::vector<DissasmZoneUserData> userData(analyzed.size());
-        if (previous && previous->CanReachAsmLines()) {
+        for (const auto* previous : prepared) {
+            const uint64 previousStart = previous->zoneDetails.startingZonePoint;
             // not const: the anchors of the collapsible zones are read from their lines
-            auto annotations =
-                  DistributeZoneAnnotations(ExportZoneAnnotations(const_cast<DissasmCodeZone&>(*previous)), change.zoneStart, analyzed, plan.dropped);
-            for (size_t index = 0; index < analyzed.size(); index++)
-                userData[index].annotations = std::move(annotations[index]);
+            auto annotations = DistributeZoneAnnotations(ExportZoneAnnotations(const_cast<DissasmCodeZone&>(*previous)), previousStart, analyzed, plan.dropped);
+            if (analyzed.size() > 1)
+                KeepReferencedPlaces(settings, *previous, previousStart, analyzed, annotations);
+            for (size_t index = 0; index < analyzed.size(); index++) {
+                if (userData[index].annotations.is_null())
+                    userData[index].annotations = std::move(annotations[index]);
+                else
+                    MergeZoneAnnotations(userData[index].annotations, std::move(annotations[index]));
+            }
             for (const auto& [function, frameOffset] : previous->removedLocalVariables) {
                 bool kept = false;
                 for (size_t index = 0; index < analyzed.size(); index++)
-                    if (const auto address = RebaseToZone(function, change.zoneStart, analyzed[index]); address.has_value()) {
+                    if (const auto address = RebaseToZone(function, previousStart, analyzed[index]); address.has_value()) {
                         userData[index].removedVariables.emplace(address.value(), frameOffset);
                         kept = true;
                     }

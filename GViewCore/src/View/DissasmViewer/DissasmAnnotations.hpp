@@ -27,6 +27,8 @@ std::optional<uint64> RebaseToZone(uint64 relativeAddress, uint64 zoneStart, con
 // that has it whole. dropped: the entries that no zone has (they are added to it)
 std::vector<nlohmann::json> DistributeZoneAnnotations(
       const nlohmann::json& annotations, uint64 zoneStart, const std::vector<DisassemblyZone>& zones, uint32& dropped);
+// the entries of `source` added to the ones of `target` (two zones that become one), with their addresses moved to the addressBase of `target`
+void MergeZoneAnnotations(nlohmann::json& target, nlohmann::json source);
 // the document of the zones: {format, version, file, zones: [...]}
 nlohmann::json BuildAnnotationsDocument(const std::vector<DissasmCodeZone*>& zones, std::string_view fileName);
 

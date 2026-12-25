@@ -123,3 +123,62 @@ bool EditZoneDialog::OnEvent(Reference<Control>, Event eventType, int ID)
         return false;
     }
 }
+
+void SplitZoneDialog::Validate()
+{
+    auto edited        = change;
+    const auto setName = [](const std::string& text, const std::string& shown, DisassemblyZone& zone) {
+        // a name of the file can have characters the field does not keep
+        return text == shown ? Utils::GStatus::Ok() : SetDissasmZoneName(text, zone);
+    };
+    auto status = setName(firstField->GetText(), shownFirst, edited.zones[0]);
+    if (status.ok)
+        status = setName(secondField->GetText(), shownSecond, edited.zones[1]);
+    if (status.ok && edited.zones[0].name == edited.zones[1].name)
+        status = Utils::GStatus::Error("The zones must have different names!");
+    if (status.ok)
+        status = check(edited);
+    if (!status.ok) {
+        Dialogs::MessageBox::ShowError("Error", status.message);
+        return; // the dialog stays open
+    }
+    change = std::move(edited);
+    Exit(Dialogs::Result::Ok);
+}
+
+SplitZoneDialog::SplitZoneDialog(DissasmZoneChange zoneChange, std::string_view address, Check checkChange)
+    : Window("Split zone", "d:c,w:70,h:12", WindowFlags::ProcessReturn), change(std::move(zoneChange)), check(std::move(checkChange))
+{
+    std::string split = "The second zone starts at the file offset " + FormatHexadecimal(change.zones[1].startingZonePoint);
+    if (!address.empty())
+        split.append(", ").append(address);
+    Factory::Label::Create(this, split, "x:1,y:1,w:66");
+    Factory::Label::Create(this, "&First zone:", "x:1,y:3,w:18");
+    firstField = Factory::TextField::Create(this, change.zones[0].name, "x:20,y:3,w:46");
+    firstField->SetHotKey('F');
+    shownFirst = firstField->GetText();
+    Factory::Label::Create(this, "&Second zone:", "x:1,y:5,w:18");
+    secondField = Factory::TextField::Create(this, change.zones[1].name, "x:20,y:5,w:46");
+    secondField->SetHotKey('S');
+    shownSecond = secondField->GetText();
+    Factory::Label::Create(
+          this, "Sizes: " + FormatHexadecimal(change.zones[0].size) + " and " + FormatHexadecimal(change.zones[1].size) + " bytes", "x:1,y:7,w:66");
+
+    Factory::Button::Create(this, "&OK", "l:21,b:0,w:13", BTN_ID_OK);
+    Factory::Button::Create(this, "&Cancel", "l:36,b:0,w:13", BTN_ID_CANCEL);
+
+    secondField->SetFocus();
+}
+
+bool SplitZoneDialog::OnEvent(Reference<Control>, Event eventType, int ID)
+{
+    if (eventType == Event::WindowAccept || (eventType == Event::ButtonClicked && ID == BTN_ID_OK)) {
+        Validate();
+        return true;
+    }
+    if (eventType == Event::WindowClose || (eventType == Event::ButtonClicked && ID == BTN_ID_CANCEL)) {
+        Exit(Dialogs::Result::Cancel);
+        return true;
+    }
+    return false;
+}
