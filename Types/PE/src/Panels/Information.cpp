@@ -4,6 +4,47 @@ using namespace AppCUI::Controls;
 
 namespace GView::Type::PE::Panels
 {
+constexpr int32 GENERAL_MIN_HEIGHT           = 4;  // borders, header and one item
+constexpr int32 GENERAL_MIN_HEIGHT_WITH_ICON = 12; // the icon never shrinks the list below this
+constexpr int32 GENERAL_MAX_HEIGHT           = 18; // only when the issues list is visible
+constexpr int32 GENERAL_MAX_ITEMS            = 15;
+constexpr int32 ISSUES_MIN_HEIGHT            = 3; // borders and one item
+constexpr int32 ISSUES_PREFERRED_HEIGHT      = 5;
+constexpr int32 ICON_MIN_HEIGHT              = 8;
+constexpr int32 ICON_MAX_HEIGHT              = 26;
+
+// heights, from top to bottom (0 = the control is hidden)
+struct PanelsLayout {
+    int32 general;
+    int32 icon;
+    int32 issues;
+};
+
+// generalHeight, iconHeight and issuesHeight are the heights needed to show everything (0 if there is no icon / no issue)
+static PanelsLayout ComputePanelsLayout(int32 available, int32 generalHeight, int32 iconHeight, int32 issuesHeight)
+{
+    PanelsLayout layout{ 0, 0, 0 };
+
+    // the icon only gets what is left after the lists have their minimum
+    const auto generalMin = std::max<>(std::min<>(generalHeight, GENERAL_MIN_HEIGHT_WITH_ICON), GENERAL_MIN_HEIGHT);
+    const auto issuesMin  = std::min<>(issuesHeight, ISSUES_PREFERRED_HEIGHT);
+    const auto iconSpace  = available - generalMin - issuesMin;
+    if (iconHeight > 0 && iconSpace >= std::min<>(iconHeight, ICON_MIN_HEIGHT))
+        layout.icon = std::min<>(iconHeight, iconSpace);
+
+    const auto listsSpace = available - layout.icon;
+    if (issuesHeight > 0 && listsSpace >= GENERAL_MIN_HEIGHT + ISSUES_MIN_HEIGHT) {
+        const auto wanted = generalHeight > GENERAL_MAX_ITEMS + 3 ? GENERAL_MAX_HEIGHT : generalHeight;
+        layout.general    = std::max<>(std::min<>(wanted, listsSpace - issuesMin), GENERAL_MIN_HEIGHT);
+        layout.issues     = listsSpace - layout.general;
+    } else {
+        // below the minimum the list is clipped by the panel
+        layout.general = std::max<>(std::min<>(generalHeight, listsSpace), GENERAL_MIN_HEIGHT);
+    }
+
+    return layout;
+}
+
 Information::Information(Reference<Object> _object, Reference<GView::Type::PE::PEFile> _pe) : TabPage("Informa&Tion")
 {
     object = _object;
@@ -164,7 +205,7 @@ void Information::SetStringTable()
 
 void Information::ChooseIcon()
 {
-    CHECKRET(imageView.IsValid() && imageView->IsVisible() == false, "");
+    CHECKRET(imageView.IsValid() && iconSize == 0, "");
 
     std::vector<PEFile::ResourceInformation*> resources;
     for (auto& r : pe->res)
@@ -198,8 +239,6 @@ void Information::ChooseIcon()
 
         const auto r = resources.at(0);
         SetIcon(*r);
-        iconSize = std::min<>(imageView->GetHeight() * 2 - (int32) (issues.IsValid() ? 6 : 0), (int32) r->Image.height / 2);
-        imageView->SetVisible(true);
     }
     else
     {
@@ -212,8 +251,6 @@ void Information::ChooseIcon()
                 continue;
 
             SetIcon(r);
-            iconSize = std::min<>(imageView->GetHeight() * 2 - (int32) (issues.IsValid() ? 6 : 0), (int32) r.Image.height / 2);
-            imageView->SetVisible(true);
             break;
         }
     }
@@ -227,66 +264,32 @@ void Information::UpdateIssues()
 
 void Information::RecomputePanelsPositions()
 {
-    int32 py   = 0;
-    int32 last = 0;
-    int32 w    = this->GetWidth();
-    int32 h    = this->GetHeight();
-
-    if ((!general.IsValid()) || (!issues.IsValid()))
-    {
+    if ((!general.IsValid()) || (!issues.IsValid()) || (!imageView.IsValid())) {
         return;
     }
 
-    if (this->issues->IsVisible())
-    {
-        last = 1;
+    const auto w             = this->GetWidth();
+    const auto generalHeight = (int32) general->GetItemsCount() + 3;
+    const auto issuesHeight  = pe->errList.Empty() ? 0 : (int32) issues->GetItemsCount() + 2;
+    const auto layout        = ComputePanelsLayout(this->GetHeight(), generalHeight, iconSize, issuesHeight);
+
+    // a control that is about to be hidden must not keep the focus
+    if ((layout.icon == 0 && imageView->HasFocus()) || (layout.issues == 0 && issues->HasFocus()))
+        general->SetFocus();
+
+    general->MoveTo(0, 0);
+    general->Resize(w, layout.general);
+
+    imageView->SetVisible(layout.icon > 0);
+    if (layout.icon > 0) {
+        imageView->MoveTo(0, layout.general);
+        imageView->Resize(w, layout.icon);
     }
 
-    // resize
-    if (last == 0)
-    {
-        this->general->Resize(w, std::min<>(h - py - iconSize, (int32) this->general->GetItemsCount() + 3));
-    }
-    else
-    {
-        if (this->general->GetItemsCount() > 15)
-        {
-            this->general->Resize(w, 18);
-            py += 18 + iconSize;
-        }
-        else
-        {
-            this->general->Resize(w, this->general->GetItemsCount() + 3);
-            py += (this->general->GetItemsCount() + 3) + iconSize;
-        }
-    }
-
-    if (this->issues->IsVisible())
-    {
-        this->issues->MoveTo(0, py);
-        if (last == 1)
-        {
-            this->issues->Resize(w, h - py);
-        }
-        else
-        {
-            if (this->issues->GetItemsCount() > 6)
-            {
-                this->issues->Resize(w, 8);
-                py += 8;
-            }
-            else
-            {
-                this->issues->Resize(w, this->issues->GetItemsCount() + 2);
-                py += (this->issues->GetItemsCount() + 2);
-            }
-        }
-    }
-
-    if (imageView.IsValid() && imageView->IsVisible())
-    {
-        imageView->Resize(imageView->GetWidth(), iconSize);
-        this->imageView->MoveTo(this->general->GetX(), this->general->GetHeight());
+    issues->SetVisible(layout.issues > 0);
+    if (layout.issues > 0) {
+        issues->MoveTo(0, layout.general + layout.icon);
+        issues->Resize(w, layout.issues);
     }
 }
 
@@ -302,8 +305,10 @@ void Information::SetIcon(const PEFile::ResourceInformation& ri)
     AppCUI::Graphics::Image img;
     if (pe->LoadIcon(ri, img))
     {
-        this->imageView->SetImage(img, ImageRenderingMethod::PixelTo16ColorsSmallBlock, ImageScaleMethod::NoScale);
-        this->imageView->SetVisible(true);
+        CHECKRET(this->imageView->SetImage(img, ImageRenderingMethod::PixelTo16ColorsSmallBlock, ImageScaleMethod::NoScale), "");
+        // the rows of the rendered image and the border
+        const auto rows = std::min<uint32>(this->imageView->GetCanvas()->GetHeight(), ICON_MAX_HEIGHT);
+        iconSize        = std::min<>((int32) rows + 2, ICON_MAX_HEIGHT);
     }
 }
 } // namespace GView::Type::PE::Panels
