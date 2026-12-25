@@ -409,6 +409,9 @@ Screenshots    see `8. Screen protection`_
 Watermark      ``FileWindow::RefreshTitle`` ("<name> - <watermark>") for new and already open windows
 ============== =========================================================================================================
 
+The tutorial editor (:doc:`tutorial_editor`) is refused for any session state but ``Disconnected`` and under any active
+policy, whatever it disables; this is checked again before it writes a file.
+
 What remains possible: see `1. Overview and threat model`_ and `Limitations`_.
 
 8. Screen protection

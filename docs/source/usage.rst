@@ -64,6 +64,12 @@ GView is configured via ``GView.ini`` next to the executable. If the file is mis
 run ``GView reset`` from the CLI to create a default one. See :doc:`configuration`
 for the INI format and options.
 
+Tutorial
+--------
+
+The first run shows a short tutorial, available later in *Help > Tutorial*. *Help > Tutorial editor* makes your own; see
+:doc:`tutorial_editor`.
+
 Dependencies
 ------------
 
