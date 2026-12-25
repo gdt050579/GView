@@ -21,6 +21,8 @@ target_sources(
 	DissasmFunctionUtils.cpp
 	DissasmCache.hpp
 	DissasmCache.cpp
+	DissasmLegacyCache.hpp
+	DissasmLegacyCache.cpp
 	DissasmAnalysisExport.hpp
 	DissasmAnalysisExport.cpp
 	DissasmChainedFixups.hpp
@@ -99,3 +101,4 @@ add_testing_sources(GViewCore tests_dissasm_structures.cpp)
 add_testing_sources(GViewCore tests_dissasm_user_labels.cpp)
 add_testing_sources(GViewCore tests_dissasm_zone_edit.cpp)
 add_testing_sources(GViewCore tests_dissasm_structure_edit.cpp)
+add_testing_sources(GViewCore tests_dissasm_cache.cpp)

@@ -1,5 +1,6 @@
 #include "DissasmAnalysisExport.hpp"
 #include "DissasmCodeZone.hpp"
+#include "DissasmLegacyCache.hpp"
 #include "DissasmChainedFixups.hpp"
 #include "DissasmObjC.hpp"
 #include "DissasmRtti.hpp"
@@ -63,20 +64,25 @@ void BuildAnalysisZones(SettingsData& settings)
 // the cache of the file (next to it, or in the folder of the user): the comments and the names of the user
 void LoadAnalysisCache(DissasmCache& cache, Reference<GView::Object> obj, SettingsData* settings)
 {
+    bool loaded = false;
+    std::vector<bool> withoutRecords; // the locations
     for (const bool sameLocation : { true, false }) {
-        const auto path = DissasmCache::GetCacheFilePath(obj->GetPath(), sameLocation);
-        std::error_code error;
-        if (!std::filesystem::exists(path, error))
-            continue;
-        if (cache.LoadCacheFile(path.u16string()) && settings->ValidateCacheData(cache, obj)) {
-            cache.hasCache = true;
-            if (ApplyCachedUserEdits(*settings, cache, obj).applied)
-                BuildAnalysisZones(*settings); // the zones edited by the user (they can depend on the edits of the structures)
-            MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
-            return;
+        const auto result = LoadDissasmCache(cache, *settings, obj, sameLocation);
+        if (result == DissasmCacheLoad::Loaded) {
+            loaded = true;
+            break;
         }
-        cache.ClearCache(true);
+        if (result == DissasmCacheLoad::NoRecords)
+            withoutRecords.push_back(sameLocation);
     }
+    // compatibility: the old .dissasm.cache files, after the current ones
+    for (size_t index = 0; index < withoutRecords.size() && !loaded; index++)
+        loaded = LoadLegacyDissasmCache(cache, *settings, obj, withoutRecords[index]);
+    if (!loaded)
+        return;
+    if (ApplyCachedUserEdits(*settings, cache, obj).applied)
+        BuildAnalysisZones(*settings); // the zones edited by the user (they can depend on the edits of the structures)
+    MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
 }
 
 json ZoneToJson(DissasmCodeZone& zone, SettingsData* settings, const DissasmCodeZoneInitData& initData)

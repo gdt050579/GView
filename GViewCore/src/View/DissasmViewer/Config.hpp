@@ -533,7 +533,6 @@ namespace View
             // the addresses of the instructions (the labels are always named after the VA): VA, RVA or file offset (DissasmPEConversionType)
             uint8 AddressMode = 2;
             bool EnableDeepScanDissasmOnStart;
-            bool CacheSameLocationAsAnalyzedFile;
             bool AlignPadding = true; // the padding between the functions (int3, nop) is one line: align 0x10
             // the columns of the code lines ([View.Dissasm] Config.*; properties panel; the separators of the header can be dragged)
             uint32 AddressWidth                 = 0; // characters of the address column; 0: as many as the addresses of the zone need

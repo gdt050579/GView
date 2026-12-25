@@ -5,7 +5,6 @@ using namespace AppCUI::Input;
 
 enum DissasmProperties : uint32 {
     // Config properties
-    CacheSameLocationAsAnalyzedFileConfig,
     DeepScanDissasmOnStartConfig,
     AlignPaddingConfig,
     ShowFileContentConfig,
@@ -38,9 +37,6 @@ bool Instance::GetPropertyValue(uint32 propertyID, PropertyValue& value)
         return true;
     case AlignPaddingConfig:
         value = config.AlignPadding;
-        return true;
-    case CacheSameLocationAsAnalyzedFileConfig:
-        value = config.CacheSameLocationAsAnalyzedFile;
         return true;
     }
     return false;
@@ -84,9 +80,6 @@ bool Instance::SetPropertyValue(uint32 propertyID, const PropertyValue& value, S
         config.AlignPadding = std::get<bool>(value);
         ApplyAlignPadding(); // the lines of the code zones change
         return true;
-    case CacheSameLocationAsAnalyzedFileConfig:
-        config.CacheSameLocationAsAnalyzedFile = std::get<bool>(value);
-        return true;
     }
     return false;
 }
@@ -106,7 +99,6 @@ const vector<Property> Instance::GetPropertiesList()
         { ShowOnlyDissasmConfig, "Config", "ShowOnlyDissasm", PropertyType::Boolean, true },
         { DeepScanDissasmOnStartConfig, "Config", "DeepScanDissasmOnStart", PropertyType::Boolean, true },
         { AlignPaddingConfig, "Config", "AlignPadding", PropertyType::Boolean, true },
-        { CacheSameLocationAsAnalyzedFileConfig, "Config", "CacheSameLocationAsAnalyzedFile", PropertyType::Boolean, true },
         // the columns of the code lines (the separators of the header can also be dragged with the mouse); Save keeps them in GView.ini
         { AddressWidthConfig, "Config", "AddressWidth", PropertyType::UInt32, true },
         { OpCodeBytesConfig, "Config", "OpCodeBytes", PropertyType::UInt32, true },
