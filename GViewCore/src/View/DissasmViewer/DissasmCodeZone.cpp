@@ -7968,9 +7968,37 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
         }
     }
 
+    // the jump of the UPX stub to the original entry point: a label with a name of its own, a location (not the start of a function). The
+    // functions of the user and the names of the plugin / of the thunks stay
+    void NameUpxJump()
+    {
+        if (!zone->upxStub.has_value())
+            return;
+        const uint64 tailJump = zone->upxStub->tailJump;
+        if (tailJump >= codeSize || zone->userFunctions.contains(tailJump))
+            return;
+        std::unordered_set<std::string> usedNames;
+        usedNames.reserve(callsFound.size());
+        for (const auto& call : callsFound)
+            usedNames.insert(call.second);
+        std::string name = "upx_jump_to_oep";
+        for (uint32 index = 1; usedNames.contains(name) && index < 1000; index++)
+            name = "upx_jump_to_oep_" + std::to_string(index);
+        if (usedNames.contains(name))
+            return;
+        const uint64 fileOffset = codeStart + tailJump;
+        const auto call = std::lower_bound(callsFound.begin(), callsFound.end(), fileOffset, [](const auto& item, uint64 value) { return item.first < value; });
+        if (call == callsFound.end() || call->first != fileOffset) {
+            callsFound.insert(call, { fileOffset, std::move(name) });
+            callsMap.insert({ fileOffset, true });
+        } else if (GetLabelType(call->second) != OTHER)
+            call->second = std::move(name);
+    }
+
     // after the analyses of the sweep: the reached padding becomes instructions (the lines are counted again), then the labels
     void EndFinish()
     {
+        NameUpxJump();
         if (finishPaddingReached && pendingRanges.empty()) {
             // the reached padding only: the lines are counted again, the instructions and the analysis stay
             recountedOffsets.clear();
@@ -8516,7 +8544,14 @@ bool GView::View::DissasmViewer::DissasmCodeZone::InitZone(DissasmCodeZoneInitDa
     deepScan.reset();
     deepScanInitData.reset();
     lineCounter.reset();
+    upxStub.reset();
     if (IsValidCodeZone(zoneDetails, initData.obj)) {
+        upxStub = FindUpxStub(initData);
+        if (upxStub.has_value() && upxStub->entry > 0) { // the packed data before the stub never runs into it: its lines are the decoded ones
+            const auto place = std::lower_bound(instructionBoundaries.begin(), instructionBoundaries.end(), upxStub->entry);
+            if (place == instructionBoundaries.end() || *place != upxStub->entry)
+                instructionBoundaries.insert(place, upxStub->entry);
+        }
         lineCounter = std::make_unique<DissasmLineCounter>(cachedCodeOffsets, zoneDetails, initData.obj, &instructionBoundaries, paddingAlignmentBase);
         if (!lineCounter->Start(capstoneArch, internalArchitecture, &instructionSet))
             lineCounter.reset();
@@ -8577,6 +8612,48 @@ bool GView::View::DissasmViewer::DissasmCodeZone::InitZone(DissasmCodeZoneInitDa
     RebuildLineIndex();
     linesReady = true;
     return true;
+}
+
+std::optional<X86UpxStub> DissasmCodeZone::FindUpxStub(const DissasmCodeZoneInitData& initData) const
+{
+    const bool isX86             = zoneDetails.language == DisassemblyLanguage::x86 || zoneDetails.language == DisassemblyLanguage::x64;
+    Reference<GView::Object> obj = initData.obj;
+    if (!isX86 || zoneDetails.isData || !zoneDetails.HasEntryPoint() || zoneDetails.entryPoint >= obj->GetData().GetSize())
+        return {};
+    const csh handle = GetDecodeHandle();
+    if (handle == 0)
+        return {};
+    const uint64 entry = zoneDetails.entryPoint - zoneDetails.startingZonePoint;
+    auto stub          = FindX86UpxStub(
+          handle,
+          Is64BitCode(),
+          DissasmCodeLinesWalker(
+                obj, zoneDetails.startingZonePoint, zoneDetails.size, handle, entry, &instructionBoundaries, paddingAlignmentBase, &instructionSet));
+    if (!stub.has_value())
+        return {};
+    const uint64 address = (labelAddressBase + stub->originalEntryPoint) & (Is64BitCode() ? UINT64_MAX : 0xFFFFFFFFull);
+    if (initData.hasFileBytes)
+        stub->originalEntryInFile = initData.hasFileBytes(address);
+    else
+        stub->originalEntryInFile = !initData.addressToFileOffset || initData.addressToFileOffset(address).has_value();
+    return stub;
+}
+
+std::string DissasmCodeZone::FormatUpxComment(uint64 relativeAddress, bool isLabel) const
+{
+    if (!upxStub.has_value())
+        return {};
+    if (isLabel)
+        return relativeAddress == upxStub->entry ? "UPX unpacking stub" : "";
+    if (relativeAddress != upxStub->tailJump)
+        return {};
+    const uint64 address = (labelAddressBase + upxStub->originalEntryPoint) & (Is64BitCode() ? UINT64_MAX : 0xFFFFFFFFull);
+    LocalString<128> text;
+    text.SetFormat(
+          "UPX: jump to the original entry point (OEP) 0x%llx%s",
+          static_cast<unsigned long long>(address),
+          upxStub->originalEntryInFile ? "" : ", unpacked in memory (no bytes in the file)");
+    return std::string(text.GetText(), text.Len());
 }
 
 bool DissasmCodeZone::FinishLineCount()
@@ -10885,6 +10962,8 @@ DissasmAsmPreCacheLine DissasmCodeZone::BuildExpandedLine(uint32 expandedLine, u
                 function = GetLabelName("sub_", chunk->function);
             line.autoComment = "Chunk of " + function + (line.autoComment.empty() ? std::string() : "; " + line.autoComment);
         }
+        if (const auto stub = FormatUpxComment(line.address, true); !stub.empty())
+            line.autoComment = stub + (line.autoComment.empty() ? std::string() : "; " + line.autoComment);
         return line;
     }
 
@@ -10911,6 +10990,10 @@ DissasmAsmPreCacheLine DissasmCodeZone::BuildExpandedLine(uint32 expandedLine, u
             line.autoComment       = line.autoComment.empty() ? mark : line.autoComment + "; " + mark;
             line.constantComment   = false;
         }
+    if (auto oep = FormatUpxComment(line.address, false); !oep.empty()) {
+        line.autoComment     = line.autoComment.empty() ? std::move(oep) : oep + "; " + line.autoComment;
+        line.constantComment = false;
+    }
     lastDrawnLine = instructionIndex;
     return line;
 }

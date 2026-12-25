@@ -1530,6 +1530,11 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
             chars.Add(sectionName, ColorMan.Colors.StructureColor);
             titleSize += static_cast<uint32>(sectionName.size());
         }
+        if (zone->upxStub.has_value()) { // the code of the file is packed: only the stub that unpacks it is shown
+            constexpr std::string_view note = " - UPX packed: unpacking stub";
+            chars.Add(note, ColorMan.Colors.AsmComment);
+            titleSize += static_cast<uint32>(note.size());
+        }
         if (zone->cacheRecordRejected) {
             // the saved annotations do not match this analysis: they are kept aside in the cache file, the user must know they are not shown
             constexpr std::string_view warning = " - the saved comments and labels could not be applied (kept in the cache file)";
@@ -1873,6 +1878,12 @@ void GView::View::DissasmViewer::PrepareCodeZoneInitData(SettingsData* settings,
             return offset < fileSize ? std::optional<uint64>(offset) : std::nullopt;
         };
     }
+    if (initData.labelAddressBase.has_value())
+        initData.hasFileBytes = [settings, fileSize](uint64 va) {
+            constexpr auto VA = static_cast<uint32>(DissasmPEConversionType::VA);
+            const auto offset = settings->offsetTranslateCallback->TranslateToFileOffset(va, VA);
+            return offset < fileSize && settings->offsetTranslateCallback->TranslateFromFileOffset(offset, VA) == va;
+        };
     initData.isFileAddress = [toFileOffset = initData.addressToFileOffset](uint64 address) { return toFileOffset(address).has_value(); };
     initData.functionEntries       = &settings->functionEntries;
     initData.instructionBoundaries = &settings->instructionBoundaries;
