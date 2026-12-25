@@ -1107,6 +1107,9 @@ namespace View
                 ColorPair color;
                 uint64 offsetStructure;
                 ParseZone* zone;
+                bool isCollapsed;
+                uint32 lineInZone;  // 0: the title of the zone, else the first line of a collapsible zone (after the title and the columns header)
+                uint64 lineAddress; // the address of that line
             };
 
             struct {
@@ -1173,7 +1176,7 @@ namespace View
             bool DrawDissasmJavaByteCodeZone(DrawLineInfo& dli, DissasmCodeZone* zone);
             bool PrepareDrawLineInfo(DrawLineInfo& dli);
 
-            void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone);
+            void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone, uint32 lineInZone = 0, uint64 lineAddress = 0);
             void ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line);
             void MoveCursorUpTo(uint32 line); // LimitCursorToLine for the cursor of the view
 

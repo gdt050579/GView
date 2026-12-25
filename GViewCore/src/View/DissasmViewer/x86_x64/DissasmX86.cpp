@@ -1669,7 +1669,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
     if (!asmCacheLine)
         return false;
     if (asmCacheLine->shouldAddButton)
-        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed, zone);
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed, zone, dli.textLineToDraw, asmCacheLine->address);
     uint32 arrowsColumn = UINT32_MAX;
     const AsmColumns columns = GetAsmColumns(zone);
     AsmLineSeparators separators;

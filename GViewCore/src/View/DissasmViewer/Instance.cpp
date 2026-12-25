@@ -978,11 +978,11 @@ bool Instance::DrawDissasmZone(DrawLineInfo& dli, DissasmCodeZone* zone)
     }
 }
 
-void Instance::RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone)
+void Instance::RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone, uint32 lineInZone, uint64 lineAddress)
 {
     // the same arrows as the tree view and the property list: right when collapsed, down when expanded
     const SpecialChars c = isCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleDown;
-    MyLine.buttons.push_back({ 3, static_cast<int>(screenLine), c, ColorMan.Colors.DataTypeColor, 3, zone });
+    MyLine.buttons.push_back({ 3, static_cast<int>(screenLine), c, ColorMan.Colors.DataTypeColor, 3, zone, isCollapsed, lineInZone, lineAddress });
 }
 
 void Instance::AddStringToChars(DrawLineInfo& dli, ColorPair pair, string_view stringToAdd)

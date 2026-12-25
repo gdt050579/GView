@@ -637,4 +637,31 @@ class DissasmTestInstance
     {
         delete instance;
     }
+
+    // the private parts of a view (Instance) the tests of its paints and clicks need
+    static auto& GetCursor(Instance& view)
+    {
+        return view.Cursor;
+    }
+    static const auto& GetButtons(const Instance& view)
+    {
+        return view.MyLine.buttons;
+    }
+    static auto& GetParseZones(Instance& view)
+    {
+        return view.settings->parseZones;
+    }
+    static uint32 GetLastLine(const Instance& view)
+    {
+        return view.Layout.totalLinesSize;
+    }
+    static void PlaceZones(Instance& view) // as OnStart, without the window and the cache
+    {
+        view.RecomputeDissasmLayout();
+        view.RecomputeDissasmZones();
+    }
+    static void ResizeZone(Instance& view, DissasmCodeZone& zone) // after a collapsible zone changed
+    {
+        view.AdjustZoneExtendedSize(&zone, zone.GetDisplayLinesCount() + 1u); // +1 for the title
+    }
 };
