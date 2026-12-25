@@ -652,6 +652,17 @@ class DissasmTestInstance
     {
         return view.settings->parseZones;
     }
+    static void Navigate(Instance& view, uint32 commandId, bool select = false)
+    {
+        view.ExecuteNavigationCommand(commandId, select);
+    }
+    static std::string GetSelectedText(Instance& view) // filled by the paint
+    {
+        std::string text;
+        for (const auto character : *view.selection.GetStorage(0))
+            text += static_cast<char>(character);
+        return text;
+    }
     static uint32 GetLastLine(const Instance& view)
     {
         return view.Layout.totalLinesSize;
@@ -734,7 +745,11 @@ class DissasmTestView
     static constexpr int WIDTH = 120, HEIGHT = 30;
     std::unique_ptr<Instance> view;
 
-    DissasmTestView(std::vector<unsigned char> fileData, std::initializer_list<std::pair<uint64, uint64>> codeZones, std::u16string_view path = u"loc")
+    DissasmTestView(
+          std::vector<unsigned char> fileData,
+          std::initializer_list<std::pair<uint64, uint64>> codeZones,
+          std::u16string_view path     = u"loc",
+          DisassemblyLanguage language = DisassemblyLanguage::x64)
         : file(std::move(fileData))
     {
         REQUIRE(AppCUI::Application::InitForTests(WIDTH, HEIGHT));
@@ -745,7 +760,7 @@ class DissasmTestView
         object = std::make_unique<GView::Object>(GView::Object::Type::File, std::move(cache), &contentType, "dummy", path, 1);
         Settings settings;
         for (const auto& [start, size] : codeZones)
-            settings.AddDisassemblyZone(start, size, start, DisassemblyLanguage::x64);
+            settings.AddDisassemblyZone(start, size, start, language);
         REQUIRE(canvas.Create(WIDTH, HEIGHT));
         view = std::make_unique<Instance>(object.get(), &settings);
         REQUIRE(view->Resize(WIDTH, HEIGHT));
@@ -792,6 +807,15 @@ class DissasmTestView
             if (button.y == static_cast<int>(row) + 1)
                 return button.c == expected;
         return false;
+    }
+    // the characters drawn on a row (from 0)
+    std::string GetRowText(uint32 row)
+    {
+        std::string text;
+        const auto* characters = canvas.GetCharactersBuffer() + static_cast<size_t>(row + 1u) * canvas.GetWidth();
+        for (uint32 x = 0; x < canvas.GetWidth(); x++)
+            text += characters[x].Code < 0x80 ? static_cast<char>(characters[x].Code) : '?';
+        return text;
     }
     void Click(uint32 row)
     {

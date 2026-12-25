@@ -9,6 +9,10 @@
 
 namespace GView::View::DissasmViewer
 {
+namespace JClass
+{
+    class Listing;
+}
 struct DissasmDeepScan;
 struct DissasmLineCounter;
 
@@ -200,6 +204,7 @@ struct DissasmCodeZone : public ParseZone {
     std::vector<DissasmCollapsibleZone> collapsibleZones;
 
     DissasmAsmPreCacheData asmPreCacheData;
+    std::shared_ptr<const JClass::Listing> javaListing; // JavaByteCode: the lines of the zone, built when it is drawn
 
     std::vector<AsmOffsetLine> cachedCodeOffsets;
     DisassemblyZone zoneDetails{};

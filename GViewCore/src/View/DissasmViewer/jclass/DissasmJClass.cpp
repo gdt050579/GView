@@ -1,92 +1,106 @@
-#include "class_parser.hpp"
 #include "DissasmViewer.hpp"
 #include "DissasmCodeZone.hpp"
+#include "class_listing.hpp"
 
 using namespace GView::View::DissasmViewer;
 using namespace GView::View::DissasmViewer::JClass;
 
-inline void PopulateZoneTextToDissasmAsmPreCacheLine(DissasmCodeZone* zone, const char* text, uint32 len)
+static ColorPair GetTextColor(const DissasmColors& colors, TextRole role)
 {
-    DissasmAsmPreCacheLine line = {};
-    line.op_str                 = portable_strdup(text);
-    line.op_str_size            = len;
-    zone->asmPreCacheData.cachedAsmLines.push_back(std::move(line));
+    switch (role) {
+    case TextRole::Normal:
+        return colors.Normal;
+    case TextRole::Title:
+        return colors.StructureColor;
+    case TextRole::Address:
+    case TextRole::Number:
+        return colors.AsmOffsetColor;
+    case TextRole::Mnemonic:
+        return colors.AsmDefaultColor;
+    case TextRole::Compare:
+        return colors.AsmCompareInstructionColor;
+    case TextRole::Branch:
+        return colors.AsmJumpInstruction;
+    case TextRole::Call:
+        return colors.AsmFunctionColor;
+    case TextRole::Name:
+        return colors.AsmLocationInstruction;
+    case TextRole::Comment:
+        return colors.AsmComment;
+    case TextRole::Error:
+        return colors.AsmSystemInstructionColor;
+    }
+    return colors.Normal;
+}
+
+void Instance::InitJavaByteCodeZone(DissasmCodeZone* zone)
+{
+    uint64 availableSize = 0;
+    const auto data      = ReadClassData(obj->GetData(), zone->zoneDetails.startingZonePoint, zone->zoneDetails.size, availableSize);
+    ClassFile classFile;
+    (void) classFile.Parse(data, availableSize); // an incomplete class is listed with its error
+    auto listing = std::make_shared<Listing>();
+    BuildListing(classFile, availableSize, *listing);
+
+    zone->javaListing = std::move(listing);
+    zone->isInit      = true;
+    AdjustZoneExtendedSize(zone, zone->javaListing->GetLinesCount());
+}
+
+bool Instance::MoveCursorToJavaByteCode(DissasmCodeZone* zone, uint64 fileOffset)
+{
+    const uint64 start = zone->zoneDetails.startingZonePoint;
+    CHECK(fileOffset >= start, false, "");
+    if (!zone->isInit || !zone->javaListing)
+        InitJavaByteCodeZone(zone);
+    const uint32 offset   = static_cast<uint32>(std::min<uint64>(fileOffset - start, UINT32_MAX));
+    const uint32 zoneLine = zone->isCollapsed ? 0u : zone->javaListing->FindLine(offset) + 1u; // +1 for the title
+
+    const auto from      = SaveCursorState();
+    Cursor.lineInView    = std::min<uint32>(5, zoneLine);
+    Cursor.startViewLine = zoneLine + zone->startLineIndex - Cursor.lineInView;
+    Cursor.hasMovedView  = true;
+    RecordJump(from);
+    return true;
 }
 
 bool Instance::DrawDissasmJavaByteCodeZone(DrawLineInfo& dli, DissasmCodeZone* zone)
 {
-    if (!zone->isInit) {
-        const auto buffer = this->obj->GetData().GetEntireFile();
-        vector<ColoredArea> areas;
-        areas.reserve(32);
-
-        ClassParser parser;
-        BufferReader reader{ buffer.GetData(), buffer.GetLength() };
-        FCHECK(parser.parse(reader, areas));
-
-        AstCreator creator{ parser };
-
-        auto clazz = creator.create();
-        if (clazz) {
-            PopulateZoneTextToDissasmAsmPreCacheLine(zone, "Constant data:", (uint32)strlen("Constant data:"));
-            if (parser.constant_data.empty()) {
-                PopulateZoneTextToDissasmAsmPreCacheLine(zone, "No constant data!", (uint32)strlen("No constant data!"));
-            }
-
-            LocalString<64> line;
-            for (auto& constantData : parser.constant_data) {
-                line.SetFormat("    %s", ConstantKindNames[static_cast<uint32>(constantData.kind)]);
-                PopulateZoneTextToDissasmAsmPreCacheLine(zone, line.GetText(), line.Len());
-            }
-        } else {
-            const char* msg = "Failed to parse class file, there are still some features in progress!";
-            PopulateZoneTextToDissasmAsmPreCacheLine(zone, msg, (uint32)strlen(msg));
-        }
-
-        AdjustZoneExtendedSize(zone, (uint32)zone->asmPreCacheData.cachedAsmLines.size());
-
-        zone->isInit = true;
-    }
+    if (!zone->isInit || !zone->javaListing)
+        InitJavaByteCodeZone(zone);
 
     chars.Clear();
-
-    dli.chLineStart   = this->chars.GetBuffer();
-    dli.chNameAndSize = dli.chLineStart + Layout.startingTextLineOffset;
-    dli.chText        = dli.chNameAndSize;
-
     LocalString<256> spaces;
     spaces.SetChars(' ', std::min<uint16>(256, Layout.startingTextLineOffset));
     chars.Set(spaces);
 
+    uint32 textLength = 0;
     if (dli.textLineToDraw == 0) {
         constexpr std::string_view zoneName = "[JClass] JavaBytecode";
-        chars.Add(zoneName.data(), ColorMan.Colors.StructureColor);
-
-        // chars.Set/Add can reallocate the buffer (long lines): the line pointers are taken once the line is built
-        dli.chLineStart   = this->chars.GetBuffer();
-        dli.chNameAndSize = dli.chLineStart + Layout.startingTextLineOffset;
-        dli.chText        = dli.chNameAndSize;
-        HighlightSelectionAndDrawCursorText(dli, static_cast<uint32>(zoneName.size()), static_cast<uint32>(zoneName.size()) + Layout.startingTextLineOffset);
-
-        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed, zone);
-
-        dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
-        return true;
+        chars.Add(zoneName, ColorMan.Colors.StructureColor);
+        textLength = static_cast<uint32>(zoneName.size());
+    } else {
+        const auto& listing = *zone->javaListing;
+        const uint32 line   = dli.textLineToDraw - 1u;
+        if (line >= listing.GetLinesCount())
+            return false;
+        const uint32 spansCount = listing.GetSpansCount(line);
+        for (uint32 i = 0; i < spansCount; i++) {
+            const auto span = listing.GetSpan(line, i);
+            chars.Add(span.text, GetTextColor(ColorMan.Colors, span.role));
+        }
+        textLength = static_cast<uint32>(listing.GetLine(line).size());
     }
 
-    const uint32 currentLine = dli.textLineToDraw - 1u;
-    if (currentLine >= zone->asmPreCacheData.cachedAsmLines.size()) // the lines are the zone content, they are built only once
-        return false;
+    // chars.Set/Add can reallocate the buffer (long lines): the line pointers are taken once the line is built
+    dli.chLineStart   = this->chars.GetBuffer();
+    dli.chNameAndSize = dli.chLineStart + Layout.startingTextLineOffset;
+    dli.chText        = dli.chNameAndSize;
+    HighlightSelectionAndDrawCursorText(dli, textLength, textLength + Layout.startingTextLineOffset);
 
-    const char* lineText = zone->asmPreCacheData.cachedAsmLines[currentLine].op_str;
-    chars.Add(lineText, ColorMan.Colors.AsmJumpInstruction);
+    if (dli.textLineToDraw == 0)
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed, zone);
 
-    const auto bufferToDraw = CharacterView{ chars.GetBuffer(), chars.Len() };
-    dli.chLineStart         = this->chars.GetBuffer();
-    dli.chNameAndSize       = dli.chLineStart + Layout.startingTextLineOffset;
-    dli.chText              = dli.chNameAndSize;
-    HighlightSelectionAndDrawCursorText(dli, static_cast<uint32>(bufferToDraw.length()), static_cast<uint32>(bufferToDraw.length()));
-
-    dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1, bufferToDraw, false);
+    dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
     return true;
 }

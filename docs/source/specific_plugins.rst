@@ -8,6 +8,7 @@ The following pages describe selected plugins and their references:
    :maxdepth: 2
    :caption: Documented plugins
 
+   jclass
    macho
    prefetch
 

@@ -9,6 +9,7 @@
 #include "DissasmSignatures.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
+#include "jclass/class_listing.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -180,6 +181,60 @@ json ZoneToJson(DissasmCodeZone& zone, SettingsData* settings, const DissasmCode
     result["aiComments"] = CommentsToJson(zone.aiComments, base);
     return result;
 }
+
+// a zone of Java bytecode: the class and its members; `listingOutput` (can be null) receives the lines of the view
+json JavaZoneToJson(const DissasmCodeZone& zone, GView::Utils::DataCache& cache, std::string* listingOutput)
+{
+    const auto& details  = zone.zoneDetails;
+    uint64 availableSize = 0;
+    const auto data      = JClass::ReadClassData(cache, details.startingZonePoint, details.size, availableSize);
+    JClass::ClassFile classFile;
+    const bool isComplete = classFile.Parse(data, availableSize);
+
+    const auto nameOf = [&](uint16 index) {
+        std::string name;
+        JClass::AppendEscaped(name, classFile.GetUtf8(index).value_or(std::string_view()));
+        return name;
+    };
+    const auto membersToJson = [&](const std::vector<JClass::Member>& members) {
+        json list = json::array();
+        for (const auto& member : members)
+            list.push_back({ { "fileOffset", Hex(details.startingZonePoint + member.offset) },
+                             { "name", nameOf(member.nameIndex) },
+                             { "descriptor", nameOf(member.descriptorIndex) },
+                             { "flags", Hex(member.accessFlags) } });
+        return list;
+    };
+    const auto classToJson = [&](const std::optional<uint16>& index) {
+        return index.value_or(0) != 0 ? json(JClass::GetClassName(classFile, index.value())) : json(nullptr);
+    };
+    json interfaces = json::array();
+    for (const auto index : classFile.interfaces)
+        interfaces.push_back(JClass::GetClassName(classFile, index));
+
+    json result = { { "language", "JavaByteCode" },
+                    { "name", details.name },
+                    { "fileOffset", Hex(details.startingZonePoint) },
+                    { "size", Hex(details.size) },
+                    { "class", classToJson(classFile.thisClass) },
+                    { "superClass", classToJson(classFile.superClass) },
+                    { "interfaces", std::move(interfaces) },
+                    { "fields", membersToJson(classFile.fields) },
+                    { "methods", membersToJson(classFile.methods) } };
+    if (classFile.majorVersion.has_value())
+        result["version"] = std::to_string(classFile.majorVersion.value()) + "." + std::to_string(classFile.minorVersion.value_or(0));
+    if (!isComplete)
+        result["error"] = classFile.error;
+
+    if (listingOutput != nullptr) {
+        JClass::Listing listing;
+        JClass::BuildListing(classFile, availableSize, listing);
+        for (uint32 line = 0; line < listing.GetLinesCount(); line++)
+            listingOutput->append(listing.GetLine(line)).append("\n");
+        listingOutput->append("\n");
+    }
+    return result;
+}
 } // namespace
 
 bool GView::View::DissasmViewer::BuildAnalysisJson(
@@ -215,7 +270,9 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
                 order.push_back(index);
     for (const size_t index : order) {
         const auto zone = static_cast<DissasmCodeZone*>(settings->parseZones[index].get());
-        auto& initData  = initDatas[index];
+        if (zone->zoneDetails.language == DisassemblyLanguage::JavaByteCode)
+            continue; // no native code (JavaZoneToJson)
+        auto& initData                         = initDatas[index];
         initData.enableDeepScanDissasmOnStart  = true; // at once: there is no window to show a partial analysis
         initData.enableLocalVariablesDetection = true;
         initData.visibleRows                   = 1;
@@ -300,7 +357,9 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
     nlohmann::json zones = nlohmann::json::array();
     for (size_t index = 0; index < settings->parseZones.size(); index++) {
         const auto zone = static_cast<DissasmCodeZone*>(settings->parseZones[index].get());
-        if (std::find(analyzedZones.begin(), analyzedZones.end(), zone) == analyzedZones.end())
+        if (zone->zoneDetails.language == DisassemblyLanguage::JavaByteCode)
+            zones.push_back(JavaZoneToJson(*zone, obj->GetData(), options.listingOutput));
+        else if (std::find(analyzedZones.begin(), analyzedZones.end(), zone) == analyzedZones.end())
             zones.push_back({ { "fileOffset", Hex(zone->zoneDetails.startingZonePoint) }, { "error", "the zone could not be disassembled" } });
         else
             zones.push_back(ZoneToJson(*zone, settings.get(), initDatas[index]));
