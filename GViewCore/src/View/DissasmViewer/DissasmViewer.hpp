@@ -793,6 +793,8 @@ namespace View
         // the text line size changed: the text zones get their new number of lines and every zone is moved after the previous one (the
         // structure and code zones keep their lines); true when any line changed
         bool RelayoutDissasmParseZones(std::vector<std::unique_ptr<ParseZone>>& zones, uint32 textSize);
+        // after lines were hidden: a cursor below `line` moves up to it, the view only when it does not show the line; true when the view moved
+        bool LimitCursorToLine(uint32 line, uint32 visibleRows, uint32& startViewLine, uint32& lineInView);
 
         // The code zone records were keyed by the first line of their zone ("DissasmParseZoneType.<line>"): it depended on the view width
         // and on the zones placed before, so it rarely matches the current layout. When the cache is loaded they are moved (once) to the
@@ -1123,6 +1125,7 @@ namespace View
 
             void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone);
             void ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line);
+            void MoveCursorUpTo(uint32 line); // LimitCursorToLine for the cursor of the view
 
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, const char* fmt, ...);
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, string_view stringToAdd);

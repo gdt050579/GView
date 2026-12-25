@@ -8583,7 +8583,9 @@ bool DissasmCodeZone::FinishLineCount()
 {
     asmLinesCount = lineCounter->lines;
     lineCounter.reset();
-    RebuildLineIndex(); // the trailing zeros are not lines: the drawn lines are prepared again
+    // the trailing zeros are not lines: the drawn lines are prepared again, the collapsible zones added on them have no lines any more
+    std::erase_if(collapsibleZones, [this](const DissasmCollapsibleZone& zone) { return zone.end > GetExpandedLinesCount(); });
+    RebuildLineIndex();
     if (!deepScanInitData.has_value())
         return true;
     deepScan = std::make_unique<DissasmDeepScan>(this, deepScanInitData.value(), internalArchitecture, asmLinesCount);
@@ -8621,9 +8623,15 @@ void DissasmCodeZone::CommitDeepScan()
 {
     if (!deepScan || deepScan->phase != DissasmDeepScan::Phase::Done)
         return;
+    // the collapsible zones added during the scan stay on their instructions, their edits are dropped (kept by the previous lines)
+    const auto zones = GetCollapsibleZoneAnchors();
+    collapsibleZones.clear();
+    RestoreEditHistory(TakeEditHistory());
     deepScan->Commit();
     deepScan.reset();
     RebuildLineIndex();
+    if (!zones.empty())
+        ApplyCollapsibleZoneAnchors(zones);
 }
 
 void DissasmCodeZone::CancelDeepScan()
@@ -10124,10 +10132,11 @@ std::optional<DissasmCodeZone::LinePlace> DissasmCodeZone::DisplayToExpanded(uin
         hidden += zone.end - zone.start - 1u;
         hiddenUntil = zone.end;
     }
-    const uint32 expandedLine = displayLine + hidden;
-    if (expandedLine >= GetExpandedLinesCount())
+    // (displayLine + hidden can overflow: a line after the end is not a line of the start of the zone)
+    const uint32 expandedLines = GetExpandedLinesCount();
+    if (hidden >= expandedLines || displayLine >= expandedLines - hidden)
         return {};
-    return LinePlace{ expandedLine, nullptr };
+    return LinePlace{ displayLine + hidden, nullptr };
 }
 
 uint32 DissasmCodeZone::ExpandedToDisplay(uint32 expandedLine) const
