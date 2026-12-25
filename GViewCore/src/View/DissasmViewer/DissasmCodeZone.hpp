@@ -71,6 +71,7 @@ struct DissasmEdit {
         OperandConstant,
         RepeatableComment,
         UserPrototypes,
+        UserLabel,
     };
     Kind kind = Kind::Comment;
     DissasmCommentAnchor anchor;              // Comment
@@ -78,7 +79,7 @@ struct DissasmEdit {
     int32 frameOffset  = 0;                   // VariableName
     uint32 numberIndex = 0;                   // DecimalOperand
     // Comment / RepeatableComment (none: no comment), LabelName, VariableName, OperandStructure (none: no structure), OperandConstant (none:
-    // the number)
+    // the number), UserLabel (none: no label at the address)
     std::optional<std::string> before, after;
     DissasmCollapsibleZone zone;              // AddZone / RemoveZone
     std::vector<DissasmInstructionSet::DataRange> rangesBefore, rangesAfter; // DataRanges (address: the edited line)
@@ -105,6 +106,7 @@ struct DissasmEditPlace {
     std::optional<uint64> address;
     std::optional<uint32> expandedLine;
     bool onLabel    = false; // the edit is on the label (or a local variable) of the address, not on its instruction
+    bool isLabelLine = false; // a label of the user was added / removed there: the lines after it moved by one
     bool reanalyze  = false; // the data / the functions defined by the user changed: the zone needs a new analysis (ReanalyzeCodeZone)
 };
 
@@ -381,6 +383,28 @@ struct DissasmCodeZone : public ParseZone {
     bool CreateUserFunction(uint64 address);
     bool DeleteUserFunction(uint64 functionStart);
     bool ToggleUserNoReturn(uint64 functionStart);
+    // the labels the user added (N on an instruction without a label): relative address -> name. Only a name of the place: not a function
+    // start, the analysis does not use them. PlaceUserLabels gives them their lines after an analysis; the ones that have no line now (the
+    // analysis has its own label there, no instruction starts at the address any more) are kept for the next one. Saved in the cache and
+    // in the annotations; a renamed one is also in GetUserLabelNames, as the labels of the analysis
+    std::map<uint64, std::string> userLabels;
+    // adds the label above its instruction, an edit of the user (it can be undone): the lines after it move down by one
+    Utils::GStatus AddUserLabel(uint64 address, const std::string& name);
+    // removes a label added by the user, an edit too; false for a label of the analysis and for an address without a label
+    bool RemoveUserLabel(uint64 address);
+    // the label shown at the address was added by the user
+    bool IsUserLabel(uint64 address) const
+    {
+        return placedUserLabels.contains(address);
+    }
+    // the lines of the user labels that have none (after a new analysis, before the names and the zones of the user are applied); true when
+    // lines were added
+    bool PlaceUserLabels();
+    // the annotations are about to be replaced / were replaced by the ones of an analysis: no user label has a line
+    void ForgetPlacedUserLabels()
+    {
+        placedUserLabels.clear();
+    }
     // the structures the user gives to the variables (IDA Alt+Q): (function start, frame offset) -> the name of the structure
     // (FindApiStructure); empty: no structure (the one the analysis finds is not applied). Like userFunctions: a change needs a new analysis
     // (the variables inside the structure are its fields), saved in the cache and in the annotations
@@ -694,6 +718,14 @@ struct DissasmCodeZone : public ParseZone {
     Utils::GStatus RemoveLocalVariable(uint64 functionStart, int32 frameOffset, bool& lineRemoved);
     // removes annotation lines (expanded layout) shifting the annotations and the collapsible zones that follow them
     void RemoveRootAnnotationLines(const std::vector<uint32>& sortedLines);
+    // adds label lines, each right above the line it is given with (expanded layout, sorted by line, a line once), shifting the annotations
+    // and the collapsible zones; the names are not empty and not used by another label
+    struct NewLabelLine {
+        uint32 line;
+        uint64 address;
+        std::string name;
+    };
+    void InsertRootLabelLines(const std::vector<NewLabelLine>& sortedLabels);
     uint32 GetRootZoneLinesCount() const
     {
         return GetExpandedLinesCount();
@@ -754,6 +786,11 @@ struct DissasmCodeZone : public ParseZone {
     CollapsibleZoneAnchors BuildCollapsibleZoneAnchors(const DissasmCollapsibleZone& zone);
     mutable csh decodeHandle = 0; // GetDecodeHandle: opened at the first use
     std::vector<DissasmEdit> undoEdits, redoEdits;
+    std::set<uint64> placedUserLabels; // the addresses of userLabels whose label line was added by PlaceUserLabels / AddUserLabel
+    // the label line above the instruction that starts at the address, without the history of the edits
+    Utils::GStatus InsertUserLabel(uint64 address, const std::string& name);
+    bool EraseUserLabel(uint64 address);
+    void KeepUserLabelName(uint64 address, const std::string& name); // the label was renamed
     void RecordEdit(DissasmEdit edit);
     bool ApplyEdit(const DissasmEdit& edit, bool forward);
     std::unique_ptr<DissasmDeepScan> deepScan;
@@ -841,6 +878,8 @@ enum DissasmBandCell : uint8 {
 };
 constexpr uint8 BAND_BOOKMARK              = 0x80; // a flag on the cell: a bookmark of the user is in the row
 constexpr size_t DISSASM_MAX_BOOKMARK_SIZE = 256;
+constexpr size_t DISSASM_MAX_USER_LABEL_NAME_SIZE = 1024;    // as the names of the renamed labels in the cache
+constexpr size_t DISSASM_MAX_USER_LABELS          = 0x10000; // in a zone
 DissasmBandCell GetDissasmBandCellOfCategory(uint32 category);
 // the band of `rows` rows for the lines [0, totalLines) of the view: the zones, the functions of the code zones (from their label line to
 // the label of the next one) with their categories; a collapsed zone / function is its line. The rows of the bookmarks (the row of their

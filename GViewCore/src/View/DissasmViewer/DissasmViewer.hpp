@@ -879,6 +879,10 @@ namespace View
         // not a prototype or a function outside of the zone dropped
         std::map<uint64, std::string> ReadUserPrototypes(const DissasmCache& cache, const DissasmCodeZone& zone);
         void UserPrototypesToBuffer(const std::map<uint64, std::string>& prototypes, std::vector<std::byte>& buffer);
+        // the labels the user added to a code zone (DissasmCodeZone::userLabels, N), saved in the cache; an empty / too long name
+        // (DISSASM_MAX_USER_LABEL_NAME_SIZE) or an address outside of the zone dropped
+        std::map<uint64, std::string> ReadUserLabels(const DissasmCache& cache, const DissasmCodeZone& zone);
+        void UserLabelsToBuffer(const std::map<uint64, std::string>& labels, std::vector<std::byte>& buffer);
         constexpr size_t DISSASM_MAX_REPEATABLE_COMMENT_SIZE = 64 * 1024;
         // a name the record and the annotations accept: empty (no structure) or the name of a structure (letters, digits, _)
         bool IsValidUserStructureName(std::string_view name);
@@ -1422,6 +1426,9 @@ namespace View
             // the labels of a zone changed (analyzed, renamed): the lines of the other zones are prepared again (their operands and comments
             // name its places: cs:dword_14000C0D0, dq sub_140001000)
             void ForgetLinesReferringTo(DissasmCodeZone* zone);
+            // a label line was added / removed above the instruction at `address` (the zone had `linesBefore` shown lines): the cursor and
+            // the jumps history stay on their instructions, the size of the zone and its lines are updated
+            void UserLabelLineChanged(DissasmCodeZone* zone, uint64 address, uint32 linesBefore);
             int PrintCursorValueInfo(int x, int y, Renderer& r);
             void CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation operation);
             void DissasmZoneProcessSpaceKey(DissasmCodeZone* zone, uint32 line, uint64* offsetToReach = nullptr);

@@ -41,8 +41,9 @@ struct DissasmAnnotationsImport {
     uint32 bookmarks         = 0; // the bookmarks of the user (IDA Alt+M)
     uint32 repeatableComments = 0; // the repeatable comments (IDA ;)
     uint32 prototypes         = 0; // the prototypes of the functions (IDA Y)
+    uint32 labels             = 0; // the labels added by the user (N)
     std::vector<DissasmCodeZone*> zonesToReanalyze; // their data ranges changed: a new analysis gives their lines
-    std::vector<DissasmCodeZone*> zonesWithNewLines; // a collapsed zone was placed: the size of the zone changed
+    std::vector<DissasmCodeZone*> zonesWithNewLines; // a collapsed zone or a label was placed: the size of the zone changed
 };
 // Adds the annotations of a zone of the document to the zone: the ones of the document win, the other data of the zone stays (nothing is
 // deleted). The history of the edits is cleared (an import is not an edit that can be undone).

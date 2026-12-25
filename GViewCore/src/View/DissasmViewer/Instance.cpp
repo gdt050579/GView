@@ -599,14 +599,22 @@ void Instance::RenameLabel()
     lineParams.settings                     = settings.get();
     lineParams.asmData                      = &asmData;
 
-    auto renameResult = convertedZone->TryRenameLine(startingLine, obj, nullptr, &lineParams);
+    const uint32 linesBefore = convertedZone->GetDisplayLinesCount();
+    auto renameResult        = convertedZone->TryRenameLine(startingLine, obj, nullptr, &lineParams);
     if (!renameResult.ok) {
         Dialogs::MessageBox::ShowNotification("Warning", renameResult.message);
         return;
     }
-    if (renameResult.message == "renamed") // the dialog was confirmed (TryRenameLine also returns Ok on cancel)
+    const bool labelAdded = renameResult.message == "label added"; // a place that had no name has one now
+    if (renameResult.message == "renamed" || labelAdded)           // the dialog was confirmed (TryRenameLine also returns Ok on cancel)
         GView::Security::Learning::Hooks::OnSimpleEvent(obj, GView::Security::Learning::Hooks::SimpleEvent::LabelRename);
     selection.Clear();
+    if (labelAdded) {
+        // the line of the cursor is the line of the new label now, its instruction is the next one
+        const auto labelLine = convertedZone->GetCurrentAsmLine(startingLine, obj, nullptr);
+        UserLabelLineChanged(convertedZone, labelLine.address, linesBefore);
+        return;
+    }
     convertedZone->asmPreCacheData.Clear();
     ForgetLinesReferringTo(convertedZone); // the operands of the other zones show the name
 }
@@ -633,6 +641,23 @@ void Instance::RemoveLocalVariable()
     const auto language      = convertedZone->zoneDetails.language;
     if (!convertedZone->isInit || !DissasmCodeZone::IsNativeCodeLanguage(language))
         return;
+
+    // a label added by the user (N on an instruction); the labels of the analysis stay
+    if (convertedZone->CanReachAsmLines()) {
+        const auto asmLine = convertedZone->GetCurrentAsmLine(zonesFound[0].startingLine - 2u, obj, nullptr); // 2 for title and menu
+        const bool isLabel = asmLine.size == 0 && !asmLine.isCollapsedLine && !asmLine.label.empty();
+        if (isLabel) {
+            const uint32 linesBefore = convertedZone->GetDisplayLinesCount();
+            if (!convertedZone->RemoveUserLabel(asmLine.address)) {
+                Dialogs::MessageBox::ShowNotification("Warning", "This label was found by the analysis: only the labels you added can be removed!");
+                return;
+            }
+            selection.Clear();
+            UserLabelLineChanged(convertedZone, asmLine.address, linesBefore);
+            return;
+        }
+    }
+
     if (convertedZone->localVariables.Empty()) {
         Dialogs::MessageBox::ShowNotification(
               "Warning", "There are no local variables in this zone (they are recognized only when Config.DeepScanDissasmOnStart is enabled)!");

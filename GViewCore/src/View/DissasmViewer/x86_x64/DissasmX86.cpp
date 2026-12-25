@@ -1821,6 +1821,7 @@ bool Instance::InitDissasmCodeZone(DrawLineInfo* dli, DissasmCodeZone* zone)
         zone->bookmarks              = ReadBookmarks(cacheData, *zone);              // Alt+M
         zone->repeatableComments     = ReadRepeatableComments(cacheData, *zone);     // ;
         zone->userPrototypes         = ReadUserPrototypes(cacheData, *zone);         // Y
+        zone->userLabels             = ReadUserLabels(cacheData, *zone);             // N on an instruction
     }
 
     if (!zone->InitZone(initData))
@@ -1841,6 +1842,37 @@ bool Instance::InitDissasmCodeZone(DrawLineInfo* dli, DissasmCodeZone* zone)
         AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u); // +1 for the title
     ForgetLinesReferringTo(zone);
     return true;
+}
+
+void Instance::UserLabelLineChanged(DissasmCodeZone* zone, uint64 address, uint32 linesBefore)
+{
+    const uint32 linesAfter  = zone->GetDisplayLinesCount();
+    const auto expandedLine  = zone->GetExpandedLineOfAnchor({ DissasmCommentAnchor::Kind::Instruction, address, 0 });
+    zone->offsetCacheMaxLine = 0;                                // the decoding position moved
+    if (linesAfter != linesBefore && expandedLine.has_value()) { // the same count: the line is hidden by a collapsed zone
+        const bool added = linesAfter > linesBefore;
+        // the line of the instruction before the change; the removed label was the line above it
+        const uint32 line    = zone->ExpandedToDisplay(expandedLine.value());
+        const uint32 oldLine = added ? line - 1u : line + 1u;
+        uint32 zoneIndex     = 0;
+        while (zoneIndex < settings->parseZones.size() && settings->parseZones[zoneIndex].get() != zone)
+            zoneIndex++;
+        jumps_holder.ForEach([&](CursorState& state) {
+            if (state.zoneIndex == zoneIndex && state.lineInZone >= 2u && state.lineInZone - 2u >= oldLine)
+                state.lineInZone = added ? state.lineInZone + 1u : state.lineInZone - 1u;
+        });
+        // the lines above the cursor do not move on the screen, unless there is no room for them
+        const uint32 cursorLine = Cursor.startViewLine + Cursor.lineInView;
+        const uint32 firstLine  = zone->startLineIndex + 2u; // +1 for the title, +1 for the columns header
+        if (!zone->isCollapsed && cursorLine < zone->endingLineIndex && cursorLine >= firstLine && cursorLine - firstLine >= oldLine) {
+            if (added)
+                (Cursor.lineInView + 1u < Layout.visibleRows ? Cursor.lineInView : Cursor.startViewLine)++;
+            else
+                (Cursor.lineInView > 0 ? Cursor.lineInView : Cursor.startViewLine)--;
+            Cursor.hasMovedView = true;
+        }
+    }
+    ZoneLinesChanged(*zone);
 }
 
 void Instance::ForgetLinesReferringTo(DissasmCodeZone* zone)
@@ -4084,6 +4116,27 @@ GStatus DissasmCodeZone::TryRenameLine(
         return GStatus::Ok();
     }
 
+    // an instruction without a label: a label of the user. Only with the dialog: a name given by the caller is the name of a label
+    if (!newName) {
+        const auto asmLine = GetCurrentAsmLine(line, obj, nullptr);
+        if (asmLine.size != 0 && !asmLine.isCollapsedLine) {
+            const uint64 address = asmLine.address;
+            SingleLineEditWindow dlg(GetLabelNameAt(address), labelLineOfAddress.contains(address) ? "Edit label" : "Add label");
+            if (dlg.Show() != Dialogs::Result::Ok)
+                return GStatus::Ok();
+            const auto name = dlg.GetResult();
+            if (name.empty() || name == GetLabelNameAt(address))
+                return GStatus::Ok();
+            if (const auto existing = labelLineOfAddress.find(address); existing != labelLineOfAddress.end()) { // the label above the instruction
+                if (!RenameLabel(existing->second, GetLabelNameAt(address), name))
+                    return GStatus::Error("Name already exists!");
+                return GStatus{ .ok = true, .message = "renamed" };
+            }
+            const auto status = AddUserLabel(address, name);
+            return status.ok ? GStatus{ .ok = true, .message = "label added" } : status;
+        }
+    }
+
     return GStatus::Error("Failed to rename line");
 }
 
@@ -4746,7 +4799,8 @@ void Instance::UndoOrRedo(bool redo)
         Dialogs::MessageBox::ShowNotification(redo ? "Redo" : "Undo", redo ? "There is nothing to redo!" : "There is nothing to undo!");
         return;
     }
-    const auto place = redo ? zone->RedoEdit() : zone->UndoEdit();
+    const uint32 linesBefore = zone->GetDisplayLinesCount();
+    const auto place         = redo ? zone->RedoEdit() : zone->UndoEdit();
     if (!place.has_value()) {
         Dialogs::MessageBox::ShowNotification(redo ? "Redo" : "Undo", "The edit can not be applied any more (its line changed)!");
         return;
@@ -4755,6 +4809,8 @@ void Instance::UndoOrRedo(bool redo)
         ReanalyzeZone(zone, place->address, true);
         return;
     }
+    if (place->isLabelLine) // the label of the user is there again / is not there any more
+        UserLabelLineChanged(zone, place->address.value(), linesBefore);
     AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u); // +1 for the title: a zone added / removed changes the lines
     zone->asmPreCacheData.Clear();
 

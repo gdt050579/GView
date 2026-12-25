@@ -353,12 +353,14 @@ namespace View
             };
             inline static KeyboardControl RemoveCommentCommand    = { Input::Key::Delete, "RemoveComment", "Remove comment", COMMAND_REMOVE_COMMENT };
             inline static KeyboardControl RenameLabelCommand      = {
-                Input::Key::N, "RenameLabel", "Rename label, function or local variable", COMMAND_RENAME_LABEL
+                Input::Key::N, "RenameLabel", "Rename label, function or local variable (on an instruction without a label: add one)", COMMAND_RENAME_LABEL
             };
-            inline static KeyboardControl RemoveLocalVariableCommand = { Input::Key::Shift | Input::Key::Delete,
-                                                                         "RemoveLocalVariable",
-                                                                         "Remove the local variable defined or used on the current line",
-                                                                         COMMAND_REMOVE_LOCAL_VARIABLE };
+            inline static KeyboardControl RemoveLocalVariableCommand = {
+                Input::Key::Shift | Input::Key::Delete,
+                "RemoveLocalVariable",
+                "Remove the local variable defined or used on the current line, or the label added on it with RenameLabel",
+                COMMAND_REMOVE_LOCAL_VARIABLE
+            };
             inline static KeyboardControl SaveCacheCommand        = {
                 Input::Key::Ctrl | Input::Key::S, "SaveCache", "Save dissasm cache (will automatically save on ESCAPE)", COMMAND_SAVE_DISSASM_CACHE
             };

@@ -82,7 +82,7 @@ DissasmReplayEdit NormalizedEdit(const DissasmReplayEdit& edit)
 
 bool IsValidEdit(const DissasmReplayEdit& edit)
 {
-    if (edit.kind > EditKind::UserPrototypes || !(NormalizedEdit(edit) == edit))
+    if (edit.kind > EditKind::UserLabel || !(NormalizedEdit(edit) == edit))
         return false;
     if (!IsValidOptionalText(edit.before) || !IsValidOptionalText(edit.after) || edit.numberIndex >= 32)
         return false;
@@ -409,7 +409,7 @@ struct RecordReader {
         case Kind::Undo:
         case Kind::Redo: {
             uint8 editKind = 0;
-            if (!Place(event.place, zoneCount) || !U8(editKind, static_cast<uint8>(EditKind::UserPrototypes)))
+            if (!Place(event.place, zoneCount) || !U8(editKind, static_cast<uint8>(EditKind::UserLabel)))
                 return false;
             DissasmReplayEdit edit;
             edit.kind = static_cast<EditKind>(editKind);
@@ -569,6 +569,8 @@ std::string DescribeEdit(const DissasmReplayJournal& journal, const DissasmRepla
         return "operand constant at " + at + ": " + Quote(edit.after);
     case EditKind::UserPrototypes:
         return "prototype edited at " + at;
+    case EditKind::UserLabel:
+        return edit.after.has_value() ? "label added at " + at + ": " + Quote(edit.after) : "label removed at " + at + ": " + Quote(edit.before);
     }
     return "edit at " + at;
 }
@@ -601,7 +603,7 @@ std::string_view JumpKindName(DissasmReplayJumpKind kind)
 bool GView::View::DissasmViewer::IsReplayTextEdit(DissasmEdit::Kind kind)
 {
     return kind == EditKind::Comment || kind == EditKind::LabelName || kind == EditKind::VariableName || kind == EditKind::OperandStructure ||
-           kind == EditKind::OperandConstant || kind == EditKind::RepeatableComment;
+           kind == EditKind::OperandConstant || kind == EditKind::RepeatableComment || kind == EditKind::UserLabel;
 }
 
 bool GView::View::DissasmViewer::ReplayEditNeedsReanalysis(DissasmEdit::Kind kind)
@@ -638,13 +640,15 @@ std::string_view GView::View::DissasmViewer::ReplayEditKindName(DissasmEdit::Kin
         return "repeatableComment";
     case EditKind::UserPrototypes:
         return "prototypes";
+    case EditKind::UserLabel:
+        return "label";
     }
     return "comment";
 }
 
 std::optional<DissasmEdit::Kind> GView::View::DissasmViewer::ReplayEditKindFromName(std::string_view name)
 {
-    for (uint8 kind = 0; kind <= static_cast<uint8>(EditKind::UserPrototypes); kind++)
+    for (uint8 kind = 0; kind <= static_cast<uint8>(EditKind::UserLabel); kind++)
         if (ReplayEditKindName(static_cast<EditKind>(kind)) == name)
             return static_cast<EditKind>(kind);
     return {};
