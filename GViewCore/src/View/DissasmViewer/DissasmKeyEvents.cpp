@@ -363,6 +363,7 @@ bool Instance::NeedsWholeAnalysis(uint32 commandId)
     case COMMAND_JUMP_FORWARD:
     case COMMAND_GOTO_ADDRESS:
     case COMMAND_SHOW_ONLY_DISSASM:
+    case COMMAND_ADD_SHOW_FILE_CONTENT:
     case COMMAND_CHANGE_ADDRESS_MODE:
         return false;
     default:

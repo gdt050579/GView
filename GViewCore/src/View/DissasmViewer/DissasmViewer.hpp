@@ -893,6 +893,24 @@ namespace View
             }
         };
 
+        // What UpdateDissasmParseZones did with the zones of the previous layout
+        struct DissasmZonesUpdate {
+            // the index of every previous zone in the new layout; CursorState::NO_ZONE: the zone is gone
+            std::vector<uint32> newIndexes;
+            std::vector<uint32> previousLines; // the lines every previous zone had
+            // the code zones that are not in the new layout: alive until the caller dropped its pointers to them
+            std::vector<std::unique_ptr<ParseZone>> removedCodeZones;
+            bool hasNewCodeZones = false; // a code zone without a previous one: not analysed yet
+
+            // a place of the previous layout in the new one: the same line of the same zone; the place of a zone that is gone goes to the
+            // closest line of the zones around it. A place without a zone, or of no previous zone, stays as it is
+            CursorState MapCursorState(const CursorState& state, const std::vector<std::unique_ptr<ParseZone>>& zones) const;
+        };
+        // The zones laid out again (the file content shown / hidden) without losing what they hold: a code zone whose settings are the same
+        // is the same object (its analysis, the edits of the user, a scan that did not end), the structures and the collapsible zones stay
+        // collapsed / expanded, the text zones are created again. The first layout is the one of BuildDissasmParseZones.
+        DissasmZonesUpdate UpdateDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params);
+
         // Back / forward history of the jumps (follow call / jump, go to entry point, go to line), like in a browser:
         // the list holds the visited locations (oldest first) and `current` is the one the cursor arrived at last.
         class JumpsHolder
@@ -1110,6 +1128,7 @@ namespace View
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, string_view stringToAdd);
 
             void HighlightSelectionAndDrawCursorText(DrawLineInfo& dli, uint32 maxLineLength, uint32 availableCharacters);
+            // the zones laid out again after a setting changed; the code zones keep their analysis and the edits of the user
             void RecomputeDissasmZones();
             uint64 GetZonesMaxSize() const;
             void UpdateLayoutTotalLines();
@@ -1349,6 +1368,8 @@ namespace View
             // analysis runs now (ReanalyzeCodeZone)
             bool ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAddress, bool background);
             void FillCodeZoneInitData(DissasmCodeZoneInitData& initData, DrawLineInfo* dli, DissasmCodeZone* zone);
+            // Config.AlignPadding changed: the code zones prepared with the other value are analyzed again (their annotations are kept)
+            void ApplyAlignPadding();
             void RefreshDataZones(); // the data zones analyzed again: a code zone changed its references (its labels there)
             // the labels of a zone changed (analyzed, renamed): the lines of the other zones are prepared again (their operands and comments
             // name its places: cs:dword_14000C0D0, dq sub_140001000)
