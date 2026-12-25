@@ -135,6 +135,39 @@ delete it.
 * The names, definitions, alignments and offsets, and the deleted structures of the file type, are saved in the cache of the file. The
   changes can not be undone with the undo key. They are not available in the read-only windows of Learning and Evaluation Mode.
 
+Cache files
+-----------
+
+What GView has to remember about an analysed file is saved in one cache file per analysed file: the annotations of the disassembly
+view (names, comments, edited zones and structures) and the records of the plugins that use the cache (see :doc:`plugin_development`).
+
+* The cache file is ``<file>.gview.cache``, next to the analysed file.
+* With ``Config.CacheSameLocationAsAnalyzedFile = false`` in the ``[GView]`` section it is in the cache folder of the user, as
+  ``<file name>.<hash of the path>.gview.cache``: ``%LOCALAPPDATA%\GView\FileCache`` on Windows, ``$XDG_CACHE_HOME/gview/files`` or
+  ``~/.cache/gview/files`` elsewhere. The option is also in the *GView* page of the properties window.
+* An object that is not a file on the disk (extracted from an archive, a decoded buffer) always uses the folder of the user, whatever
+  the option: its name and its path come from the analysed file and never select a place on the disk. The cache is found again by the
+  content of the object.
+* A cache file that can not be used (corrupted, saved for another content of the file, written by a newer version of GView) is
+  ignored, and it is copied to ``<cache file>.bak`` before it is replaced. It is at most 256 MiB.
+* A cache file that comes with a file from somebody else is not trusted, but its names and comments are shown: delete it to see only the
+  analysis.
+
+..  code-block:: ini
+
+    [GView]
+    Config.CacheSameLocationAsAnalyzedFile = true
+
+The option was in the ``[View.Dissasm]`` section before. That value is used until ``[GView]`` has its own; ``GView reset`` moves it.
+
+**Older cache files.** The disassembly view used a file of its own, ``<file>.dissasm.cache`` (or a file of
+``%LOCALAPPDATA%\GView\DissasmCache``, ``$XDG_CACHE_HOME/gview/dissasm``, ``~/.cache/gview/dissasm``). When the cache of a file has
+nothing from the disassembly view, that file is still read, and the next save writes the annotations to the new one. The old file is not
+changed and not deleted: it can be deleted by hand once the new one exists. The earlier versions of GView do not read the new files.
+
+Learning and Evaluation Mode never reads nor writes a cache for memory-only task content or for the window of a teacher's solution, and
+writes none while the course policy restricts ``Export``.
+
 Temporary folder
 ----------------
 

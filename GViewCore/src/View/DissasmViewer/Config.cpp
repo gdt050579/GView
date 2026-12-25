@@ -71,7 +71,6 @@ void Config::Update(AppCUI::Utils::IniSection sect)
     sect.UpdateValue("Config.ShowOnlyDissasm", false, true);
     sect.UpdateValue("Config.DeepScanDissasmOnStart", true, true);
     sect.UpdateValue("Config.AlignPadding", true, true);
-    sect.UpdateValue("Config.CacheSameLocationAsAnalyzedFile", true, true);
     sect.UpdateValue("Config.KeyProfile", "default", true); // default | ida
     // the columns of the code lines: 0 = automatic (address) / no column (bytes)
     sect.UpdateValue("Config.AddressWidth", static_cast<uint32>(0), true);
@@ -254,7 +253,6 @@ void Config::Initialize(const AppCUI::Application::Config& config)
             this->ShowFileContent                 = sect.GetValue("Config.ShowFileContent").ToBool(true);
             this->ShowOnlyDissasm                 = sect.GetValue("Config.ShowOnlyDissasm").ToBool(false);
             this->EnableDeepScanDissasmOnStart    = sect.GetValue("Config.DeepScanDissasmOnStart").ToBool(true);
-            this->CacheSameLocationAsAnalyzedFile = sect.GetValue("Config.CacheSameLocationAsAnalyzedFile").ToBool(true);
             this->AlignPadding                    = sect.GetValue("Config.AlignPadding").ToBool(true);
             this->AddressWidth                    = sect.GetValue("Config.AddressWidth").ToUInt32(0);
             this->OpCodeBytes                     = sect.GetValue("Config.OpCodeBytes").ToUInt32(AsmColumns::DEFAULT_BYTES);
@@ -267,7 +265,6 @@ void Config::Initialize(const AppCUI::Application::Config& config)
         this->ShowFileContent                 = true;
         this->ShowOnlyDissasm                 = false;
         this->EnableDeepScanDissasmOnStart    = true;
-        this->CacheSameLocationAsAnalyzedFile = true;
         this->AlignPadding                    = true;
     }
     ClampColumnWidths(); // a hand-edited GView.ini

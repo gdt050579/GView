@@ -1066,7 +1066,7 @@ bool GView::App::OpenSolutionCompare(FileWindow* studentWindow, std::string_view
     req.item    = std::string(problem);
     req.version = task.version;
     req.role    = replay ? WorkspaceRole::Replay : WorkspaceRole::Solution;
-    // file mode: the same task file (the role keeps the solution window away from the student's .dissasm.cache); memory mode
+    // file mode: the same task file (the role keeps the solution window away from the student's .gview.cache); memory mode
     // (or a task without a file): a copy of the bytes, memory-only like the task
     const auto path = std::filesystem::path(task.object->GetPath());
     std::error_code ec;

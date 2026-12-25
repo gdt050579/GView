@@ -167,6 +167,7 @@ bool GView::App::ResetConfiguration()
 
     // generic GView settings
     ini["GView"]["CacheSize"]        = DEFAULT_CACHE_SIZE;
+    FileCacheAccess::UpdateSettings(ini); // Config.CacheSameLocationAsAnalyzedFile
 
     // Learning and Evaluation Mode (see docs/source/learning_mode_protocol.rst)
     //   ServerConnectionString          - saved after the first verified connect

@@ -1,52 +1,59 @@
 #pragma once
+#include <memory>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 
-#include <AppCUI/include/AppCUI.hpp>
+#include "Internal.hpp"
 
 namespace GView::View::DissasmViewer
 {
+struct SettingsData;
+
+// the records of the disassembly view in the cache of the analysed file (GView::App::FileCache)
+constexpr std::string_view DISSASM_CACHE_OWNER = "Dissasm";
+
 struct DissasmCacheEntry
 {
     std::unique_ptr<std::byte[]> data;
     AppCUI::uint32 size;
 };
 
-// Version of the cache file format, stored in the DISSASM_CACHE_VERSION_RECORD record (an extra record: the readers written before the
-// versions ignore it, they still load the files written now).
-//  1: the files written before the version record existed (no version record)
-//  2: the version record; the zone validation records keep the version 1 format (the hash of the first data cache window of the zone, so
-//     the older readers still accept the file) and a "DisassemblyZoneHash.<start>" record has the hash of the whole zone
-// A reader loads the files from DISSASM_CACHE_OLDEST_LOADABLE_VERSION to DISSASM_CACHE_VERSION. A file written by a newer version is not
-// loaded (the format may have changed) and it is copied to <cache>.bak before it is overwritten.
+// Version of the records, stored in the DISSASM_CACHE_VERSION_RECORD record.
+//  1: only in the old cache files written before the version record existed (DissasmLegacyCache.hpp)
+//  2: the version record; the zone validation records have the version 1 format (the hash of the first data cache window of the zone) and
+//     a "DisassemblyZoneHash.<start>" record has the hash of the whole zone
+// Records written by a newer version are not loaded (their format may have changed) and the cache file is copied to <cache>.bak before it
+// is overwritten.
 constexpr AppCUI::uint32 DISSASM_CACHE_VERSION                 = 2;
 constexpr AppCUI::uint32 DISSASM_CACHE_OLDEST_LOADABLE_VERSION = 1;
 constexpr std::string_view DISSASM_CACHE_VERSION_RECORD        = "DissasmCacheVersion";
 
 struct DissasmCache {
     bool hasCache = false;
-    // the format version of the loaded file (1 for the files without a version record), DISSASM_CACHE_VERSION for a new cache
+    // the version of the loaded records (1 for the old files without a version record), DISSASM_CACHE_VERSION for a new cache
     AppCUI::uint32 fileVersion = DISSASM_CACHE_VERSION;
-    // the cache file exists but it could not be used (corrupted, another version of the file): it is copied to <cache>.bak before it is
-    // overwritten, the annotations it holds are not lost
+    // the cache of the file has records that could not be used (corrupted, another version of the file): it is copied to <cache>.bak
+    // before it is overwritten, the annotations it holds are not lost
     bool keepBackupOnSave = false;
-    AppCUI::OS::File cacheFile;
     std::unordered_map<std::string, DissasmCacheEntry> zonesData;
 
-    void ClearCache(bool forceClear = false);
-
-    // next to the analysed file (<file>.dissasm.cache) or, when cacheSameLocationAsAnalyzedFile is not set, in the cache folder of the user
-    // (one file per analysed file); `userCacheFolder` empty selects the default folder of the user
-    static std::filesystem::path GetCacheFilePath(
-          std::u16string_view fileLocation, bool cacheSameLocationAsAnalyzedFile, const std::filesystem::path& userCacheFolder = {});
+    void ClearCache();
     bool AddRegion(std::string regionName, const std::byte* data, AppCUI::uint32 size);
 
-    // written to a temporary file that replaces the cache file once it is complete (a failed write never leaves a truncated cache); the
-    // version record (DISSASM_CACHE_VERSION) is written first
-    bool SaveCacheFile(std::u16string_view location);
-    // false for a file that can not be loaded: corrupted, or a version outside [DISSASM_CACHE_OLDEST_LOADABLE_VERSION, DISSASM_CACHE_VERSION];
-    // the version record is not kept in zonesData (it sets fileVersion)
-    bool LoadCacheFile(std::u16string_view location);
+    // the records and the version record (DISSASM_CACHE_VERSION) replace the ones of the opened `file`; false when they do not fit
+    bool WriteRecords(GView::App::FileCache& file) const;
+    // false for records of a version outside [DISSASM_CACHE_OLDEST_LOADABLE_VERSION, DISSASM_CACHE_VERSION] or without a version; the
+    // version record is not kept in zonesData (it sets fileVersion)
+    bool ReadRecords(const GView::App::FileCache& file);
 };
 
+enum class DissasmCacheLoad : AppCUI::uint8 {
+    Loaded,    // read and checked against the zones (hasCache is set)
+    NoRecords, // the cache of the file has nothing from the disassembly view
+    Failed,    // not allowed, or not usable: keepBackupOnSave is set when there is something to keep
+};
+// the records in the cache of the file (next to it, or in the folder of the user)
+DissasmCacheLoad LoadDissasmCache(DissasmCache& cache, SettingsData& settings, Reference<GView::Object> obj, bool sameLocation);
 
 } // namespace GView::View::DissasmViewer

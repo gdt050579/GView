@@ -188,6 +188,48 @@ is deleted when the ``TemporaryFile`` handle is destroyed. Close the file before
        // in-memory processing, or report status.message
    }
 
+Keeping data between sessions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``GView::App::FileCache`` keeps named binary records about the analysed file. Type plugins, generic plugins and the viewers share one
+cache file per analysed file (see :doc:`configuration` for its place); the *owner* name (``[A-Za-z0-9._-]``, use the name of the plugin)
+separates their records. Never write a file of your own next to the analysed one::
+
+   constexpr uint32 NOTES_VERSION = 1;
+
+   bool MyTypeFile::LoadNotes() {
+       GView::App::FileCache cache;
+       if (cache.Open(obj, "MyFormat") != GView::App::FileCacheStatus::Loaded)
+           return false; // GetStatus and GetErrorText tell a file without a cache from one that can not be used
+       auto record    = cache.Get("Notes"); // valid as long as `cache`
+       uint32 version = 0;
+       if (record.GetLength() < sizeof(version))
+           return false;
+       memcpy(&version, record.GetData(), sizeof(version));
+       return version == NOTES_VERSION && ParseNotes(record);
+   }
+
+   bool MyTypeFile::SaveNotes(const std::vector<uint8>& notes) {
+       GView::App::FileCache cache;
+       cache.Open(obj, "MyFormat");
+       if (!cache.Set("Notes", BufferView(notes.data(), notes.size())))
+           return false;
+       return cache.Save().ok; // the records of the other owners are kept
+   }
+
+* **The records are hostile input.** A crafted cache file can come with a sample: GView checks the structure of the file, the plugin
+  checks the content of its records as it does for the analysed file. Start a record with a version.
+* The records are loaded only for the content they were saved for: the size of the file and a hash of its first and last 64 KiB. When
+  they depend on other bytes, keep a hash of those bytes in a record; with ``acceptChangedFile`` the records are given for a changed file
+  too and the plugin decides.
+* ``Open`` moves the window of the ``DataCache``: a ``BufferView`` of the object obtained before can not be used after it. ``Open`` and
+  ``Save`` read the cache file: call them for a command or when the window is opened, never while painting.
+* ``Save`` replaces the file only when the new one is complete. A file that could not be used is copied to ``.bak`` first;
+  ``KeepBackupOnSave`` asks for that copy when the plugin finds that its records are not valid.
+* ``Save`` fails (silently) for Learning and Evaluation Mode content that must stay in memory and while ``Export`` is restricted.
+  The data has to be usable without a cache.
+* Limits: 128 MiB for a record, 256 MiB for the file, 262144 records for an owner.
+
 PositionToColorInterface (buffer highlighting)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -1248,6 +1248,22 @@ namespace App
         static constexpr size_t MAX_NAME_LENGTH = 64;
     };
 
+    // Location of the cache files (FileCache.cpp): next to the analysed file or in the cache folder of the user.
+    struct FileCacheAccess {
+        static void SetSameLocation(bool value);
+        static bool GetSameLocation();
+        // empty => the default folder of the user (the tests use another one)
+        static void SetUserFolder(const std::filesystem::path& folder);
+        // [GView] Config.CacheSameLocationAsAnalyzedFile, or its old place [View.Dissasm]
+        static bool ReadSameLocation(AppCUI::Utils::IniObject& ini);
+        // moves the value to [GView] (written with its default when it does not exist)
+        static void UpdateSettings(AppCUI::Utils::IniObject& ini);
+        // FileCache::Open with a given location
+        static FileCacheStatus Open(FileCache& cache, Reference<GView::Object> object, std::string_view owner, bool acceptChangedFile, bool sameLocation);
+        // empty when the cache is not opened
+        static const std::filesystem::path& GetPath(const FileCache& cache);
+    };
+
     class ErrorDialog : public AppCUI::Controls::Window
     {
       public:

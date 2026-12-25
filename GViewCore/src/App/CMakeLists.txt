@@ -22,6 +22,7 @@ target_sources(GViewCore PRIVATE
     UpdateDialog.cpp
     GViewDesktop.cpp
     TemporaryFolder.cpp
+    FileCache.cpp
     HeadlessAnalysis.cpp
 )
 
@@ -47,5 +48,6 @@ add_testing_sources(GViewCore tests_keybindings.cpp)
 add_testing_sources(GViewCore tests_browserstorage.cpp)
 add_testing_sources(GViewCore tests_browserdownloadgate.cpp)
 add_testing_sources(GViewCore tests_temporaryfolder.cpp)
+add_testing_sources(GViewCore tests_filecache.cpp)
 add_testing_sources(GViewCore tests_learningcourse.cpp)
 add_testing_sources(GViewCore tests_tutorial.cpp)

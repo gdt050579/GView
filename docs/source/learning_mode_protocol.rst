@@ -39,7 +39,7 @@ GView then:
 * no policy is applied unless it verifies with the public key from the connection string (or the INI fallback); a
   missing key means the policy is refused, never silently ignored;
 * a verified policy is never downgraded by a later unverifiable or legacy answer;
-* memory-only task content is never written to disk by GView itself (no temp files, no disassembly cache, no
+* memory-only task content is never written to disk by GView itself (no temp files, no cache files, no
   exports, no "drop to disk" for signature checks) and is wiped when its window closes;
 * every policy-gated GView entry point listed in `7. Feature enforcement matrix`_ refuses the action, says so, and
   records a ``feature_blocked`` telemetry event;
@@ -336,7 +336,7 @@ Memory mode: the blob is decrypted directly into a ``LockedBuffer`` (``VirtualAl
 working set is grown if needed - / ``mmap`` + ``mlock`` + ``MADV_DONTDUMP``), the HTTP buffers use an allocator that
 zeroes memory before freeing it, and the viewer reads straight from the locked buffer through a read-only
 ``LockedMemoryDataObject`` (no ``MemoryFile`` copy). The buffer is wiped when the window closes. The window is bound
-to the item; for memory items GView never reads or writes the disassembly cache, never exports, and skips WinTrust
+to the item; for memory items GView never reads or writes a cache file, never exports, and skips WinTrust
 (which would need the file on disk; the embedded OpenSSL signature check still runs).
 
 Derived objects: GView does not track which window an in-memory object (``Object::Type::MemoryBuffer``, e.g. an entry
@@ -394,7 +394,8 @@ Copy           ``FileWindow::ShowCopyDialog`` (Ctrl+C / Ctrl+Insert in every vie
 Clipboard      ``GView::App::SetClipboardText`` (BufferViewer ``CopyDialog``, TextViewer, DissasmViewer, Hashes generic
                plugin MD5/SHA256 copy, learning link dialog - the Copy button is disabled)
 Export         GridViewer export cell/column (hidden + gated); ``DissasmViewer::CommandExportAsmFile``;
-               ``DissasmViewer::SaveCacheData``/``LoadCacheData`` (skipped); Dropper generic plugin; PE
+               ``GView::App::FileCache`` (silent; the cache of the disassembly view and of the plugins: not written; not read
+               either for memory items and for the windows of a teacher's solution); Dropper generic plugin; PE
                ``Resources::SaveCurrentResource``; ``GView::App::DropToTemporaryFile`` (silent: no notice, no
                ``feature_blocked``; used by the PE ``DigitalSignature`` WinTrust copy and by ZIP for nested archives
                larger than the cache); PDF
@@ -1133,7 +1134,7 @@ idempotency rules, the visibility rule for scopes, the limits and the rate limit
 Students save their work on a task (the names, comments, variables, collapsible zones, bookmarks they added in the
 disassembly, plus the *replay journal* of how they got there) to the course server and resume it on another computer.
 Teachers publish a *solution* of a problem for every student or one lab group; students open it next to their own
-window (read only) or replay it step by step. Only the user's changes travel, never the ``.dissasm.cache`` (binary, it
+window (read only) or replay it step by step. Only the user's changes travel, never the ``.gview.cache`` (binary, it
 holds every label of the analysis). Spec §10.12. Implementation: ``GViewCore/src/Security/Learning/LearningWork.{hpp,cpp}``
 (wire format), ``LearningSession`` (requests), ``GViewCore/src/View/DissasmViewer/DissasmWorkDocument.{hpp,cpp}``
 (document), ``DissasmReplay*.{hpp,cpp}`` (journal, recorder, playback, editor), ``GViewCore/src/App/LearningCourseDialogs.cpp``
@@ -1276,7 +1277,7 @@ Two markers tell a teacher how the time between two events was spent (each event
   them. A teacher's solution never has them: *Publish solution* writes the journal without its markers (and without
   ``breaks``) and its "Include replay (N steps)" and ``replaySteps`` count that journal.
 
-It is stored in the ``.dissasm.cache`` as the record ``DissasmReplayJournal`` (magic ``GDRJ``, version 2, LEB128
+It is stored in the ``.gview.cache`` as the record ``DissasmReplayJournal`` of the disassembly view (magic ``GDRJ``, version 2, LEB128
 varints, zigzag for signed values, strings ``[varint size][bytes]`` without NUL; ``DISSASM_CACHE_VERSION`` stays 2):
 
 ::
@@ -1338,7 +1339,7 @@ not written at all: the course server is then the only persistence of the journa
   *Open solution* in the Learning window opens the same windows on their own (no tiling).
 * Solution windows are read only: no edit command, no undo / redo, no import / export / signatures, no assistant; a
   refused key shows one notification (at most every 3 s); the right-click menu only expands / collapses zones and
-  clears selections; bookmarks are listed without *Delete*; they never read nor write a ``.dissasm.cache``; no
+  clears selections; bookmarks are listed without *Delete*; they never read nor write a ``.gview.cache``; no
   telemetry item events are recorded for them.
 * *Publish solution* (course staff, re-checked when sent): audience ("All students", "Group G1", "Group G2" from
   ``audiences``), "Include replay (N steps)", size, confirmation, then ``PublishSolution`` (a ``409`` with ``id``

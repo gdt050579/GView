@@ -8,6 +8,7 @@
 #include "DissasmReplayRecorder.hpp"
 #include "DissasmStructureEdit.hpp"
 #include "DissasmZoneEdit.hpp"
+#include "DissasmLegacyCache.hpp"
 #include "x86_x64/DissasmX86LocalVariables.hpp"
 
 #include <algorithm>
@@ -18,12 +19,9 @@
 using namespace GView::View::DissasmViewer;
 using namespace AppCUI::Input;
 
-void DissasmCache::ClearCache(bool forceClear)
+void DissasmCache::ClearCache()
 {
-    if (!hasCache && !forceClear)
-        return;
     zonesData.clear();
-    cacheFile.Close();
 }
 
 bool DissasmCache::AddRegion(std::string regionName, const std::byte* data, AppCUI::uint32 size)
@@ -31,181 +29,70 @@ bool DissasmCache::AddRegion(std::string regionName, const std::byte* data, AppC
     if (zonesData.contains(regionName))
         return false;
     DissasmCacheEntry entry = { std::make_unique<std::byte[]>(size), size };
-    memcpy(entry.data.get(), data, size);
+    if (size > 0) // the data of an empty record can be null
+        memcpy(entry.data.get(), data, size);
     zonesData[std::move(regionName)] = std::move(entry);
     return true;
 }
 
-// the cache folder of the user: %LOCALAPPDATA%\GView\DissasmCache, $XDG_CACHE_HOME/gview/dissasm or ~/.cache/gview/dissasm
-static std::filesystem::path GetDefaultUserCacheFolder()
-{
-#ifdef _WIN32
-    wchar_t* localAppData = nullptr;
-    size_t length         = 0;
-    std::filesystem::path folder;
-    if (_wdupenv_s(&localAppData, &length, L"LOCALAPPDATA") == 0 && localAppData && *localAppData)
-        folder = std::filesystem::path(localAppData) / "GView" / "DissasmCache";
-    free(localAppData);
-    return folder;
-#else
-    const char* xdgCache = getenv("XDG_CACHE_HOME");
-    if (xdgCache && *xdgCache)
-        return std::filesystem::path(xdgCache) / "gview" / "dissasm";
-    const char* home = getenv("HOME");
-    if (home && *home)
-        return std::filesystem::path(home) / ".cache" / "gview" / "dissasm";
-    return {};
-#endif
-}
-
-std::filesystem::path DissasmCache::GetCacheFilePath(
-      std::u16string_view fileLocation, bool cacheSameLocationAsAnalyzedFile, const std::filesystem::path& userCacheFolder)
-{
-    std::filesystem::path analysedFile = fileLocation;
-    const auto folder                  = cacheSameLocationAsAnalyzedFile ? std::filesystem::path{}
-                                                                         : (userCacheFolder.empty() ? GetDefaultUserCacheFolder() : userCacheFolder);
-    if (folder.empty()) {
-        // next to the analysed file (also when the user has no cache folder: a single file shared by every analysed file mixed them)
-        analysedFile += ".dissasm.cache";
-        return analysedFile;
-    }
-
-    // one file per analysed file: the file name and a hash (FNV-1a) of the full path, so files with the same name do not share it
-    uint64 hash = 14695981039346656037ull;
-    for (const char16 c : fileLocation) {
-        hash ^= static_cast<uint64>(c);
-        hash *= 1099511628211ull;
-    }
-    LocalString<32> suffix;
-    suffix.SetFormat(".%016llx.dissasm.cache", static_cast<unsigned long long>(hash));
-    auto path = folder / analysedFile.filename();
-    path += suffix.GetText();
-    return path;
-}
-
-bool DissasmCache::SaveCacheFile(std::u16string_view location)
+bool DissasmCache::WriteRecords(GView::App::FileCache& file) const
 {
     if (zonesData.empty())
         return false;
-    const std::filesystem::path filePath(location.begin(), location.end());
-    std::error_code ec;
-    if (filePath.has_parent_path())
-        std::filesystem::create_directories(filePath.parent_path(), ec); // the cache folder of the user may not exist yet
-
-    // a cache file that could not be loaded is kept (it may hold the annotations of another version of the analysed file)
-    if (keepBackupOnSave && std::filesystem::exists(filePath, ec)) {
-        auto backupPath = filePath;
-        backupPath += ".bak";
-        std::filesystem::copy_file(filePath, backupPath, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec)
-            return false; // never overwrite it without its copy
-        keepBackupOnSave = false;
+    file.Clear();
+    for (const auto& [name, entry] : zonesData) {
+        // a name that is not one of the view: a record of no zone kept from a crafted old cache file
+        if (name.size() > GView::App::FileCache::MAX_RECORD_NAME_SIZE || !std::all_of(name.begin(), name.end(), [](char c) { return c >= ' ' && c <= '~'; }))
+            continue;
+        if (!file.Set(name, BufferView(entry.data.get(), entry.size)))
+            return false;
     }
-
-    auto temporaryPath = filePath;
-    temporaryPath += ".tmp";
-    if (!cacheFile.Create(temporaryPath, true))
-        return false;
-    bool written            = true;
-    auto write              = [this, &written](const void* data, uint32 size) { written = written && (size == 0 || cacheFile.Write(data, size)); };
-    zonesData.erase(std::string(DISSASM_CACHE_VERSION_RECORD)); // written below, once
-    const uint32 zonesCount = (uint32) zonesData.size() + 1u;
-    uint32 entrySize;
-    write(&zonesCount, sizeof(zonesCount));
-
-    // the version record: a record as the others, the readers that do not know it ignore it
-    entrySize = static_cast<uint32>(DISSASM_CACHE_VERSION_RECORD.size());
-    write(&entrySize, sizeof(entrySize));
-    write(DISSASM_CACHE_VERSION_RECORD.data(), entrySize);
     const uint32 version = DISSASM_CACHE_VERSION;
-    entrySize            = sizeof(version);
-    write(&entrySize, sizeof(entrySize));
-    write(&version, sizeof(version));
+    return file.Set(DISSASM_CACHE_VERSION_RECORD, BufferView(&version, sizeof(version)));
+}
 
-    for (auto& [name, entry] : zonesData) {
-        entrySize = (uint32) name.size();
-        write(&entrySize, sizeof(entrySize));
-        write(name.data(), entrySize);
-
-        entrySize = entry.size;
-        write(&entrySize, sizeof(entrySize));
-        write(entry.data.get(), entry.size);
-    }
-    cacheFile.Close();
-    std::error_code renameError;
-    if (written)
-        std::filesystem::rename(temporaryPath, filePath, renameError); // replaces the previous cache file
-    if (!written || renameError) {
-        std::filesystem::remove(temporaryPath, ec);
+bool DissasmCache::ReadRecords(const GView::App::FileCache& file)
+{
+    const auto version = file.Get(DISSASM_CACHE_VERSION_RECORD);
+    if (version.GetLength() != sizeof(fileVersion))
         return false;
+    memcpy(&fileVersion, version.GetData(), sizeof(fileVersion));
+    if (fileVersion < DISSASM_CACHE_OLDEST_LOADABLE_VERSION || fileVersion > DISSASM_CACHE_VERSION)
+        return false;
+    const uint32 count = file.GetRecordsCount();
+    for (uint32 index = 0; index < count; index++) {
+        const auto name = file.GetRecordName(index);
+        if (name == DISSASM_CACHE_VERSION_RECORD)
+            continue; // not a zone record
+        const auto data = file.Get(name);
+        AddRegion(std::string(name), reinterpret_cast<const std::byte*>(data.GetData()), static_cast<uint32>(data.GetLength()));
     }
-    fileVersion = DISSASM_CACHE_VERSION;
     return true;
 }
 
-bool DissasmCache::LoadCacheFile(std::u16string_view location)
+DissasmCacheLoad GView::View::DissasmViewer::LoadDissasmCache(DissasmCache& cache, SettingsData& settings, Reference<GView::Object> obj, bool sameLocation)
 {
-    const std::filesystem::path filePath(location.begin(), location.end());
-    fileVersion       = 1; // the files written before the version record
-    const bool opened = cacheFile.OpenRead(filePath);
-    if (!opened)
-        return false;
-    const auto fileSize = cacheFile.GetSize();
-    if (fileSize == (uint64)-1)
-        return false;
-    if (fileSize == 0)
-        return true;
-    if (fileSize < sizeof(uint32) || fileSize > 0xFFFFFFFFull)
-        return false;
-    std::vector<uint8> buffer;
-    buffer.resize((uint32) fileSize);
-    const bool readOk = cacheFile.Read(reinterpret_cast<char*>(buffer.data()), (uint32) fileSize);
-    cacheFile.Close();
-    if (!readOk)
-        return false;
-
-    // the cache file is untrusted: every size is checked against the remaining bytes (in size_t, no wrap around)
-    const size_t bufferSize = buffer.size();
-    size_t offset           = 0;
-    uint32 zonesCount       = 0;
-    memcpy(&zonesCount, buffer.data() + offset, sizeof(zonesCount));
-    offset += sizeof(zonesCount);
-
-    while (offset < bufferSize) {
-        if (zonesCount-- == 0)
-            return false;
-        uint32 entrySize;
-        if (bufferSize - offset < sizeof(entrySize))
-            return false;
-        memcpy(&entrySize, buffer.data() + offset, sizeof(entrySize));
-        offset += sizeof(entrySize);
-        if (entrySize > bufferSize - offset)
-            return false;
-        const auto entryDataName = buffer.data() + offset;
-        offset += entrySize;
-        std::string_view entryName = { (const char*) entryDataName, entrySize };
-
-        if (bufferSize - offset < sizeof(entrySize))
-            return false;
-        memcpy(&entrySize, buffer.data() + offset, sizeof(entrySize));
-        offset += sizeof(entrySize);
-        if (entrySize > bufferSize - offset)
-            return false;
-        const auto entryData = buffer.data() + offset;
-        offset += entrySize;
-
-        if (entryName == DISSASM_CACHE_VERSION_RECORD) {
-            if (entrySize != sizeof(fileVersion))
-                return false;
-            memcpy(&fileVersion, entryData, sizeof(fileVersion));
-            continue; // not a zone record
-        }
-        auto newCacheEntry = DissasmCacheEntry{ std::make_unique<std::byte[]>(entrySize), entrySize };
-        memcpy(newCacheEntry.data.get(), entryData, entrySize);
-        zonesData.emplace(entryName, std::move(newCacheEntry));
+    GView::App::FileCache file;
+    // a change of the file outside of the zones keeps the annotations: ValidateCacheData checks the content of the zones
+    switch (GView::App::FileCacheAccess::Open(file, obj, DISSASM_CACHE_OWNER, true, sameLocation)) {
+    case GView::App::FileCacheStatus::Loaded:
+        break;
+    case GView::App::FileCacheStatus::NoRecords:
+        return DissasmCacheLoad::NoRecords;
+    case GView::App::FileCacheStatus::Rejected:
+        cache.keepBackupOnSave = true;
+        return DissasmCacheLoad::Failed;
+    default:
+        return DissasmCacheLoad::Failed;
     }
-    // a file written by a newer version may use a format this version does not know: it is not loaded (nor overwritten without a copy)
-    return fileVersion >= DISSASM_CACHE_OLDEST_LOADABLE_VERSION && fileVersion <= DISSASM_CACHE_VERSION;
+    if (!cache.ReadRecords(file) || !settings.ValidateCacheData(cache, obj)) {
+        cache.ClearCache();
+        // the next save replaces the records: they are kept in a copy instead of being lost
+        cache.keepBackupOnSave = true;
+        return DissasmCacheLoad::Failed;
+    }
+    cache.hasCache = true;
+    return DissasmCacheLoad::Loaded;
 }
 
 bool DisassemblyZone::ToBuffer(std::vector<std::byte>& buffer, Reference<GView::Object> obj, bool hashWholeZone) const
@@ -358,22 +245,19 @@ void Instance::LoadCacheData()
     // memory-only task content: no disk interaction at all (a stale cache could also belong to another file)
     if (GView::Security::Learning::Hooks::IsMemoryOnlyObject(obj))
         return;
-    const std::filesystem::path path = DissasmCache::GetCacheFilePath(obj->GetPath(), config.CacheSameLocationAsAnalyzedFile);
-    std::error_code ec;
-    const bool cacheFileExists = std::filesystem::exists(path, ec);
-    if (!cacheData.LoadCacheFile(path.u16string()) || !settings->ValidateCacheData(cacheData, obj)) {
-        cacheData.ClearCache(true);
-        // the next save replaces it: its annotations are kept in a copy instead of being lost
-        cacheData.keepBackupOnSave = cacheFileExists;
+    const bool sameLocation = GView::App::FileCacheAccess::GetSameLocation();
+    const auto loaded       = LoadDissasmCache(cacheData, *settings, obj, sameLocation);
+    if (loaded == DissasmCacheLoad::Failed)
         return;
-    }
-    cacheData.hasCache = true;
+    // compatibility: the file has only an old .dissasm.cache
+    if (loaded == DissasmCacheLoad::NoRecords && !LoadLegacyDissasmCache(cacheData, *settings, obj, sameLocation))
+        return;
     // the zones and the structures edited by the user, before any zone is analyzed; the records of the zones are under their edited offsets
     const auto edits = ApplyCachedUserEdits(*settings, cacheData, obj);
     if (edits.applied)
         RecomputeDissasmZones();
-    if (edits.rejected)
-        cacheData.keepBackupOnSave = true; // the next save does not have the edits: a copy of the file does
+    if (edits.rejected && loaded == DissasmCacheLoad::Loaded)
+        cacheData.keepBackupOnSave = true; // the next save does not have the edits: a copy of the file does (an old file is not changed)
     // the records keyed by the first line of the zone (old layout) are moved to the file offset key of their zone
     MigrateLegacyCodeZoneRecords(cacheData, settings->parseZones);
     replay->LoadFromCache(cacheData); // the replay journal of the file (one record for the file)
@@ -924,7 +808,7 @@ void Instance::SaveCacheData()
     }
 
     // everything is rebuilt below (a previous save of this session left its records, adding them again would fail)
-    cacheData.ClearCache(true);
+    cacheData.ClearCache();
     if (!settings->SaveToCache(cacheData, obj))
         return;
 
@@ -1009,8 +893,16 @@ void Instance::SaveCacheData()
         if (entry.data)
             cacheData.zonesData.try_emplace(name, std::move(entry));
 
-    const std::filesystem::path path = DissasmCache::GetCacheFilePath(obj->GetPath(), config.CacheSameLocationAsAnalyzedFile);
-    cacheData.SaveCacheFile(path.u16string());
+    GView::App::FileCache file;
+    file.Open(obj, DISSASM_CACHE_OWNER, true);
+    if (!cacheData.WriteRecords(file))
+        return;
+    if (cacheData.keepBackupOnSave)
+        file.KeepBackupOnSave();
+    if (!file.Save().ok)
+        return;
+    cacheData.keepBackupOnSave = false;
+    cacheData.fileVersion      = DISSASM_CACHE_VERSION;
 }
 
 bool SettingsData::SaveToCache(DissasmCache& cache, Reference<GView::Object> obj)

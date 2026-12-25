@@ -22,6 +22,7 @@ constexpr uint32 GENERIC_PLUGINS_CMDID = 40000000;
 constexpr uint32 GENERIC_PLUGINS_FRAME = 100;
 
 constexpr uint32 CACHE_SIZE_PROPERTY_ID = 1;
+constexpr uint32 CACHE_LOCATION_PROPERTY_ID = 2;
 
 struct GViewMenuCommand {
     std::string_view name;
@@ -197,6 +198,7 @@ bool Instance::LoadSettings()
     // base of the private temporary folder (e.g. a folder excluded from the antivirus); empty => system temporary directory
     const auto tempFolder = sect.GetValue("Config.TemporaryFolder").AsStringView().value_or(std::string_view());
     TemporaryFolderAccess::SetBaseFolder(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(tempFolder.data()), tempFolder.size())));
+    FileCacheAccess::SetSameLocation(FileCacheAccess::ReadSameLocation(*ini));
 
     // key bindings (must be applied before the menus and the first window are created)
     this->keyBindings.Load(*ini);
@@ -953,6 +955,10 @@ bool Instance::GetPropertyValue(uint32 propertyID, PropertyValue& value)
         value = this->defaultCacheSize;
         return true;
     }
+    if (propertyID == CACHE_LOCATION_PROPERTY_ID) {
+        value = FileCacheAccess::GetSameLocation();
+        return true;
+    }
     return false;
 }
 bool Instance::SetPropertyValue(uint32 propertyID, const PropertyValue& value, String& error)
@@ -964,6 +970,10 @@ bool Instance::SetPropertyValue(uint32 propertyID, const PropertyValue& value, S
             return false;
         }
         this->defaultCacheSize = newCacheSize;
+        return true;
+    }
+    if (propertyID == CACHE_LOCATION_PROPERTY_ID) {
+        FileCacheAccess::SetSameLocation(std::get<bool>(value));
         return true;
     }
     return true;
@@ -979,6 +989,7 @@ const vector<Property> Instance::GetPropertiesList()
 {
     std::vector<Property> properties = {
         { CACHE_SIZE_PROPERTY_ID, "Config", "CacheSize", PropertyType::UInt32 },
+        { CACHE_LOCATION_PROPERTY_ID, "Config", "CacheSameLocationAsAnalyzedFile", PropertyType::Boolean, true },
     };
 
     // keys are configured from the "Keyboard shortcuts" window (Help menu / F1)
