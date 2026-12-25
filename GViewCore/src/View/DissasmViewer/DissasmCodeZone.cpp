@@ -11024,6 +11024,12 @@ bool DissasmCodeZone::CollapseOrExtendZone(uint32 zoneLine, CollapseExpandType c
     return true;
 }
 
+bool DissasmCodeZone::HasCollapseButton(uint32 zoneLine, uint64 address, bool isCollapsed)
+{
+    const auto line = GetCurrentAsmLine(zoneLine, zoneObject, nullptr);
+    return line.shouldAddButton && line.isZoneCollapsed == isCollapsed && line.address == address;
+}
+
 bool DissasmCodeZone::RemoveCollapsibleZone(uint32 zoneLine)
 {
     const auto place = DisplayToExpanded(zoneLine);

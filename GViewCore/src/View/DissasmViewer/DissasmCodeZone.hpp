@@ -526,6 +526,8 @@ struct DissasmCodeZone : public ParseZone {
     // the innermost zone of the shown line `zoneLine` (the zone of a collapsed line); `difference` is the new size of the code zone (its
     // lines and the title); false when there is no zone or it already has the requested state
     bool CollapseOrExtendZone(uint32 zoneLine, CollapseExpandType collapse, int32& difference);
+    // the shown line is still the first line of a collapsible zone in this state, at this address (a button drawn before the lines moved)
+    bool HasCollapseButton(uint32 zoneLine, uint64 address, bool isCollapsed);
     // removes the innermost expanded zone of the shown line `zoneLine`
     bool RemoveCollapsibleZone(uint32 zoneLine);
 

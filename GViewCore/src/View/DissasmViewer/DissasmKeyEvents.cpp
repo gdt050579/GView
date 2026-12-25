@@ -277,10 +277,14 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
         }
     } else if (mpInfo.location == MouseLocation::Outside) {
         // the buttons of the zones and of the collapsible zones inside the code zones; they are placed on screen rows (1 for the initial
-        // empty line), the zones use absolute lines
+        // empty line). The view or the lines may have moved since they were drawn (a frame update runs before the click of the same event, a
+        // zone prepared in the paint moves the cursor): a button keeps its line in its zone, not the line that is on its row now
         for (const auto& btn : MyLine.buttons)
             if (btn.x == x && btn.y == y) {
-                ChangeZoneCollapseState(btn.zone, Cursor.startViewLine + static_cast<uint32>(btn.y - 1));
+                // the lines of the zone itself moved (its analysis ended): the button is not there any more, the next paint draws it again
+                if (btn.lineInZone >= 2u && !static_cast<DissasmCodeZone*>(btn.zone)->HasCollapseButton(btn.lineInZone - 2u, btn.lineAddress, btn.isCollapsed))
+                    return;
+                ChangeZoneCollapseState(btn.zone, btn.zone->startLineIndex + btn.lineInZone);
                 return;
             }
     }
