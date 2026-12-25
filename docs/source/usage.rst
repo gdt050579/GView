@@ -70,6 +70,19 @@ Tutorial
 The first run shows a short tutorial, available later in *Help > Tutorial*. *Help > Tutorial editor* makes your own; see
 :doc:`tutorial_editor`.
 
+Archives and other containers
+-----------------------------
+
+The container view lists the items of a file such as a ZIP archive or an ISO image as a tree. ``Enter`` opens the current
+item in a new window.
+
+For the formats that support it (ZIP for now) the space next to the icon describes the current item: its metadata (sizes,
+method, time, CRC, flags) and a preview of its first bytes, shown as text or as a hex dump. ``Shift+Tab`` moves from the tree to these areas
+and the arrow keys scroll them. The preview has at most 4096 bytes and is not available for encrypted items, or for the
+items of a ZIP archive that are neither stored nor deflated. The time and the CRC of a ZIP item come from its local header.
+On the root of the tree the properties of the container are shown instead. In a narrow window only the metadata is
+shown, and in a very narrow one only the properties of the container.
+
 Dependencies
 ------------
 
