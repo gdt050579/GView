@@ -82,7 +82,7 @@ bool Instance::SetPropertyValue(uint32 propertyID, const PropertyValue& value, S
         return true;
     case AlignPaddingConfig:
         config.AlignPadding = std::get<bool>(value);
-        RecomputeDissasmZones(); // the lines of the code zones change
+        ApplyAlignPadding(); // the lines of the code zones change
         return true;
     case CacheSameLocationAsAnalyzedFileConfig:
         config.CacheSameLocationAsAnalyzedFile = std::get<bool>(value);

@@ -11,7 +11,10 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <algorithm>
 #include <cassert>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 #include <fstream>
 
@@ -1328,27 +1331,153 @@ bool GView::View::DissasmViewer::RelayoutDissasmParseZones(std::vector<std::uniq
     return changed;
 }
 
+// what makes a zone the same zone in another layout: its type and its file offset; a gap text zone can start where an empty collapsible
+// zone does
+static std::tuple<DissasmParseZoneType, uint64, bool> GetParseZoneKey(const ParseZone& zone)
+{
+    switch (zone.zoneType) {
+    case DissasmParseZoneType::StructureParseZone:
+        return { zone.zoneType, static_cast<const DissasmParseStructureZone&>(zone).initialTextFileOffset, false };
+    case DissasmParseZoneType::DissasmCodeParseZone:
+        return { zone.zoneType, static_cast<const DissasmCodeZone&>(zone).zoneDetails.startingZonePoint, false };
+    default: {
+        const auto& data = static_cast<const CollapsibleAndTextZone&>(zone).data;
+        return { zone.zoneType, data.startingOffset, data.canBeCollapsed };
+    }
+    }
+}
+
+// the analysis of a zone is valid for the other details (the name is only shown)
+static bool HaveSameAnalysis(const DisassemblyZone& first, const DisassemblyZone& second)
+{
+    return first.startingZonePoint == second.startingZonePoint && first.size == second.size && first.entryPoint == second.entryPoint &&
+           first.language == second.language && first.isData == second.isData && first.isUninitialized == second.isUninitialized &&
+           first.virtualAddress == second.virtualAddress;
+}
+
+DissasmZonesUpdate GView::View::DissasmViewer::UpdateDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params)
+{
+    auto& zones   = settings.parseZones;
+    auto previous = std::move(zones);
+    BuildDissasmParseZones(settings, params);
+
+    DissasmZonesUpdate update;
+    update.newIndexes.assign(previous.size(), CursorState::NO_ZONE);
+    update.previousLines.reserve(previous.size());
+    std::map<std::tuple<DissasmParseZoneType, uint64, bool>, uint32> newZones;
+    uint32 newCodeZones = 0;
+    for (uint32 index = 0; index < static_cast<uint32>(zones.size()); index++) {
+        newZones.emplace(GetParseZoneKey(*zones[index]), index);
+        if (zones[index]->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
+            newCodeZones++;
+    }
+
+    for (size_t index = 0; index < previous.size(); index++) {
+        auto& oldZone = previous[index];
+        update.previousLines.push_back(oldZone->endingLineIndex - oldZone->startLineIndex);
+        const auto found = newZones.find(GetParseZoneKey(*oldZone));
+        if (found != newZones.end())
+            update.newIndexes[index] = found->second;
+
+        if (oldZone->zoneType != DissasmParseZoneType::DissasmCodeParseZone) {
+            // only their state is kept: the structure / the size can be another one now
+            if (found != newZones.end()) {
+                auto& zone            = zones[found->second];
+                zone->isCollapsed     = oldZone->isCollapsed;
+                zone->endingLineIndex = zone->startLineIndex + 1u + (zone->isCollapsed ? 0u : zone->extendedSize); // the text zones: see below
+            }
+            continue;
+        }
+        if (found != newZones.end()) {
+            auto& zone          = zones[found->second];
+            const auto& details = static_cast<const DissasmCodeZone&>(*zone).zoneDetails;
+            auto& oldDetails    = static_cast<DissasmCodeZone&>(*oldZone).zoneDetails;
+            if (HaveSameAnalysis(oldDetails, details)) {
+                oldDetails.name = details.name;
+                oldZone->zoneID = zone->zoneID;
+                zone            = std::move(oldZone); // with its lines
+                newCodeZones--;
+                continue;
+            }
+        }
+        update.removedCodeZones.push_back(std::move(oldZone));
+    }
+    update.hasNewCodeZones = newCodeZones > 0;
+
+    LinkCodeZones(zones);
+    RelayoutDissasmParseZones(zones, params.textSize); // the lines of the text zones, every zone after the previous one
+    return update;
+}
+
+CursorState DissasmZonesUpdate::MapCursorState(const CursorState& state, const std::vector<std::unique_ptr<ParseZone>>& zones) const
+{
+    if (state.zoneIndex >= newIndexes.size()) // NO_ZONE too
+        return state;
+    CursorState mapped = state;
+    mapped.zoneIndex   = newIndexes[state.zoneIndex];
+    if (mapped.zoneIndex != CursorState::NO_ZONE)
+        return mapped;
+
+    // the zone is gone: the last line of the closest zone before it or the first line of the closest one after it
+    uint32 before = CursorState::NO_ZONE;
+    for (uint32 index = state.zoneIndex; index > 0 && before == CursorState::NO_ZONE; index--)
+        before = newIndexes[index - 1];
+    uint32 after = CursorState::NO_ZONE;
+    for (size_t index = static_cast<size_t>(state.zoneIndex) + 1; index < newIndexes.size() && after == CursorState::NO_ZONE; index++)
+        after = newIndexes[index];
+    const bool closerToStart = state.lineInZone < previousLines[state.zoneIndex] / 2u;
+    if (before < zones.size() && (closerToStart || after >= zones.size())) {
+        const uint32 lines = zones[before]->endingLineIndex - zones[before]->startLineIndex;
+        mapped.zoneIndex   = before;
+        mapped.lineInZone  = lines > 0 ? lines - 1u : 0u;
+    } else {
+        mapped.zoneIndex  = after < zones.size() ? after : CursorState::NO_ZONE; // no zone is left: the first line
+        mapped.lineInZone = 0;
+    }
+    return mapped;
+}
+
 void Instance::RecomputeDissasmZones()
 {
-    // the zones are recreated below, the pointers kept for clearing their cached lines would dangle
-    asmData.zonesToClear.clear();
-    landingAfterScan.reset();
-    // the same for the zone of the cursor line numbers: they are computed again for the new zones
-    cursorLineNumbers.computed = false;
-    cursorLineNumbers.valid    = false;
-    cursorLineNumbers.zone     = nullptr;
-    cursorLineNumbers.numbers.clear();
+    const CursorState cursorState = SaveCursorState(); // with the lines of the previous layout
 
     DissasmZonesLayoutParams params{};
     params.textSize                        = Layout.textSize;
     params.fileSize                        = this->obj->GetData().GetSize();
     params.showFileContent                 = config.ShowFileContent;
     params.structuresInitialCollapsedState = Layout.structuresInitialCollapsedState;
-    BuildDissasmParseZones(*settings.get(), params);
-    dataZonesLinked = false; // new zones: their data zones are linked again once prepared
+    // it owns the code zones that are gone until the end of this function: the pointers to them are dropped below
+    const auto update = UpdateDissasmParseZones(*settings.get(), params);
 
-    if (!settings->parseZones.empty())
-        UpdateLayoutTotalLines();
+    // the zones moved: their cached lines are prepared again when they are drawn, and they are added again then
+    for (const auto& codeZone : asmData.zonesToClear)
+        codeZone->asmPreCacheData.Clear();
+    asmData.zonesToClear.clear();
+    // the buttons of the last paint have the zones of the previous layout: a click before the next paint must not reach them
+    MyLine.buttons.clear();
+    const auto isRemoved = [&update](const DissasmCodeZone* zone) {
+        return std::any_of(update.removedCodeZones.begin(), update.removedCodeZones.end(), [zone](const auto& removed) { return removed.get() == zone; });
+    };
+    if (landingAfterScan.has_value() && isRemoved(landingAfterScan->zone))
+        landingAfterScan.reset();
+    if (aiNaming.zone && isRemoved(aiNaming.zone))
+        StopAINaming();
+    cursorLineNumbers.computed = false;
+    cursorLineNumbers.valid    = false;
+    cursorLineNumbers.zone     = nullptr;
+    cursorLineNumbers.numbers.clear();
+    drawnLinesGeneration++;
+    navigationBandKey = 0;
+    if (update.hasNewCodeZones)
+        dataZonesLinked = false; // the data zones are linked again once the new zones are prepared
+
+    UpdateLayoutTotalLines();
+    selection.Clear(); // the selections are kept as lines
+    // the places kept by the index of their zone
+    jumps_holder.ForEach([&](CursorState& state) { state = update.MapCursorState(state, settings->parseZones); });
+    if (pendingResumePlace.has_value())
+        pendingResumePlace = update.MapCursorState(*pendingResumePlace, settings->parseZones);
+    RestoreCursorState(update.MapCursorState(cursorState, settings->parseZones)); // clamped to the new lines
 }
 
 uint64 Instance::GetZonesMaxSize() const
@@ -1365,7 +1494,7 @@ uint64 Instance::GetZonesMaxSize() const
 void Instance::UpdateLayoutTotalLines()
 {
     // TODO: check if +1 or not
-    Layout.totalLinesSize = settings->parseZones[settings->parseZones.size() - 1]->endingLineIndex - 1;
+    Layout.totalLinesSize = settings->parseZones.empty() ? 0u : settings->parseZones.back()->endingLineIndex - 1u;
 }
 
 bool Instance::ProcessSelectedDataToPrintable(UnicodeStringBuilder& usb)

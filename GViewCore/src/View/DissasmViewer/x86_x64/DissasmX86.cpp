@@ -3798,6 +3798,66 @@ bool Instance::ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAd
     return true;
 }
 
+void Instance::ApplyAlignPadding()
+{
+    // only the instruction lines depend on it; a zone that was never prepared takes the new value when it is
+    std::vector<DissasmCodeZone*> zones;
+    for (const auto& parseZone : settings->parseZones) {
+        if (parseZone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+            continue;
+        const auto zone = static_cast<DissasmCodeZone*>(parseZone.get());
+        if (zone->isInit && !zone->zoneDetails.isData && DissasmCodeZone::IsNativeCodeLanguage(zone->zoneDetails.language) &&
+            (zone->paddingAlignmentBase != DISSASM_NO_PADDING_ALIGNMENT) != config.AlignPadding)
+            zones.push_back(zone);
+    }
+    if (zones.empty())
+        return;
+    // a scan that did not end holds back annotations (the ones of the cache, or of the previous analysis): it ends first
+    for (auto* zone : zones)
+        if (zone->IsDeepScanPending()) {
+            zone->ContinueDeepScan(std::chrono::steady_clock::time_point::max());
+            EndDeepScan(zone, false);
+        }
+
+    // the cursor and the jumps history stay on their instructions / labels
+    using Place             = std::optional<std::pair<DissasmCodeZone*, DissasmCommentAnchor>>;
+    CursorState cursorState = SaveCursorState();
+    const Place cursorPlace = ResolvePlace(cursorState);
+    std::vector<Place> historyPlaces;
+    jumps_holder.ForEach([&](CursorState& state) { historyPlaces.push_back(ResolvePlace(state)); });
+    selection.Clear();
+    landingAfterScan.reset();
+
+    DissasmReplaySuspendScope suspendRecording(replay.get()); // a display option: not an edit of the user
+    for (auto* zone : zones)
+        if (zone->CanReachAsmLines())
+            ReanalyzeZone(zone, std::nullopt, true);
+
+    const auto moveToPlace = [this](CursorState& state, const Place& place) {
+        if (!place.has_value() || place->first->IsDeepScanPending() || place->first->cachedCodeOffsets.empty())
+            return;
+        const auto& [zone, anchor] = place.value();
+        auto expandedLine          = zone->GetExpandedLineOfAnchor(anchor);
+        if (!expandedLine.has_value() && zone->asmLinesCount > 0) {
+            // no line starts there any more (a padding instruction inside an align line): the line that contains it
+            uint32 instructionIndex = 0;
+            if (cs_insn* insn = GetCurrentInstructionByOffset(zone->cachedCodeOffsets[0].offset + anchor.address, zone, obj, instructionIndex)) {
+                cs_free(insn, 1);
+                expandedLine = zone->InstructionIndexToExpanded(std::min(instructionIndex, zone->asmLinesCount - 1u));
+            }
+        }
+        if (expandedLine.has_value())
+            state.lineInZone = 2u + zone->ExpandedToDisplay(expandedLine.value()); // +1 for the title, +1 for the columns header
+    };
+    size_t historyIndex = 0;
+    jumps_holder.ForEach([&](CursorState& state) { moveToPlace(state, historyPlaces[historyIndex++]); });
+    moveToPlace(cursorState, cursorPlace);
+    RestoreCursorState(cursorState);
+    // a big zone has its labels when its scan ends: the cursor goes back to its place then (EndDeepScan)
+    if (cursorPlace.has_value() && cursorPlace->first->pendingReanalysis)
+        cursorPlace->first->pendingReanalysisAddress = cursorPlace->second.address;
+}
+
 void Instance::RefreshDataZones()
 {
     for (const auto& parseZone : settings->parseZones) {
