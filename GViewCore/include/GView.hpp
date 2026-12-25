@@ -2024,6 +2024,11 @@ namespace View
 
         enum class VariableType : uint32 { UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, AsciiZ, Utf16Z, Utf32Z };
 
+        // how the fields of a structure are aligned (AddType): the value is the largest alignment of a field. Packed: every field starts right
+        // after the previous one; PackN: #pragma pack(N); Natural: every field is aligned to its own size, as C does without a pragma. The
+        // other values are not valid
+        enum class StructureAlignment : uint32 { Packed = 1, Pack2 = 2, Pack4 = 4, Pack8 = 8, Pack16 = 16, Natural = 0xFFFFFFFF };
+
         enum class MemoryMappingType { FunctionMapping, TextMapping };
         // a field of a structure of the data (AddDataField): a value, a pointer (a VA), an RVA (the image base plus the value), a 32 bit
         // offset from the field itself (the relative method lists of Objective-C), a C string
@@ -2218,6 +2223,19 @@ namespace View
              * @returns The id of the new data type generated or TypeIDError if there are errors.
              */
             TypeID AddType(std::string_view name, std::string_view definition);
+            /**
+             * Add a new data type whose fields are aligned as a C compiler does it: a field starts at a multiple of min(its own alignment,
+             * `alignment`) counted from the start of the structure (not of the file), the size of the structure is padded to a multiple of its
+             * largest field alignment. A string is aligned to its code unit, the fields after it from its real end. The padding is not shown.
+             * The version without an alignment is packed. Example: "UInt8 a;UInt32 b;" with StructureAlignment::Natural has b at 4 and 8 bytes.
+             *
+             * @param[in] name Name of the new type
+             * @param[in] definition The same statements as above, checked strictly: the last semicolon can not be missing, the names are made of
+             * letters, digits and _. The blanks between the statements are ignored
+             * @param[in] alignment Packed, Natural or PackN (a power of two up to 16)
+             * @returns The id of the new data type generated or TypeIDError if there are errors (an invalid alignment too).
+             */
+            TypeID AddType(std::string_view name, std::string_view definition, StructureAlignment alignment);
             void SetOffsetTranslationList(std::initializer_list<std::string_view> list, Reference<BufferViewer::OffsetTranslateInterface> cbk);
 
             // structure view

@@ -190,13 +190,21 @@ namespace View
             uint32 height{ 0 };
 
             std::vector<DissasmStructureType> internalTypes{};
+            // UserDefined: the rule its own fields are placed by (a structure inside another one keeps its rule)
+            StructureAlignment alignment{ StructureAlignment::Packed };
+
             // lines of the type when it is expanded: its own line and the ones of its fields / cells
             uint32 GetExpandedSize() const;
-            // bytes of the file covered by the type, the fields one after another as they are drawn (no padding), saturated. The size of a
-            // string depends on the data, the type alone can not tell it: a string counts as 0 here, a type with strings gives only the
-            // bytes of its other fields (HasDataDependentSize). The real size comes from BuildStructureLines
+            // bytes of the file covered by the type, with the padding of its alignment, saturated. The size of a string depends on the data,
+            // the type alone can not tell it: a string counts as 0 here, a type with strings gives only the bytes of its other fields
+            // (HasDataDependentSize). The real size comes from BuildStructureLines
             uint64 GetByteSize() const;
             bool HasDataDependentSize() const;
+            // the alignment of the type, at least 1: a primitive - its size, a string - its code unit, an array - its cell, a structure - the
+            // largest one of its fields
+            uint32 GetAlignment() const;
+            // the alignment of a field of this structure: the one of its type, limited by the rule of the structure
+            uint32 GetFieldAlignment(const DissasmStructureType& field) const;
 
             DissasmStructureType() = default;
             DissasmStructureType(InternalDissasmType primary, std::string_view name, uint32 secondary = 0, uint32 width = 0, uint32 height = 0)
@@ -259,6 +267,9 @@ namespace View
         std::string FormatStructureString(const DissasmStructureLine& line, Reference<GView::Object> obj, uint32 maxCharacters);
         // the line of an array: its dimensions, its name and a note when it has more cells than the expanded ones
         std::string FormatArrayTitle(const DissasmStructureType& type);
+        // the definition SettingsData::ParseStructureDefinition reads back as the same fields ("UInt32 x;UInt8 m[2][3];"), without the name and
+        // the alignment of the structure; empty for a type that can not be written as a definition
+        std::string FormatStructureDefinition(const DissasmStructureType& type);
         // adds the lines of the type placed at `offset`; returns the end (exclusive) of its bytes, saturated
         uint64 BuildStructureLines(
               const DissasmStructureType& type, uint64 offset, Reference<GView::Object> obj, std::vector<DissasmStructureLine>& lines, uint32 level = 0);
@@ -817,6 +828,11 @@ namespace View
             std::string_view KeepStructureName(std::string_view name);
             // the rows and the cells of an array that has its type, width and height set, up to DISSASM_MAX_ARRAY_LINES
             void BuildArrayCells(DissasmStructureType& array, const DissasmStructureType& cell);
+            // reads and checks a definition without registering the type; on failure `error` tells the field and what is wrong with it. The
+            // names of the type live as long as the settings
+            std::optional<DissasmStructureType> ParseStructureDefinition(
+                  std::string_view structureName, std::string_view definition, StructureAlignment alignment, std::string& error);
+            TypeID RegisterStructureType(DissasmStructureType type);
 
             bool SaveToCache(DissasmCache& cache, Reference<GView::Object> obj);
             bool ValidateCacheData(DissasmCache& cache, Reference<GView::Object> obj);

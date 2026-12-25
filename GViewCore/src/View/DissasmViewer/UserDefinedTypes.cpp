@@ -1,6 +1,7 @@
 #include "DissasmViewer.hpp"
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 
 using namespace GView::View::DissasmViewer;
 using namespace AppCUI::Input;
@@ -124,6 +125,186 @@ TypeID Settings::AddType(std::string_view name, std::string_view definition)
     return availableValue++;
 }
 
+TypeID Settings::AddType(std::string_view name, std::string_view definition, StructureAlignment alignment)
+{
+    std::string error;
+    auto type = INTERNAL_SETTINGS->ParseStructureDefinition(name, definition, alignment, error);
+    return type.has_value() ? INTERNAL_SETTINGS->RegisterStructureType(std::move(*type)) : TypeIDError;
+}
+
+TypeID SettingsData::RegisterStructureType(DissasmStructureType type)
+{
+    userDesignedTypes[availableID] = std::move(type);
+    return availableID++;
+}
+
+static bool IsValidStructureAlignment(StructureAlignment alignment)
+{
+    switch (alignment) {
+    case StructureAlignment::Packed:
+    case StructureAlignment::Pack2:
+    case StructureAlignment::Pack4:
+    case StructureAlignment::Pack8:
+    case StructureAlignment::Pack16:
+    case StructureAlignment::Natural:
+        return true;
+    default:
+        return false; // any number can come from a plugin
+    }
+}
+
+static constexpr std::string_view DEFINITION_BLANKS = " \t\r\n";
+
+static std::string_view TrimBlanks(std::string_view text)
+{
+    const size_t first = text.find_first_not_of(DEFINITION_BLANKS);
+    if (first == std::string_view::npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(DEFINITION_BLANKS) - first + 1);
+}
+
+// a part of a definition inside an error text: on one line, not too long
+static std::string QuoteDefinitionText(std::string_view text)
+{
+    constexpr size_t MAX_SIZE = 40;
+    std::string result        = "\"";
+    for (const char c : text.substr(0, MAX_SIZE))
+        result += c >= 0x20 && c < 0x7F ? c : ' ';
+    return result + (text.size() > MAX_SIZE ? "...\"" : "\"");
+}
+
+// a decimal or a 0x number
+static std::optional<uint32> ParseArraySize(std::string_view text)
+{
+    const bool isHex = text.starts_with("0x") || text.starts_with("0X");
+    if (isHex)
+        text.remove_prefix(2);
+    uint32 value      = 0;
+    const char* end   = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value, isHex ? 16 : 10);
+    if (result.ec != std::errc() || result.ptr != end)
+        return std::nullopt;
+    return value;
+}
+
+// "Type name", "Type name[cells]" or "Type name[rows][cells]": returns what is wrong, empty when the field is valid. The name is a part of
+// the statement, the cells of an array are not built
+static std::string ParseStructureField(std::string_view statement, DissasmStructureType& field)
+{
+    if (statement.empty())
+        return "it is empty";
+    const std::string_view typeName = statement.substr(0, statement.find_first_of(DEFINITION_BLANKS));
+    const auto it                   = types.find(typeName);
+    if (it == types.end() || it->second > InternalDissasmType::Utf32Z)
+        return "unknown type " + QuoteDefinitionText(typeName);
+    field.primaryType = it->second;
+
+    std::string_view rest = TrimBlanks(statement.substr(typeName.size()));
+    const auto isDigit    = [](char c) { return c >= '0' && c <= '9'; };
+    size_t nameSize       = 0;
+    while (nameSize < rest.size()) {
+        const char c = rest[nameSize];
+        if (!isDigit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && c != '_')
+            break;
+        nameSize++;
+    }
+    if (rest.empty() || rest.front() == '[')
+        return "the name is missing";
+    if (nameSize == 0 || isDigit(rest.front()))
+        return "invalid name " + QuoteDefinitionText(rest);
+    field.name = rest.substr(0, nameSize);
+
+    uint32 dimensions = 0;
+    for (rest = TrimBlanks(rest.substr(nameSize)); !rest.empty(); rest = TrimBlanks(rest)) {
+        if (rest.front() != '[')
+            return "unexpected text " + QuoteDefinitionText(rest) + " (a ; may be missing before it)";
+        const size_t close = rest.find(']');
+        if (close == std::string_view::npos)
+            return "a ] is missing";
+        const std::string_view sizeText = TrimBlanks(rest.substr(1, close - 1));
+        const auto size                 = ParseArraySize(sizeText);
+        if (!size.has_value())
+            return "invalid array size " + QuoteDefinitionText(sizeText);
+        rest.remove_prefix(close + 1);
+
+        dimensions++;
+        if (dimensions == 1) {
+            field.secondaryType = static_cast<uint32>(field.primaryType);
+            field.primaryType   = InternalDissasmType::UnidimnsionalArray;
+        } else if (dimensions == 2) { // as in C: name[height][width]
+            field.primaryType = InternalDissasmType::BidimensionalArray;
+            field.height      = field.width;
+        } else {
+            return "an array has at most two dimensions";
+        }
+        field.width = *size;
+    }
+    return {};
+}
+
+std::optional<DissasmStructureType> SettingsData::ParseStructureDefinition(
+      std::string_view structureName, std::string_view definition, StructureAlignment alignment, std::string& error)
+{
+    error.clear();
+    if (!IsValidStructureAlignment(alignment)) {
+        error = "invalid alignment " + std::to_string(static_cast<uint32>(alignment)) + ": it is a power of two up to 16 or the natural one";
+        return std::nullopt;
+    }
+
+    DissasmStructureType result{ InternalDissasmType::UserDefined, {} };
+    result.alignment = alignment;
+    for (std::string_view rest = TrimBlanks(definition); !rest.empty(); rest = TrimBlanks(rest)) {
+        const size_t end                 = rest.find(';');
+        const std::string_view statement = TrimBlanks(rest.substr(0, end));
+        auto& field                      = result.internalTypes.emplace_back();
+        std::string problem              = ParseStructureField(statement, field);
+        if (problem.empty() && end == std::string_view::npos)
+            problem = "the ; after it is missing";
+        if (!problem.empty()) {
+            error = "field " + std::to_string(result.internalTypes.size()) + " " + QuoteDefinitionText(statement) + ": " + problem;
+            return std::nullopt;
+        }
+        rest.remove_prefix(end + 1);
+    }
+    if (result.internalTypes.empty()) {
+        error = "the structure has no fields";
+        return std::nullopt;
+    }
+
+    // only a valid definition leaves something in the settings
+    result.name = KeepStructureName(structureName);
+    for (auto& field : result.internalTypes) {
+        field.name = KeepStructureName(field.name);
+        if (field.primaryType == InternalDissasmType::UnidimnsionalArray || field.primaryType == InternalDissasmType::BidimensionalArray)
+            BuildArrayCells(field, DissasmStructureType{ static_cast<InternalDissasmType>(field.secondaryType), {} });
+    }
+    return result;
+}
+
+std::string GView::View::DissasmViewer::FormatStructureDefinition(const DissasmStructureType& type)
+{
+    if (type.primaryType != InternalDissasmType::UserDefined)
+        return {};
+    std::string result;
+    for (const auto& field : type.internalTypes) {
+        const bool hasRows = field.primaryType == InternalDissasmType::BidimensionalArray;
+        const bool isArray = hasRows || field.primaryType == InternalDissasmType::UnidimnsionalArray;
+        const auto cell    = isArray ? static_cast<InternalDissasmType>(field.secondaryType) : field.primaryType;
+        const auto it      = std::find_if(types.begin(), types.end(), [cell](const auto& entry) { return entry.second == cell; });
+        if (it == types.end() || cell > InternalDissasmType::Utf32Z)
+            return {};
+        result += it->first;
+        result += ' ';
+        result += field.name;
+        if (hasRows)
+            result += "[" + std::to_string(field.height) + "]";
+        if (isArray)
+            result += "[" + std::to_string(field.width) + "]";
+        result += ';';
+    }
+    return result;
+}
+
 std::string_view SettingsData::KeepStructureName(std::string_view structureName)
 {
     return structureNames.emplace_back(structureName);
@@ -180,6 +361,50 @@ static uint64 SaturatedMultiply(uint64 a, uint64 b)
     return a != 0 && b > UINT64_MAX / a ? UINT64_MAX : a * b;
 }
 
+// The layout of a structure, the one of the C compilers:
+// - a primitive is aligned to its size, a string to its code unit, an array as its cell, a structure as its most aligned field;
+// - a field starts at the next multiple of min(its alignment, the limit of the structure); the limit is 1 for a packed structure and there is
+//   none for the natural alignment. A structure inside another one keeps the layout given by its own limit;
+// - the size of a structure is padded to a multiple of its alignment, the cells of an array follow one another without other padding.
+// The offsets are counted from the start of the structure: one placed at an odd file offset has the same layout.
+// The fields after a string are aligned from its real end; the size of a structure with strings is padded from its real end too.
+
+// the next multiple of `alignment` (at least 1) counted from `start`, saturated
+static uint64 AlignOffset(uint64 start, uint64 offset, uint32 alignment)
+{
+    const uint64 remainder = (offset - start) % alignment;
+    return remainder == 0 ? offset : SaturatedAdd(offset, alignment - remainder);
+}
+
+static uint32 GetSimpleTypeAlignment(InternalDissasmType type)
+{
+    if (type <= InternalDissasmType::Int64)
+        return static_cast<uint32>(GetPrimitiveTypeByteSize(static_cast<uint32>(type)));
+    return std::max<uint32>(GetStringUnitSize(type), 1u);
+}
+
+uint32 DissasmStructureType::GetAlignment() const
+{
+    switch (primaryType) {
+    case InternalDissasmType::UnidimnsionalArray:
+    case InternalDissasmType::BidimensionalArray:
+        return internalTypes.empty() ? GetSimpleTypeAlignment(static_cast<InternalDissasmType>(secondaryType)) : internalTypes.front().GetAlignment();
+    case InternalDissasmType::UserDefined: {
+        uint32 result = 1;
+        for (const auto& field : internalTypes)
+            result = std::max<uint32>(result, GetFieldAlignment(field));
+        return result;
+    }
+    default:
+        return GetSimpleTypeAlignment(primaryType);
+    }
+}
+
+uint32 DissasmStructureType::GetFieldAlignment(const DissasmStructureType& field) const
+{
+    return std::max<uint32>(std::min<uint32>(field.GetAlignment(), static_cast<uint32>(alignment)), 1u);
+}
+
 uint64 DissasmStructureType::GetByteSize() const
 {
     switch (primaryType)
@@ -208,8 +433,8 @@ uint64 DissasmStructureType::GetByteSize() const
 
     uint64 result = 0;
     for (const auto& child : this->internalTypes)
-        result = SaturatedAdd(result, child.GetByteSize());
-    return result;
+        result = SaturatedAdd(AlignOffset(0, result, GetFieldAlignment(child)), child.GetByteSize());
+    return AlignOffset(0, result, GetAlignment());
 }
 
 bool DissasmStructureType::HasDataDependentSize() const
@@ -377,10 +602,16 @@ uint64 GView::View::DissasmViewer::BuildStructureLines(
         return SaturatedAdd(offset, line.string.size);
     }
 
-    uint64 end = offset;
-    for (const auto& child : type.internalTypes)
+    const bool isStructure = type.primaryType == InternalDissasmType::UserDefined;
+    uint64 end             = offset;
+    for (const auto& child : type.internalTypes) {
+        if (isStructure) // the cells of an array need no alignment: the size of a cell is already padded
+            end = AlignOffset(offset, end, type.GetFieldAlignment(child));
         end = BuildStructureLines(child, end, obj, lines, level + 1);
+    }
     // the cells that are not expanded are a part of the array too. When their size depends on the data it is not known (finding it would
     // read an unbounded part of the file): what follows such an array is placed after its last expanded cell
-    return type.HasDataDependentSize() ? end : SaturatedAdd(offset, type.GetByteSize());
+    if (!type.HasDataDependentSize())
+        return SaturatedAdd(offset, type.GetByteSize());
+    return isStructure ? AlignOffset(offset, end, type.GetAlignment()) : end;
 }
