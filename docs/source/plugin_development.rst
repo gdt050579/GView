@@ -89,7 +89,10 @@ viewers and their settings classes:
 * **GridViewer** — Tabular data (CSV, etc.). Settings:
   ``GView::View::GridViewer::Settings``
 * **DissasmViewer** — Disassembly (Capstone) with type annotations. Settings:
-  ``GView::View::DissasmViewer::Settings``
+  ``GView::View::DissasmViewer::Settings``. ``AddType(name, definition)`` declares a packed structure
+  (``"UInt8 a;UInt32 b;"``); a third argument aligns its fields as a C compiler does:
+  ``StructureAlignment::Natural``, or ``Pack2`` ... ``Pack16`` for ``#pragma pack(N)``. The offsets are aligned from
+  the start of the structure and the padding is not shown.
 * **ContainerViewer** — Tree view for archives / container content. Settings:
   ``GView::View::ContainerViewer::Settings``
 
