@@ -355,7 +355,7 @@ bool Instance::NeedsWholeAnalysis(uint32 commandId)
         return false;
     // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
     // what they need themselves (GoTo: ResolveGoToText, Find: RunSearch, Save work: BuildWorkDocumentText)
-    const bool ownCommand = (commandId >= COMMAND_ADD_NEW_TYPE && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
+    const bool ownCommand = (commandId >= COMMAND_ADD_SHOW_FILE_CONTENT && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
                             commandId <= static_cast<uint32>(RIGHT_CLICK_CODE_ZONE_MERGE) ||
                             (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_ADD_ZONE);
     if (!ownCommand)
@@ -722,9 +722,6 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         if (!frameUpdatesSeen || NeedsWholeAnalysis(static_cast<uint32>(ID)))
             FinishDeepScans(); // the commands that use the analysis (labels, cross references, the cache, the export)
         switch (ID) {
-        case COMMAND_ADD_NEW_TYPE:
-            Dialogs::MessageBox::ShowNotification("Info", "OK!");
-            return true;
         case COMMAND_ADD_SHOW_FILE_CONTENT:
             config.ShowFileContent = !config.ShowFileContent;
             this->RecomputeDissasmZones();
@@ -797,6 +794,15 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         // case RIGHT_CLICK_MENU_CMD_NEW_COLLAPSE_ZONE:
         //     AddNewCollapsibleTextZone();
         //     return true;
+        case RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE:
+            NewStructure();
+            return true;
+        case RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE:
+            EditStructure();
+            return true;
+        case RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE:
+            DeleteStructure();
+            return true;
         case RIGHT_CLICK_ADD_COMMENT:
             AddComment();
             return true;

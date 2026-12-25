@@ -4,7 +4,6 @@
 #include <array>
 
 using AppCUI::uint32;
-constexpr uint32 COMMAND_ADD_NEW_TYPE           = 100;
 constexpr uint32 COMMAND_ADD_SHOW_FILE_CONTENT  = 101;
 constexpr uint32 COMMAND_EXPORT_ASM_FILE        = 102;
 constexpr uint32 COMMAND_JUMP_BACK              = 103;
@@ -79,7 +78,6 @@ constexpr uint32 COMMAND_NAV_OPEN         = 0xC00D;
 constexpr uint32 COMMAND_NAV_ADD_ZONE     = 0xC00E;
 
 using AppCUI::int32;
-// TODO: reenable
 constexpr int32 RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE    = 0;
 constexpr int32 RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE   = 1;
 constexpr int32 RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE = 2;
@@ -110,9 +108,6 @@ struct RightClickCommand {
 };
 
 inline RightClickCommand RIGHT_CLICK_MENU_COMMANDS[] = {
-    /*{ RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE, "New structure" },
-    { RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE, "Edit structure" },
-    { RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE, "Delete structure" },*/
     { RIGHT_CLICK_CLEAR_SELECTION, "Clear selections" },
 };
 
@@ -123,6 +118,10 @@ struct RightClickSubMenus {
 };
 
 const RightClickSubMenus RIGHT_CLICK_SUB_MENUS_COMMANDS[] = {
+    { "Structure",
+      { { RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE, "New structure" },
+        { RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE, "Edit structure" },
+        { RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE, "Delete structure" } } },
     { "CollapsibleZone",
       { { RIGHT_CLICK_MENU_CMD_NEW_COLLAPSE_ZONE, "Add collapse zone" },
         { RIGHT_CLICK_DISSASM_REMOVE_COLLAPSE_ZONE, "Remove collapse zone" },
@@ -196,9 +195,7 @@ namespace View
             DissasmColors ConfigColors;
             uint32 ThemeVersion = 0; // incremented on every theme switch (OnThemeChanged): the views compare it when they paint
 
-            // TODO: reenable when the functionality is implemented
             //  Command Bar keys
-            // inline static DissasmCommand AddNewTypeCommand            = { Input::Key::F6, "AddNewType", "Add new data type", COMMAND_ADD_NEW_TYPE };
             inline static KeyboardControl ShowOnlyDissasmCommand = {
                 Input::Key::F3, "ShowOnlyDissasm", "Show only the dissasm code", COMMAND_SHOW_ONLY_DISSASM
             };
@@ -319,7 +316,7 @@ namespace View
             };
 
             inline static std::array<std::reference_wrapper<KeyboardControl>, 24> CommandBarCommands = {
-                /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
+                ChangeAddressModeCommand,
                 GoToAddressCommand,
                 FindCommand,
                 ToggleKeyProfileCommand,
@@ -489,7 +486,7 @@ namespace View
             inline static Input::KeyMap Map;
 
             inline static std::array<std::reference_wrapper<KeyboardControl>, 39> AllKeyboardCommands = {
-                /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
+                ChangeAddressModeCommand,
                 ExportAnnotationsCommand,
                 ImportAnnotationsCommand,
                 CreateSignaturesCommand,

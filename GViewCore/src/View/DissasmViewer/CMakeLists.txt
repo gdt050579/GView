@@ -38,6 +38,11 @@ target_sources(
 	DissasmZoneEdit.cpp
 	DissasmZoneEditDialog.hpp
 	DissasmZoneEditDialog.cpp
+	DissasmZoneRanges.hpp
+	DissasmStructureEdit.hpp
+	DissasmStructureEdit.cpp
+	DissasmStructureEditDialog.hpp
+	DissasmStructureEditDialog.cpp
 	DissasmSignatures.hpp
 	DissasmSignatures.cpp
 	DissasmApiPrototypes.cpp
@@ -93,3 +98,4 @@ add_testing_sources(GViewCore tests_dissasm_upx.cpp)
 add_testing_sources(GViewCore tests_dissasm_structures.cpp)
 add_testing_sources(GViewCore tests_dissasm_user_labels.cpp)
 add_testing_sources(GViewCore tests_dissasm_zone_edit.cpp)
+add_testing_sources(GViewCore tests_dissasm_structure_edit.cpp)

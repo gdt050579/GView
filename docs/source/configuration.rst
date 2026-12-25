@@ -113,6 +113,28 @@ the cursor starts the second zone.
 * Both are saved in the cache of the file, can not be undone with the undo key and are not available in the read-only windows
   and in the window of a task.
 
+Structures
+----------
+
+The *Structure* entries of the right-click menu of the disassembly view place a structure over the bytes of the file, change it or
+delete it.
+
+* *New structure* starts from the byte under the cursor in the file content (``Ctrl+F9`` shows it), or from the first byte after the
+  structure of the cursor. The offset (a hexadecimal file offset) can be changed in the dialog. *Edit structure* and *Delete
+  structure* need the cursor on a structure.
+* The definition is a list of fields, each one with a ``;`` after it: ``UInt32 size;UInt16 ids[4];UInt8 key[2][8];AsciiZ name;``. The
+  types are ``UInt8``, ``UInt16``, ``UInt32``, ``UInt64``, ``Int8``, ``Int16``, ``Int32``, ``Int64`` and the zero terminated strings
+  ``AsciiZ``, ``Utf16Z``, ``Utf32Z``. An array has one or two dimensions, ``name[rows][cells]``; a size is decimal or ``0x`` hexadecimal.
+* The alignment places the fields as a C compiler does: packed (no padding), at most 2, 4, 8 or 16 bytes (``#pragma pack``), or the
+  natural alignment of each type.
+* A structure must be inside the file and can not overlap a zone or another structure. A name has at most 255 printable ASCII
+  characters, a definition at most 4096 characters and 256 fields; a file has at most 1024 edited structures, with 65536 lines (fields
+  and array cells) all together.
+* The structures of the file type (the DOS header of a PE) can be edited and deleted too. *Restore* in the *Edit structure* dialog
+  brings back the original one; after it was deleted, *Restore* in the *New structure* dialog does it, for the offset written there.
+* The names, definitions, alignments and offsets, and the deleted structures of the file type, are saved in the cache of the file. The
+  changes can not be undone with the undo key. They are not available in the read-only windows of Learning and Evaluation Mode.
+
 Temporary folder
 ----------------
 

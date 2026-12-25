@@ -220,6 +220,14 @@ namespace View
             }
         };
 
+        // a structure placed, changed or deleted by the user at a file offset (DissasmStructureEdit.hpp)
+        struct DissasmStructureEdit {
+            std::optional<DissasmStructureType> original;  // the one of the plugin; none: the plugin placed nothing there
+            uint64 originalSize = 0;                       // the bytes it covers, with its strings
+            std::optional<DissasmStructureType> structure; // the one of the user; none: the structure of the plugin is deleted
+            uint64 size = 0;
+        };
+
         enum class DissasmParseZoneType : uint8 { StructureParseZone, DissasmCodeParseZone, CollapsibleAndTextZone };
 
         struct ParseZone {
@@ -828,6 +836,7 @@ namespace View
             std::vector<uint64> offsetsToSearch;
             std::vector<std::unique_ptr<ParseZone>> parseZones;
             std::map<uint64, DissasmStructureType> dissasmTypeMapped; // mapped types against the offset of the file
+            std::map<uint64, DissasmStructureEdit> structureEdits;    // the edits of the user in dissasmTypeMapped, by file offset
             std::map<uint64, CollapsibleAndTextData> collapsibleAndTextZones;
             std::unordered_map<TypeID, DissasmStructureType> userDesignedTypes; // user defined types
             Reference<BufferViewer::OffsetTranslateInterface> offsetTranslateCallback;
@@ -837,9 +846,14 @@ namespace View
             // the rows and the cells of an array that has its type, width and height set, up to DISSASM_MAX_ARRAY_LINES
             void BuildArrayCells(DissasmStructureType& array, const DissasmStructureType& cell);
             // reads and checks a definition without registering the type; on failure `error` tells the field and what is wrong with it. The
-            // names of the type live as long as the settings
+            // names of the type live as long as the settings. maxFields, maxLines (GetExpandedSize): checked before anything is built
             std::optional<DissasmStructureType> ParseStructureDefinition(
-                  std::string_view structureName, std::string_view definition, StructureAlignment alignment, std::string& error);
+                  std::string_view structureName,
+                  std::string_view definition,
+                  StructureAlignment alignment,
+                  std::string& error,
+                  uint32 maxFields = UINT32_MAX,
+                  uint32 maxLines  = UINT32_MAX);
             TypeID RegisterStructureType(DissasmStructureType type);
 
             bool SaveToCache(DissasmCache& cache, Reference<GView::Object> obj);
@@ -1474,6 +1488,13 @@ namespace View
             std::optional<uint32> GetZoneLineOfAnchor(DissasmCodeZone* zone, const DissasmCommentAnchor& anchor);
             // the new analysis of a zone started: its lines, and the annotations of the user now or when its scan ends (EndDeepScan)
             void ShowReanalyzedZone(DissasmCodeZone* zone, std::unique_ptr<DissasmReanalysis> state);
+            // the structures placed at runtime (DissasmStructureEdit.hpp): a new one at the byte of the cursor, the one of the cursor edited or
+            // deleted. As the edits of the zones, not edits that can be undone nor ones of the replay journal
+            void NewStructure();
+            void EditStructure();
+            void DeleteStructure();
+            const DissasmParseStructureZone* GetCursorStructure() const; // null: the cursor is not on a structure
+            void ShowEditedStructures(uint64 offset);                    // the zones laid out again, the cursor on the structure / the byte at `offset`
             // the properties of the zone of the cursor: its name, range, entry point and language
             void EditDissasmCodeZoneCommand();
             // the zone of the cursor split at its line (GetDissasmZoneSplitOffset), merged with the next part of the same zone of the plugin

@@ -2678,7 +2678,7 @@ std::string Instance::ReplayStatusText() const
 
 bool Instance::IsCourseStateEmpty() const
 {
-    if (cacheData.hasCache || !replay->Journal().events.empty() || !settings->zoneEdits.empty())
+    if (cacheData.hasCache || !replay->Journal().events.empty() || !settings->zoneEdits.empty() || !settings->structureEdits.empty())
         return false;
     for (const auto& zone : settings->parseZones)
         if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && static_cast<const DissasmCodeZone*>(zone.get())->CanUndoEdit())

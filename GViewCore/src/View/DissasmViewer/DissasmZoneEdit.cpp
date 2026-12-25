@@ -1,6 +1,8 @@
 #include "DissasmZoneEdit.hpp"
 #include "DissasmCache.hpp"
 #include "DissasmIOHelpers.hpp"
+#include "DissasmStructureEdit.hpp"
+#include "DissasmZoneRanges.hpp"
 
 #include <algorithm>
 
@@ -11,39 +13,6 @@ using nlohmann::json;
 namespace
 {
 using ZoneEdits = std::map<uint64, DissasmZoneEdit>;
-
-// bytes [start, end) of the file, the end saturated
-struct ByteRange {
-    uint64 start = 0;
-    uint64 end   = 0;
-};
-
-ByteRange MakeRange(uint64 start, uint64 size)
-{
-    return { start, size > UINT64_MAX - start ? UINT64_MAX : start + size };
-}
-
-ByteRange Intersect(const ByteRange& first, const ByteRange& second)
-{
-    return { std::max(first.start, second.start), std::min(first.end, second.end) };
-}
-
-// the common bytes of two ranges are not all common bytes of the ranges the plugin gave
-bool AddsOverlap(const ByteRange& first, const ByteRange& firstOriginal, const ByteRange& second, const ByteRange& secondOriginal)
-{
-    const auto common = Intersect(first, second);
-    if (common.start >= common.end)
-        return false;
-    const auto original = Intersect(firstOriginal, secondOriginal);
-    return common.start < original.start || common.end > original.end;
-}
-
-std::string RangeText(const ByteRange& range)
-{
-    LocalString<64> text;
-    text.SetFormat("0x%llX - 0x%llX", static_cast<unsigned long long>(range.start), static_cast<unsigned long long>(range.end));
-    return text.GetText();
-}
 
 // a zone of the listing once the edits are applied
 struct PlacedZone {
@@ -114,9 +83,9 @@ GStatus ValidatePlace(const SettingsData& settings, const PlacedZone& placed, co
     }
     // the structures and the collapsible zones: at least the line of their offset, even when they have no bytes
     for (const auto& [offset, structure] : settings.dissasmTypeMapped) {
-        const auto other = MakeRange(offset, std::max<uint64>(structure.GetByteSize(), 1u));
-        if (AddsOverlap(range, original, other, other))
-            return GStatus::Error("The zone would overlap the structure at " + RangeText(other) + "!");
+        const auto other = GetStructureRanges(settings, offset, structure);
+        if (AddsOverlap(range, original, other.current, other.plugin))
+            return GStatus::Error("The zone would overlap the structure at " + RangeText(other.current) + "!");
     }
     for (const auto& [offset, collapsible] : settings.collapsibleAndTextZones) {
         const auto other = MakeRange(offset, std::max<uint64>(collapsible.size, 1u));
@@ -295,36 +264,6 @@ std::string NextZoneName(const SettingsData& settings, const std::string& name)
     }
 }
 
-// hexadecimal, the whole text: 400, 0x400, 400h
-bool ParseHexadecimal(std::string_view text, uint64& value)
-{
-    while (!text.empty() && text.front() == ' ')
-        text.remove_prefix(1);
-    while (!text.empty() && text.back() == ' ')
-        text.remove_suffix(1);
-    if (text.starts_with("0x") || text.starts_with("0X"))
-        text.remove_prefix(2);
-    else if (text.ends_with('h') || text.ends_with('H'))
-        text.remove_suffix(1);
-    if (text.empty())
-        return false;
-    value = 0;
-    for (const char c : text) {
-        uint64 digit = 0;
-        if (c >= '0' && c <= '9')
-            digit = static_cast<uint64>(c - '0');
-        else if (c >= 'a' && c <= 'f')
-            digit = static_cast<uint64>(c - 'a') + 10u;
-        else if (c >= 'A' && c <= 'F')
-            digit = static_cast<uint64>(c - 'A') + 10u;
-        else
-            return false;
-        if (value > (UINT64_MAX >> 4))
-            return false;
-        value = (value << 4) | digit;
-    }
-    return true;
-}
 } // namespace
 
 GStatus GView::View::DissasmViewer::SetDissasmZoneName(const std::string& name, DisassemblyZone& zone)
