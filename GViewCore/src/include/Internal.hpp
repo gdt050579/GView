@@ -505,6 +505,22 @@ namespace Type
         Interface* CreateFromString(std::string_view stringRepresentation);
     } // namespace Matcher
 
+    // the order of the viewers of a window ("Viewers" key of a [Type.<name>] section)
+    namespace ViewerOrder
+    {
+        constexpr uint32 MAX_ENTRIES     = 32; // the other entries of the list are ignored
+        constexpr size_t MAX_NAME_LENGTH = 64; // a longer entry is ignored
+
+        struct Viewer {
+            std::string_view kind; // FileWindow::GetViewerKind
+            std::string_view name; // ViewControl::GetName
+        };
+        // the names of the list, each one once, in the form used by Sort (empty: no list)
+        std::vector<std::string> Read(const AppCUI::Utils::IniValue& value);
+        // the indexes of the viewers in the wanted order: the listed ones, then the others as they were
+        std::vector<uint32> Sort(const std::vector<std::string>& order, std::span<const Viewer> viewers);
+    } // namespace ViewerOrder
+
     struct PluginCommand
     {
         FixSizeString<25> name;
@@ -517,6 +533,7 @@ namespace Type
         Matcher::Interface* pattern;
         std::vector<Matcher::Interface*> patterns;
         std::vector<PluginCommand> commands;
+        std::vector<std::string> viewersOrder;
         uint64 extension;
         std::set<uint64> extensions;
         FixSizeString<27> name;
@@ -555,6 +572,11 @@ namespace Type
         inline const std::vector<PluginCommand>& GetCommands() const
         {
             return commands;
+        }
+        // see ViewerOrder (empty: the order of the plugin)
+        inline const std::vector<std::string>& GetViewersOrder() const
+        {
+            return viewersOrder;
         }
         void ApplyKeyBindings(const App::Keys::Registry& registry);
         std::string GetKeysSection() const;
@@ -1083,6 +1105,7 @@ namespace App
         void ShowGoToDialog();
         void ShowFindDialog();
         void ShowCopyDialog();
+        void SortViewers(); // as the settings of the type plugin ask
 
       public:
         FileWindow(std::unique_ptr<GView::Object> obj, Reference<GView::App::Instance> gviewApp, Reference<Type::Plugin> typePlugin);
@@ -1122,6 +1145,7 @@ namespace App
         // title = object name [+ " - Teacher solution[ (replay)]"] [+ " - " + course watermark]
         void RefreshTitle();
         std::string_view GetCurrentViewerKind();
+        static std::string_view GetViewerKind(Reference<View::ViewControl> viewer);
         // the disassembly view of the window (any tab), nullptr when it has none
         View::DissasmViewer::Instance* FindDissasmView();
         // makes the disassembly view the shown one; false when the window has none

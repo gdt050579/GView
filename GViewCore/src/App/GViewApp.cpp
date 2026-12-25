@@ -24,6 +24,12 @@ GView::App::Instance* gviewAppInstance = nullptr;
 
 constexpr uint32 DEFAULT_CACHE_SIZE = 0xA00000; // 10 MB // sync this with the one from App/Instance.cpp
 
+// a reset brings back the order of the plugin (no plugin writes one)
+void ResetViewersOrder(AppCUI::Utils::IniSection sect)
+{
+    if (sect.HasValue("Viewers"))
+        sect.DeleteValue("Viewers");
+}
 bool UpdateSettingsForTypePlugin(AppCUI::Utils::IniObject& ini, const std::filesystem::path& pluginPath)
 {
     // First load the plugin
@@ -35,6 +41,7 @@ bool UpdateSettingsForTypePlugin(AppCUI::Utils::IniObject& ini, const std::files
     auto nm = pluginPath.filename().string();
     // format is lib<....>.tpl
     auto sect = ini["Type." + nm.substr(3, nm.length() - 7)];
+    ResetViewersOrder(sect);
     fnUpdateSettings(sect);
     return true;
 }
@@ -124,8 +131,11 @@ bool GView::App::ResetConfiguration()
 
 #ifdef GVIEW_STATIC_PLUGINS
     // the plugins are linked into the executable
-    for (const auto& plugin : GView::StaticPlugins::GetTypePlugins())
-        plugin.fnUpdateSettings(ini[std::string("Type.").append(plugin.name)]);
+    for (const auto& plugin : GView::StaticPlugins::GetTypePlugins()) {
+        auto sect = ini[std::string("Type.").append(plugin.name)];
+        ResetViewersOrder(sect);
+        plugin.fnUpdateSettings(sect);
+    }
     for (const auto& plugin : GView::StaticPlugins::GetGenericPlugins())
         plugin.fnUpdateSettings(ini[std::string("Generic.").append(plugin.name)]);
 #else

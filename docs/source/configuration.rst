@@ -200,6 +200,7 @@ A ``[Type.xxx]`` section usually contains the following:
       Extension = ["h","hpp","cpp","c"]
       
       
+* an optional ``Viewers`` field with the order of the viewers, see `Order of the viewers`_ below.
 * a ``Pattern`` field that provides some rules that if match the entire plugin is loaded in memory and checked against the content. This ensures quick validation of the content so that not all plugins are loaded in memory.
   A pattern is a string with the following format: **rule**:`parameters`, where **rule** can be one of the following:
   
@@ -230,3 +231,31 @@ A ``[Type.xxx]`` section usually contains the following:
       Pattern = ["startswith:ABC","linestartswith:test"] ; identifies a text file where either the first line starts with `ABC`  
                                                          ; or there is a line within the first 10 lines that starts with `test`
 
+Order of the viewers
+~~~~~~~~~~~~~~~~~~~~
+
+A type plugin creates the viewers of its files in its own order: the first one is shown when a file is opened, and the *next
+view* key goes through them in that order. ``Viewers`` changes the order for one type:
+
+..  code-block:: ini
+
+    [Type.PE]
+    Viewers = [DissasmViewer, BufferViewer]
+
+A PE file now opens in the disassembly view, and the next view is the buffer view.
+
+* A name is the kind of a viewer - ``BufferViewer``, ``ContainerViewer``, ``DissasmViewer``, ``GridViewer``, ``ImageViewer``,
+  ``LexicalViewer`` or ``TextViewer`` - or the name the plugin gave to the viewer (the one shown in the command bar, for example
+  ``StreamView`` for PCAP).
+* The case, the spaces, ``-``, ``_`` and a ``Viewer`` or ``View`` at the end do not matter: ``DissasmViewer``, ``Dissasm View`` and
+  ``dissasm`` are the same name. A name with spaces is written between quotes.
+* The kind of several viewers of a window moves all of them, in the order of the plugin. A viewer listed by its own name takes
+  the place of that name instead.
+* The viewers that are not listed come after the listed ones, in the order of the plugin.
+* A name that no viewer of the window has and a name that was already listed are ignored, as are the entries after the first 32
+  and the names longer than 64 characters.
+* A single name can be written without brackets (``Viewers = DissasmViewer``). An empty list is written ``[]``, and there must be
+  no space after the ``[``.
+
+Without the field the order is the one of the plugin. The field is not in the default configuration, and ``GView reset`` removes
+it. A change is used after GView is started again.
