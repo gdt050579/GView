@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Internal.hpp"
+#include "ItemDetails.hpp"
 
 namespace GView
 {
@@ -37,6 +38,7 @@ namespace View
             AppCUI::Graphics::Image icon;
             Reference<EnumerateInterface> enumInterface;
             Reference<OpenItemInterface> openItemInterface;
+            Reference<ItemDetailsInterface> itemDetailsInterface;
             char16 pathSeparator{ (char16_t) std::filesystem::path::preferred_separator };
             String name;
             SettingsData();
@@ -49,6 +51,54 @@ namespace View
             void Initialize();
         };
 
+        class Instance;
+
+        // tells the viewer when an input event is over: one event can change the current item many times (e.g. a search), and
+        // the details are needed only for the last one
+        class ItemsTree : public TreeView
+        {
+            Reference<Instance> viewer;
+
+          public:
+            ItemsTree(Reference<Instance> viewer, string_view layout, TreeViewFlags flags);
+            bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 characterCode) override;
+            bool OnMouseWheel(int x, int y, AppCUI::Input::MouseWheel direction, AppCUI::Input::Key keyCode) override;
+            void OnMousePressed(int x, int y, AppCUI::Input::MouseButton button, AppCUI::Input::Key keyCode) override;
+            void OnFocus() override;
+        };
+
+        // the fields of the current item
+        class MetadataArea : public ListView
+        {
+          public:
+            MetadataArea(string_view layout);
+            void SetFields(const std::vector<ItemField>& fields);
+            bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 characterCode) override;
+        };
+
+        // the first bytes of the current item, as text or as a hex dump
+        class PreviewArea : public UserControl
+        {
+            ItemPreview preview;
+            std::vector<std::u16string> lines;
+            std::string title;
+            uint32 linesWidth;
+            uint32 topLine;
+
+            uint32 GetVisibleLines() const;
+            void UpdateLines();
+            void ScrollTo(uint32 line);
+            void ScrollBy(int32 count);
+
+          public:
+            PreviewArea(string_view layout);
+            void SetContent(ItemPreview&& content);
+            void Paint(AppCUI::Graphics::Renderer& renderer) override;
+            bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 characterCode) override;
+            bool OnMouseWheel(int x, int y, AppCUI::Input::MouseWheel direction, AppCUI::Input::Key keyCode) override;
+            void OnAfterResize(int newWidth, int newHeight) override;
+        };
+
         class Instance : public View::ViewControl,
                          public Controls::Handlers::OnTreeViewItemToggleInterface,
                          public Controls::Handlers::OnTreeViewCurrentItemChangedInterface,
@@ -57,11 +107,17 @@ namespace View
             Pointer<SettingsData> settings;
             Reference<AppCUI::Controls::ImageView> imgView;
             Reference<AppCUI::Controls::ListView> propList;
-            Reference<AppCUI::Controls::TreeView> items;
+            Reference<ItemsTree> items;
+            Reference<MetadataArea> metadata; // only when the plugin has an item details callback
+            Reference<PreviewArea> preview;   // same
             Reference<GView::Object> obj;
             TreeViewItem root;
             UnicodeStringBuilder currentPath;
             uint32 tempCountRecursiveItems;
+            ItemHandle detailsItem;  // the item the areas are about
+            bool currentItemChanged; // since the last OnItemsTreeEvent
+            bool hasMetadata;
+            bool hasPreview;
 
             static Config config;
             void BuildPath(TreeViewItem item);
@@ -69,9 +125,14 @@ namespace View
             bool PopulateItem(TreeViewItem item);
             void OpenItem(TreeViewItem item);
             void OpenCurrentItem();
+            void UpdateItemDetails();
+            void UpdateItemAreas();
 
           public:
             Instance(Reference<GView::Object> obj, Settings* settings);
+
+            void OnItemsTreeEvent();
+            virtual void OnAfterResize(int newWidth, int newHeight) override;
 
             virtual bool OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar) override;
             virtual bool OnKeyEvent(AppCUI::Input::Key keyCode, char16 characterCode) override;

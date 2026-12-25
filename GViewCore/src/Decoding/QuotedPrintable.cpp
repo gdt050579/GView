@@ -1,99 +1,144 @@
 #include "Internal.hpp"
 
-//TODO: THIS WAS NOT TESTED!
-void GView::Decoding::QuotedPrintable::Encode(BufferView view, Buffer& output)
+namespace GView::Decoding::QuotedPrintable
 {
-    // Iterate over each character in the input buffer
-    for (size_t i = 0; i < view.GetLength(); i++) {
-        // Get the current character
-        const char character = view[i];
+// RFC 2045 section 6.7: an encoded line has at most 76 characters, the '=' of the soft line break included
+constexpr size_t MAX_LINE_LENGTH = 76;
 
-        // Check if the character is printable
-        if (character >= 33 && character <= 126) {
-            // Write the character to the output buffer
-            output.Add(string_view(&character, 1));
-        } else {
-            // Write the character to the output buffer
-            output.Add(string_view("=", 1));
-
-            // Convert the character to its hexadecimal representation
-            char hex1 = (character >> 4) & 0xF;
-            char hex2 = character & 0xF;
-
-            // Convert the hexadecimal digits to their ASCII representation
-            hex1 = (hex1 < 10) ? hex1 + '0' : hex1 - 10 + 'A';
-            hex2 = (hex2 < 10) ? hex2 + '0' : hex2 - 10 + 'A';
-
-            // Write the hexadecimal digits to the output buffer
-            output.Add(string_view(&hex1, 1));
-            output.Add(string_view(&hex2, 1));
-        }
-    }
+static inline bool IsBlank(uint8 character)
+{
+    return character == ' ' || character == '\t';
 }
 
-//TODO: Consider more testing!
-bool GView::Decoding::QuotedPrintable::Decode(BufferView view, Buffer& output)
+static size_t SkipBlanks(BufferView view, size_t offset)
 {
-    CHECK(view.IsValid(), false, "");
-    CHECK(view.GetLength() >= 3, false, "");
-
-    char temp_buffer[2] = {};
-    // Iterate over each character in the input buffer
-    for (size_t i = 0; i < view.GetLength(); i++) {
-        // Check if the character is an encoded character
-        if (view[i] == '=') {
-            // Check if there are enough characters remaining for an encoded sequence
-            if (i + 2 < view.GetLength()) {
-                // Get the two hexadecimal digits following the '=' character
-                const char hex1 = view[i + 1];
-                const char hex2 = view[i + 2];
-
-                if (hex1 == '2' && hex2 == 'E') {
-                    temp_buffer[0] = '.';
-                    output.Add(string_view(temp_buffer, 1));
-                    i += 2;
-                    continue;
-                }
-                if (hex1 == '\r' && hex2 == '\n') {
-                    i += 2;
-                    continue;
-                }
-
-                // Convert the hexadecimal digits to their decimal values
-                int value = 0;
-                if (hex1 >= '0' && hex1 <= '9') {
-                    value += (hex1 - '0') * 16;
-                } else if (hex1 >= 'A' && hex1 <= 'F') {
-                    value += (hex1 - 'A' + 10) * 16;
-                } else if (hex1 >= 'a' && hex1 <= 'f') {
-                    value += (hex1 - 'a' + 10) * 16;
-                }
-
-                if (hex2 >= '0' && hex2 <= '9') {
-                    value += hex2 - '0';
-                } else if (hex2 >= 'A' && hex2 <= 'F') {
-                    value += hex2 - 'A' + 10;
-                } else if (hex2 >= 'a' && hex2 <= 'f') {
-                    value += hex2 - 'a' + 10;
-                }
-
-                // Write the decoded character to the output buffer
-                temp_buffer[0] = static_cast<char>(value);
-                output.Add(string_view(temp_buffer, 1));
-
-                // Skip the next two characters in the input buffer
-                i += 2;
-            } else {
-                // If '=' is at the end of the line, it should be treated as a literal '='
-                temp_buffer[0] = '=';
-                output.Add(string_view(temp_buffer, 1));
-            }
-        } else {
-            // Write the character to the output buffer
-            temp_buffer[0] = view[i];
-            output.Add(string_view(temp_buffer, 1));
-        }
+    while (offset < view.GetLength() && IsBlank(view[offset])) {
+        offset++;
     }
+    return offset;
+}
 
+// size of the line break (CRLF or LF) found at offset, 0 if there is none
+static size_t GetLineBreakSize(BufferView view, size_t offset)
+{
+    if (offset >= view.GetLength()) {
+        return 0;
+    }
+    if (view[offset] == '\n') {
+        return 1;
+    }
+    return view[offset] == '\r' && view.GetLength() - offset >= 2 && view[offset + 1] == '\n' ? 2 : 0;
+}
+
+static bool HexDigitToValue(uint8 digit, uint8& value)
+{
+    if (digit >= '0' && digit <= '9') {
+        value = static_cast<uint8>(digit - '0');
+    } else if (digit >= 'A' && digit <= 'F') {
+        value = static_cast<uint8>(digit - 'A' + 10);
+    } else if (digit >= 'a' && digit <= 'f') {
+        value = static_cast<uint8>(digit - 'a' + 10);
+    } else {
+        return false;
+    }
     return true;
 }
+
+// the input is treated as binary data: CR and LF are escaped too, so every line break of the output is a soft one and
+// decoding gives back the same bytes. A blank is escaped only at the end of the data (before a soft line break it is
+// followed by '=', so it does not end the line).
+void Encode(BufferView view, Buffer& output)
+{
+    constexpr char HEX_DIGITS[]      = "0123456789ABCDEF";
+    constexpr string_view SOFT_BREAK = "=\r\n";
+    char line[MAX_LINE_LENGTH + 2]   = {}; // the last 2 characters are the CRLF
+    size_t lineLength                = 0;
+
+    const auto flushLine = [&]() {
+        // the buffer only grows by what is requested: double it so that a large input is not copied for each line
+        if (output.GetAllocatedSpace() - output.GetLength() < lineLength) {
+            output.Reserve(output.GetLength() + std::max<size_t>(output.GetLength(), lineLength));
+        }
+        output.Add(string_view(line, lineLength));
+        lineLength = 0;
+    };
+
+    output.Reserve(output.GetLength() + view.GetLength());
+    for (size_t i = 0; i < view.GetLength(); i++) {
+        const uint8 character = view[i];
+        const bool isLast     = i + 1 == view.GetLength();
+        const bool isLiteral  = (character >= 33 && character <= 126 && character != '=') || (IsBlank(character) && !isLast);
+        const size_t size     = isLiteral ? 1 : 3;
+
+        // keep one character for the '=' of the soft line break
+        if (lineLength + size > MAX_LINE_LENGTH - 1) {
+            memcpy(line + lineLength, SOFT_BREAK.data(), SOFT_BREAK.size());
+            lineLength += SOFT_BREAK.size();
+            flushLine();
+        }
+
+        if (isLiteral) {
+            line[lineLength++] = static_cast<char>(character);
+        } else {
+            line[lineLength++] = '=';
+            line[lineLength++] = HEX_DIGITS[character >> 4];
+            line[lineLength++] = HEX_DIGITS[character & 0x0F];
+        }
+    }
+    flushLine();
+}
+
+// malformed input is never rejected, what can not be decoded is copied as it is:
+//  - a '=' that starts neither an escape (lower case digits are accepted) nor a soft line break is a literal '='
+//  - a line ends with CRLF or LF (a CR alone is data); hard line breaks are copied unchanged
+//  - blanks at the end of a line or of the data were added in transport and are removed, also between '=' and the break
+bool Decode(BufferView view, Buffer& output)
+{
+    if (view.Empty()) {
+        return true;
+    }
+    CHECK(view.GetData() != nullptr, false, "Expecting a valid buffer !");
+
+    // every step writes at most as many bytes as it reads
+    const size_t initialLength = output.GetLength();
+    output.Resize(initialLength + view.GetLength());
+    uint8* const start = output.GetData() + initialLength;
+    uint8* destination = start;
+
+    size_t i = 0;
+    while (i < view.GetLength()) {
+        const uint8 character = view[i];
+
+        if (character == '=') {
+            uint8 high = 0;
+            uint8 low  = 0;
+            if (view.GetLength() - i >= 3 && HexDigitToValue(view[i + 1], high) && HexDigitToValue(view[i + 2], low)) {
+                *destination++ = static_cast<uint8>((high << 4) | low);
+                i += 3;
+                continue;
+            }
+
+            const size_t lineEnd   = SkipBlanks(view, i + 1);
+            const size_t breakSize = GetLineBreakSize(view, lineEnd);
+            if (breakSize > 0) {
+                i = lineEnd + breakSize;
+                continue;
+            }
+        } else if (IsBlank(character)) {
+            const size_t blanksEnd = SkipBlanks(view, i);
+            if (blanksEnd < view.GetLength() && GetLineBreakSize(view, blanksEnd) == 0) {
+                memcpy(destination, view.GetData() + i, blanksEnd - i);
+                destination += blanksEnd - i;
+            }
+            i = blanksEnd;
+            continue;
+        }
+
+        *destination++ = character;
+        i++;
+    }
+
+    output.Resize(initialLength + static_cast<size_t>(destination - start));
+    return true;
+}
+} // namespace GView::Decoding::QuotedPrintable

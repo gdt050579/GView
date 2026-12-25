@@ -1594,6 +1594,30 @@ namespace View
         struct CORE_EXPORT OpenItemInterface {
             virtual void OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewItem item) = 0;
         };
+        // what a plugin says about one item (filled by ItemDetailsInterface::OnItemDetails, owned by the viewer)
+        struct CORE_EXPORT ItemDetails {
+            static constexpr uint32 MAX_FIELDS             = 64;      // more fields are refused
+            static constexpr uint32 MAX_TEXT_LENGTH        = 1024;    // longer names and values are cut
+            static constexpr uint32 MAX_COMPRESSED_PREVIEW = 0x10000; // SetDeflatedPreview reads at most this many bytes
+
+            void* data;
+
+            ItemDetails();
+            ~ItemDetails();
+            ItemDetails(const ItemDetails&)            = delete; // owns 'data'
+            ItemDetails& operator=(const ItemDetails&) = delete;
+
+            bool AddField(string_view name, const ConstString& value, ListViewItem::Type itemType = ListViewItem::Type::Normal);
+            // the first bytes of the content (copied, cut at the maxPreviewSize received by OnItemDetails)
+            bool SetPreview(const AppCUI::Utils::BufferView& content);
+            // the same, from the first bytes of a raw deflate stream (no zlib / gzip header); false if nothing can be decompressed
+            bool SetDeflatedPreview(const AppCUI::Utils::BufferView& compressed);
+        };
+        struct CORE_EXPORT ItemDetailsInterface {
+            // Called for the item that became current (never for the root of the tree). Must be fast and silent: no dialogs, no
+            // password prompts. Without SetPreview / SetDeflatedPreview there is no preview; if it returns false nothing is shown.
+            virtual bool OnItemDetails(std::u16string_view path, AppCUI::Controls::TreeViewItem item, uint32 maxPreviewSize, ItemDetails& details) = 0;
+        };
         struct CORE_EXPORT Settings {
             void* data;
 
@@ -1604,6 +1628,7 @@ namespace View
             void SetColumns(std::initializer_list<ConstString> columns);
             void SetEnumerateCallback(Reference<EnumerateInterface> callback);
             void SetOpenItemCallback(Reference<OpenItemInterface> callback);
+            void SetItemDetailsCallback(Reference<ItemDetailsInterface> callback);
             bool SetName(std::string_view name);
         };
     }; // namespace ContainerViewer
@@ -2416,6 +2441,85 @@ namespace App
      * from it before the call must not be used afterwards.
      */
     Utils::GStatus CORE_EXPORT DropToTemporaryFile(Reference<GView::Object> object, TemporaryFile& output);
+
+    enum class FileCacheStatus : uint32 {
+        Closed,    // not opened: invalid arguments, a folder / a process, no place for the cache file
+        Blocked,   // the policy (Learning and Evaluation Mode) does not allow a cache for this object
+        NoRecords, // there is no cache file, or it has no records of this owner
+        Loaded,    // the records of the owner were read
+        OtherFile, // the records were saved for another content of the analysed file: not loaded
+        Rejected,  // the cache file can not be used (corrupted, too big, written by a newer version, not readable): nothing was loaded
+    };
+
+    struct FileCacheAccess; // GViewCore internal
+
+    /**
+     * A persistent cache of an analysed file: named binary records, grouped by owner (a viewer, a plugin), in one file per analysed
+     * file. The cache file is "<file>.gview.cache", or it is in the cache folder of the user when [GView]
+     * Config.CacheSameLocationAsAnalyzedFile is false (always for an object that is not a file, for example an extracted one).
+     *
+     *     FileCache cache;
+     *     if (cache.Open(obj, "MyPlugin") == FileCacheStatus::Loaded)
+     *         ReadNotes(cache.Get("Notes")); // untrusted
+     *     cache.Set("Notes", BufferView(notes.data(), notes.size()));
+     *     cache.Save();
+     *
+     * The records are UNTRUSTED: a cache file can come with the analysed file. Only the structure of the file is checked here, the owner
+     * validates the content of its records. UI thread only.
+     */
+    class CORE_EXPORT FileCache
+    {
+        void* context{ nullptr };
+        friend struct FileCacheAccess;
+
+      public:
+        static constexpr uint32 MAX_OWNER_SIZE       = 64;         // [A-Za-z0-9._-]
+        static constexpr uint32 MAX_RECORD_NAME_SIZE = 255;        // printable ASCII characters
+        static constexpr uint32 MAX_RECORD_SIZE      = 0x08000000; // 128 MiB
+        static constexpr uint32 MAX_FILE_SIZE        = 0x10000000; // 256 MiB, the records of every owner
+        static constexpr uint32 MAX_RECORDS_COUNT    = 0x00040000; // of one owner
+        static constexpr uint32 MAX_OWNERS_COUNT     = 64;
+
+        FileCache();
+        ~FileCache();
+        FileCache(FileCache&& other) noexcept;
+        FileCache& operator=(FileCache&& other) noexcept;
+        FileCache(const FileCache&)            = delete;
+        FileCache& operator=(const FileCache&) = delete;
+
+        /**
+         * Reads the records of `owner`. The object must stay alive until the last Save.
+         * The records are bound to the size and to a hash of the first and of the last 64 KiB of the file. An owner that needs more
+         * keeps its own hash in a record; one that checks its records itself can accept them for a changed file (acceptChangedFile).
+         * Moves the object's DataCache window, so BufferViews obtained from it before the call must not be used afterwards.
+         */
+        FileCacheStatus Open(Reference<GView::Object> object, std::string_view owner, bool acceptChangedFile = false);
+        FileCacheStatus GetStatus() const;
+        // why the status is Closed, Blocked, OtherFile or Rejected
+        std::string_view GetErrorText() const;
+
+        uint32 GetRecordsCount() const;
+        // ordered by name; an empty view for an invalid index
+        std::string_view GetRecordName(uint32 index) const;
+        bool Contains(std::string_view name) const;
+        // valid until the record is changed; an empty view for an empty record too (see Contains)
+        BufferView Get(std::string_view name) const;
+
+        // in memory, until Save; false when a limit is exceeded or the cache is not opened
+        bool Set(std::string_view name, BufferView data);
+        bool Remove(std::string_view name);
+        void Clear();
+        // the owner found that its records are not usable: the next Save copies the cache file to "<cache file>.bak" first (as for
+        // OtherFile and Rejected)
+        void KeepBackupOnSave();
+
+        /**
+         * Writes the records of the owner; the records of the other owners are kept. The cache file is replaced only once the new one is
+         * complete. Fails (silently: no notification) when nothing derived from the object may be written to disk: memory-only Learning
+         * and Evaluation Mode content, a read-only course window, Export restricted by policy.
+         */
+        Utils::GStatus Save();
+    };
 
     /**
      * Remote TUI (docs/source/remote_protocol.rst): runs one of the "serve", "connect", "listen" or "remote-certs"

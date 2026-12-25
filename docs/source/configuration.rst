@@ -135,6 +135,39 @@ delete it.
 * The names, definitions, alignments and offsets, and the deleted structures of the file type, are saved in the cache of the file. The
   changes can not be undone with the undo key. They are not available in the read-only windows of Learning and Evaluation Mode.
 
+Cache files
+-----------
+
+What GView has to remember about an analysed file is saved in one cache file per analysed file: the annotations of the disassembly
+view (names, comments, edited zones and structures) and the records of the plugins that use the cache (see :doc:`plugin_development`).
+
+* The cache file is ``<file>.gview.cache``, next to the analysed file.
+* With ``Config.CacheSameLocationAsAnalyzedFile = false`` in the ``[GView]`` section it is in the cache folder of the user, as
+  ``<file name>.<hash of the path>.gview.cache``: ``%LOCALAPPDATA%\GView\FileCache`` on Windows, ``$XDG_CACHE_HOME/gview/files`` or
+  ``~/.cache/gview/files`` elsewhere. The option is also in the *GView* page of the properties window.
+* An object that is not a file on the disk (extracted from an archive, a decoded buffer) always uses the folder of the user, whatever
+  the option: its name and its path come from the analysed file and never select a place on the disk. The cache is found again by the
+  content of the object.
+* A cache file that can not be used (corrupted, saved for another content of the file, written by a newer version of GView) is
+  ignored, and it is copied to ``<cache file>.bak`` before it is replaced. It is at most 256 MiB.
+* A cache file that comes with a file from somebody else is not trusted, but its names and comments are shown: delete it to see only the
+  analysis.
+
+..  code-block:: ini
+
+    [GView]
+    Config.CacheSameLocationAsAnalyzedFile = true
+
+The option was in the ``[View.Dissasm]`` section before. That value is used until ``[GView]`` has its own; ``GView reset`` moves it.
+
+**Older cache files.** The disassembly view used a file of its own, ``<file>.dissasm.cache`` (or a file of
+``%LOCALAPPDATA%\GView\DissasmCache``, ``$XDG_CACHE_HOME/gview/dissasm``, ``~/.cache/gview/dissasm``). When the cache of a file has
+nothing from the disassembly view, that file is still read, and the next save writes the annotations to the new one. The old file is not
+changed and not deleted: it can be deleted by hand once the new one exists. The earlier versions of GView do not read the new files.
+
+Learning and Evaluation Mode never reads nor writes a cache for memory-only task content or for the window of a teacher's solution, and
+writes none while the course policy restricts ``Export``.
+
 Temporary folder
 ----------------
 
@@ -200,6 +233,7 @@ A ``[Type.xxx]`` section usually contains the following:
       Extension = ["h","hpp","cpp","c"]
       
       
+* an optional ``Viewers`` field with the order of the viewers, see `Order of the viewers`_ below.
 * a ``Pattern`` field that provides some rules that if match the entire plugin is loaded in memory and checked against the content. This ensures quick validation of the content so that not all plugins are loaded in memory.
   A pattern is a string with the following format: **rule**:`parameters`, where **rule** can be one of the following:
   
@@ -230,3 +264,31 @@ A ``[Type.xxx]`` section usually contains the following:
       Pattern = ["startswith:ABC","linestartswith:test"] ; identifies a text file where either the first line starts with `ABC`  
                                                          ; or there is a line within the first 10 lines that starts with `test`
 
+Order of the viewers
+~~~~~~~~~~~~~~~~~~~~
+
+A type plugin creates the viewers of its files in its own order: the first one is shown when a file is opened, and the *next
+view* key goes through them in that order. ``Viewers`` changes the order for one type:
+
+..  code-block:: ini
+
+    [Type.PE]
+    Viewers = [DissasmViewer, BufferViewer]
+
+A PE file now opens in the disassembly view, and the next view is the buffer view.
+
+* A name is the kind of a viewer - ``BufferViewer``, ``ContainerViewer``, ``DissasmViewer``, ``GridViewer``, ``ImageViewer``,
+  ``LexicalViewer`` or ``TextViewer`` - or the name the plugin gave to the viewer (the one shown in the command bar, for example
+  ``StreamView`` for PCAP).
+* The case, the spaces, ``-``, ``_`` and a ``Viewer`` or ``View`` at the end do not matter: ``DissasmViewer``, ``Dissasm View`` and
+  ``dissasm`` are the same name. A name with spaces is written between quotes.
+* The kind of several viewers of a window moves all of them, in the order of the plugin. A viewer listed by its own name takes
+  the place of that name instead.
+* The viewers that are not listed come after the listed ones, in the order of the plugin.
+* A name that no viewer of the window has and a name that was already listed are ignored, as are the entries after the first 32
+  and the names longer than 64 characters.
+* A single name can be written without brackets (``Viewers = DissasmViewer``). An empty list is written ``[]``, and there must be
+  no space after the ``[``.
+
+Without the field the order is the one of the plugin. The field is not in the default configuration, and ``GView reset`` removes
+it. A change is used after GView is started again.

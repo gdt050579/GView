@@ -3,6 +3,7 @@
 // The fixture of the disassembly tests (tests_dissasmviewer.cpp, tests_dissasmreplay.cpp): an x86 code zone of a small program
 // (exampleTest1BinaryCode) analysed without a view (DissasmTestInstance::instance stays null)
 #include "DissasmCodeZone.hpp"
+#include "DissasmLegacyCache.hpp"
 #include "x86_x64/DissasmX86.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
 #include <catch.hpp>
@@ -651,6 +652,17 @@ class DissasmTestInstance
     {
         return view.settings->parseZones;
     }
+    static void Navigate(Instance& view, uint32 commandId, bool select = false)
+    {
+        view.ExecuteNavigationCommand(commandId, select);
+    }
+    static std::string GetSelectedText(Instance& view) // filled by the paint
+    {
+        std::string text;
+        for (const auto character : *view.selection.GetStorage(0))
+            text += static_cast<char>(character);
+        return text;
+    }
     static uint32 GetLastLine(const Instance& view)
     {
         return view.Layout.totalLinesSize;
@@ -674,17 +686,52 @@ class DissasmTestInstance
     }
     static void SaveCache(Instance& view) // next to the file of the object
     {
-        view.config.EnableDeepScanDissasmOnStart    = true;
-        view.config.CacheSameLocationAsAnalyzedFile = true;
+        view.config.EnableDeepScanDissasmOnStart = true;
+        GView::App::FileCacheAccess::SetSameLocation(true);
         view.SaveCacheData();
     }
     static void LoadCache(Instance& view)
     {
-        view.config.EnableDeepScanDissasmOnStart    = true;
-        view.config.CacheSameLocationAsAnalyzedFile = true;
+        view.config.EnableDeepScanDissasmOnStart = true;
+        GView::App::FileCacheAccess::SetSameLocation(true);
         view.LoadCacheData();
     }
+    static Reference<GView::Object> GetViewedObject(const Instance& view)
+    {
+        return view.obj;
+    }
+    static auto& GetCacheData(Instance& view)
+    {
+        return view.cacheData;
+    }
 };
+
+// an old .dissasm.cache file with the records written as they are (name, data); `version` is written as the version record when it is not 0
+inline bool WriteLegacyCacheFile(const std::filesystem::path& path, uint32 version, const std::vector<std::pair<std::string, std::vector<uint8>>>& records)
+{
+    std::vector<uint8> data;
+    auto appendU32 = [&data](uint32 value) {
+        const auto bytes = reinterpret_cast<const uint8*>(&value);
+        data.insert(data.end(), bytes, bytes + sizeof(value));
+    };
+    appendU32(static_cast<uint32>(records.size()) + (version != 0 ? 1u : 0u));
+    if (version != 0) {
+        appendU32(static_cast<uint32>(DISSASM_CACHE_VERSION_RECORD.size()));
+        data.insert(data.end(), DISSASM_CACHE_VERSION_RECORD.begin(), DISSASM_CACHE_VERSION_RECORD.end());
+        appendU32(sizeof(version));
+        appendU32(version);
+    }
+    for (const auto& [name, value] : records) {
+        appendU32(static_cast<uint32>(name.size()));
+        data.insert(data.end(), name.begin(), name.end());
+        appendU32(static_cast<uint32>(value.size()));
+        data.insert(data.end(), value.begin(), value.end());
+    }
+    AppCUI::OS::File file;
+    const bool written = file.Create(path, true) && file.Write(data.data(), static_cast<uint32>(data.size()));
+    file.Close();
+    return written;
+}
 
 // a view of a file with x64 code zones, painted on a canvas: no window and no event loop, a paint / a frame update runs when a test asks it
 class DissasmTestView
@@ -698,7 +745,11 @@ class DissasmTestView
     static constexpr int WIDTH = 120, HEIGHT = 30;
     std::unique_ptr<Instance> view;
 
-    DissasmTestView(std::vector<unsigned char> fileData, std::initializer_list<std::pair<uint64, uint64>> codeZones, std::u16string_view path = u"loc")
+    DissasmTestView(
+          std::vector<unsigned char> fileData,
+          std::initializer_list<std::pair<uint64, uint64>> codeZones,
+          std::u16string_view path     = u"loc",
+          DisassemblyLanguage language = DisassemblyLanguage::x64)
         : file(std::move(fileData))
     {
         REQUIRE(AppCUI::Application::InitForTests(WIDTH, HEIGHT));
@@ -706,10 +757,10 @@ class DissasmTestView
         REQUIRE(memoryFile->Create(file.data(), file.size()));
         GView::Utils::DataCache cache;
         REQUIRE(cache.Init(std::move(memoryFile), static_cast<uint32>(file.size())));
-        object = std::make_unique<GView::Object>(GView::Object::Type::MemoryBuffer, std::move(cache), &contentType, "dummy", path, 1);
+        object = std::make_unique<GView::Object>(GView::Object::Type::File, std::move(cache), &contentType, "dummy", path, 1);
         Settings settings;
         for (const auto& [start, size] : codeZones)
-            settings.AddDisassemblyZone(start, size, start, DisassemblyLanguage::x64);
+            settings.AddDisassemblyZone(start, size, start, language);
         REQUIRE(canvas.Create(WIDTH, HEIGHT));
         view = std::make_unique<Instance>(object.get(), &settings);
         REQUIRE(view->Resize(WIDTH, HEIGHT));
@@ -756,6 +807,15 @@ class DissasmTestView
             if (button.y == static_cast<int>(row) + 1)
                 return button.c == expected;
         return false;
+    }
+    // the characters drawn on a row (from 0)
+    std::string GetRowText(uint32 row)
+    {
+        std::string text;
+        const auto* characters = canvas.GetCharactersBuffer() + static_cast<size_t>(row + 1u) * canvas.GetWidth();
+        for (uint32 x = 0; x < canvas.GetWidth(); x++)
+            text += characters[x].Code < 0x80 ? static_cast<char>(characters[x].Code) : '?';
+        return text;
     }
     void Click(uint32 row)
     {

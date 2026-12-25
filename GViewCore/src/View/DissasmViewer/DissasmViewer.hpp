@@ -1220,6 +1220,8 @@ namespace View
             bool DrawDissasmZone(DrawLineInfo& dli, DissasmCodeZone* zone);
             bool DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* zone);
             bool DrawDissasmJavaByteCodeZone(DrawLineInfo& dli, DissasmCodeZone* zone);
+            void InitJavaByteCodeZone(DissasmCodeZone* zone); // reads the class and builds its lines, once
+            bool MoveCursorToJavaByteCode(DissasmCodeZone* zone, uint64 fileOffset);
             bool PrepareDrawLineInfo(DrawLineInfo& dli);
 
             void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone, uint32 lineInZone = 0, uint64 lineAddress = 0);

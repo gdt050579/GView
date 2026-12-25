@@ -94,7 +94,13 @@ viewers and their settings classes:
   ``StructureAlignment::Natural``, or ``Pack2`` ... ``Pack16`` for ``#pragma pack(N)``. The offsets are aligned from
   the start of the structure and the padding is not shown.
 * **ContainerViewer** — Tree view for archives / container content. Settings:
-  ``GView::View::ContainerViewer::Settings``
+  ``GView::View::ContainerViewer::Settings``. ``SetItemDetailsCallback`` is optional: it shows the metadata and a
+  preview of the current item (see `Describing the items of a container`_).
+
+The viewers are shown in the order in which they are created, the first one when the file is opened. The user can change
+that order with the ``Viewers`` key of the ``[Type.<name>]`` section (see :doc:`configuration`), after ``PopulateWindow``
+returned: a plugin must not depend on the index of a viewer. A viewer is found there by its kind or by its name (the one shown in
+the command bar; ``SetName`` of ``ContainerViewer::Settings`` changes it).
 
 Key interfaces
 --------------
@@ -182,6 +188,79 @@ is deleted when the ``TemporaryFile`` handle is destroyed. Close the file before
    } else {
        // in-memory processing, or report status.message
    }
+
+Keeping data between sessions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``GView::App::FileCache`` keeps named binary records about the analysed file. Type plugins, generic plugins and the viewers share one
+cache file per analysed file (see :doc:`configuration` for its place); the *owner* name (``[A-Za-z0-9._-]``, use the name of the plugin)
+separates their records. Never write a file of your own next to the analysed one::
+
+   constexpr uint32 NOTES_VERSION = 1;
+
+   bool MyTypeFile::LoadNotes() {
+       GView::App::FileCache cache;
+       if (cache.Open(obj, "MyFormat") != GView::App::FileCacheStatus::Loaded)
+           return false; // GetStatus and GetErrorText tell a file without a cache from one that can not be used
+       auto record    = cache.Get("Notes"); // valid as long as `cache`
+       uint32 version = 0;
+       if (record.GetLength() < sizeof(version))
+           return false;
+       memcpy(&version, record.GetData(), sizeof(version));
+       return version == NOTES_VERSION && ParseNotes(record);
+   }
+
+   bool MyTypeFile::SaveNotes(const std::vector<uint8>& notes) {
+       GView::App::FileCache cache;
+       cache.Open(obj, "MyFormat");
+       if (!cache.Set("Notes", BufferView(notes.data(), notes.size())))
+           return false;
+       return cache.Save().ok; // the records of the other owners are kept
+   }
+
+* **The records are hostile input.** A crafted cache file can come with a sample: GView checks the structure of the file, the plugin
+  checks the content of its records as it does for the analysed file. Start a record with a version.
+* The records are loaded only for the content they were saved for: the size of the file and a hash of its first and last 64 KiB. When
+  they depend on other bytes, keep a hash of those bytes in a record; with ``acceptChangedFile`` the records are given for a changed file
+  too and the plugin decides.
+* ``Open`` moves the window of the ``DataCache``: a ``BufferView`` of the object obtained before can not be used after it. ``Open`` and
+  ``Save`` read the cache file: call them for a command or when the window is opened, never while painting.
+* ``Save`` replaces the file only when the new one is complete. A file that could not be used is copied to ``.bak`` first;
+  ``KeepBackupOnSave`` asks for that copy when the plugin finds that its records are not valid.
+* ``Save`` fails (silently) for Learning and Evaluation Mode content that must stay in memory and while ``Export`` is restricted.
+  The data has to be usable without a cache.
+* Limits: 128 MiB for a record, 256 MiB for the file, 262144 records for an owner.
+
+Describing the items of a container
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A container plugin can implement ``ContainerViewer::ItemDetailsInterface`` and register it with
+``Settings::SetItemDetailsCallback``. The viewer calls it once when another item becomes current (never for the root of
+the tree) and shows what it receives next to the icon: a list of fields and a preview. An area without content is not
+shown, and a plugin that does not set the callback keeps the viewer without these areas::
+
+   bool MyArchive::OnItemDetails(std::u16string_view path, TreeViewItem item, uint32 maxPreviewSize,
+                                 ContainerViewer::ItemDetails& details) {
+       const auto index = item.GetData(static_cast<uint64>(-1));  // set in PopulateItem
+       if (index >= entries.size()) return false;                 // nothing is shown
+       const auto& entry = entries[index];
+       details.AddField("Name", entry.name);
+       details.AddField("Encrypted", entry.encrypted ? "yes" : "no");
+       if (entry.encrypted) return true;                          // metadata only
+       const auto size = std::min<uint64>(entry.size, maxPreviewSize);
+       details.SetPreview(obj->GetData().Get(entry.offset, static_cast<uint32>(size), false));
+       return true;
+   }
+
+* The callback runs while the user moves through the tree: do not open dialogs, ask for passwords or decompress an
+  entire item. Skip the preview when it is not cheap.
+* Read at most ``maxPreviewSize`` bytes, never a size taken from the file. The viewer copies at most that many.
+* ``SetDeflatedPreview`` takes the start of a raw deflate stream (at most ``ItemDetails::MAX_COMPRESSED_PREVIEW`` bytes
+  are read) and keeps the first ``maxPreviewSize`` bytes of the result. It returns ``false`` for an invalid stream.
+* The viewer decides between text (UTF-8 or UTF-16 without control characters) and a hex dump, and replaces the
+  characters of names and values that would disturb the screen.
+
+The ZIP plugin (``Types/ZIP/src/ItemDetails.cpp``) is the reference implementation.
 
 PositionToColorInterface (buffer highlighting)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

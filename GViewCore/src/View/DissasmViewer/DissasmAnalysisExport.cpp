@@ -1,5 +1,6 @@
 #include "DissasmAnalysisExport.hpp"
 #include "DissasmCodeZone.hpp"
+#include "DissasmLegacyCache.hpp"
 #include "DissasmChainedFixups.hpp"
 #include "DissasmObjC.hpp"
 #include "DissasmRtti.hpp"
@@ -8,6 +9,7 @@
 #include "DissasmSignatures.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
+#include "jclass/class_listing.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -63,20 +65,25 @@ void BuildAnalysisZones(SettingsData& settings)
 // the cache of the file (next to it, or in the folder of the user): the comments and the names of the user
 void LoadAnalysisCache(DissasmCache& cache, Reference<GView::Object> obj, SettingsData* settings)
 {
+    bool loaded = false;
+    std::vector<bool> withoutRecords; // the locations
     for (const bool sameLocation : { true, false }) {
-        const auto path = DissasmCache::GetCacheFilePath(obj->GetPath(), sameLocation);
-        std::error_code error;
-        if (!std::filesystem::exists(path, error))
-            continue;
-        if (cache.LoadCacheFile(path.u16string()) && settings->ValidateCacheData(cache, obj)) {
-            cache.hasCache = true;
-            if (ApplyCachedUserEdits(*settings, cache, obj).applied)
-                BuildAnalysisZones(*settings); // the zones edited by the user (they can depend on the edits of the structures)
-            MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
-            return;
+        const auto result = LoadDissasmCache(cache, *settings, obj, sameLocation);
+        if (result == DissasmCacheLoad::Loaded) {
+            loaded = true;
+            break;
         }
-        cache.ClearCache(true);
+        if (result == DissasmCacheLoad::NoRecords)
+            withoutRecords.push_back(sameLocation);
     }
+    // compatibility: the old .dissasm.cache files, after the current ones
+    for (size_t index = 0; index < withoutRecords.size() && !loaded; index++)
+        loaded = LoadLegacyDissasmCache(cache, *settings, obj, withoutRecords[index]);
+    if (!loaded)
+        return;
+    if (ApplyCachedUserEdits(*settings, cache, obj).applied)
+        BuildAnalysisZones(*settings); // the zones edited by the user (they can depend on the edits of the structures)
+    MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
 }
 
 json ZoneToJson(DissasmCodeZone& zone, SettingsData* settings, const DissasmCodeZoneInitData& initData)
@@ -174,6 +181,60 @@ json ZoneToJson(DissasmCodeZone& zone, SettingsData* settings, const DissasmCode
     result["aiComments"] = CommentsToJson(zone.aiComments, base);
     return result;
 }
+
+// a zone of Java bytecode: the class and its members; `listingOutput` (can be null) receives the lines of the view
+json JavaZoneToJson(const DissasmCodeZone& zone, GView::Utils::DataCache& cache, std::string* listingOutput)
+{
+    const auto& details  = zone.zoneDetails;
+    uint64 availableSize = 0;
+    const auto data      = JClass::ReadClassData(cache, details.startingZonePoint, details.size, availableSize);
+    JClass::ClassFile classFile;
+    const bool isComplete = classFile.Parse(data, availableSize);
+
+    const auto nameOf = [&](uint16 index) {
+        std::string name;
+        JClass::AppendEscaped(name, classFile.GetUtf8(index).value_or(std::string_view()));
+        return name;
+    };
+    const auto membersToJson = [&](const std::vector<JClass::Member>& members) {
+        json list = json::array();
+        for (const auto& member : members)
+            list.push_back({ { "fileOffset", Hex(details.startingZonePoint + member.offset) },
+                             { "name", nameOf(member.nameIndex) },
+                             { "descriptor", nameOf(member.descriptorIndex) },
+                             { "flags", Hex(member.accessFlags) } });
+        return list;
+    };
+    const auto classToJson = [&](const std::optional<uint16>& index) {
+        return index.value_or(0) != 0 ? json(JClass::GetClassName(classFile, index.value())) : json(nullptr);
+    };
+    json interfaces = json::array();
+    for (const auto index : classFile.interfaces)
+        interfaces.push_back(JClass::GetClassName(classFile, index));
+
+    json result = { { "language", "JavaByteCode" },
+                    { "name", details.name },
+                    { "fileOffset", Hex(details.startingZonePoint) },
+                    { "size", Hex(details.size) },
+                    { "class", classToJson(classFile.thisClass) },
+                    { "superClass", classToJson(classFile.superClass) },
+                    { "interfaces", std::move(interfaces) },
+                    { "fields", membersToJson(classFile.fields) },
+                    { "methods", membersToJson(classFile.methods) } };
+    if (classFile.majorVersion.has_value())
+        result["version"] = std::to_string(classFile.majorVersion.value()) + "." + std::to_string(classFile.minorVersion.value_or(0));
+    if (!isComplete)
+        result["error"] = classFile.error;
+
+    if (listingOutput != nullptr) {
+        JClass::Listing listing;
+        JClass::BuildListing(classFile, availableSize, listing);
+        for (uint32 line = 0; line < listing.GetLinesCount(); line++)
+            listingOutput->append(listing.GetLine(line)).append("\n");
+        listingOutput->append("\n");
+    }
+    return result;
+}
 } // namespace
 
 bool GView::View::DissasmViewer::BuildAnalysisJson(
@@ -209,7 +270,9 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
                 order.push_back(index);
     for (const size_t index : order) {
         const auto zone = static_cast<DissasmCodeZone*>(settings->parseZones[index].get());
-        auto& initData  = initDatas[index];
+        if (zone->zoneDetails.language == DisassemblyLanguage::JavaByteCode)
+            continue; // no native code (JavaZoneToJson)
+        auto& initData                         = initDatas[index];
         initData.enableDeepScanDissasmOnStart  = true; // at once: there is no window to show a partial analysis
         initData.enableLocalVariablesDetection = true;
         initData.visibleRows                   = 1;
@@ -294,7 +357,9 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
     nlohmann::json zones = nlohmann::json::array();
     for (size_t index = 0; index < settings->parseZones.size(); index++) {
         const auto zone = static_cast<DissasmCodeZone*>(settings->parseZones[index].get());
-        if (std::find(analyzedZones.begin(), analyzedZones.end(), zone) == analyzedZones.end())
+        if (zone->zoneDetails.language == DisassemblyLanguage::JavaByteCode)
+            zones.push_back(JavaZoneToJson(*zone, obj->GetData(), options.listingOutput));
+        else if (std::find(analyzedZones.begin(), analyzedZones.end(), zone) == analyzedZones.end())
             zones.push_back({ { "fileOffset", Hex(zone->zoneDetails.startingZonePoint) }, { "error", "the zone could not be disassembled" } });
         else
             zones.push_back(ZoneToJson(*zone, settings.get(), initDatas[index]));

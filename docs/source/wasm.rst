@@ -78,6 +78,8 @@ What is different from the native GView
   (the browser allows it only on ``https://`` or ``http://localhost`` pages). ``Ctrl+V`` / ``Shift+Insert`` (``Cmd+V``
   on macOS) paste text copied in another tab or application. A paste started from a context menu inside GView uses
   the last text copied or pasted in GView.
+* **Tutorial.** The tutorial made with *Help > Tutorial editor* and used by *Help > Tutorial* is ``GView.tutorial`` in the
+  home folder, kept by the persistent storage (see :doc:`tutorial_editor`).
 * **Keyboard.** The browser keeps some shortcuts for itself (for example Ctrl+W, Ctrl+T, Ctrl+N). The ``Keyboard.Ctrl`` /
   ``Keyboard.Alt`` keys of the ``[AppCUI]`` section remap the modifiers if needed.
 * Closing the last window does not end GView: the desktop stays open so more files can be dropped on the page.

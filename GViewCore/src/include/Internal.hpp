@@ -505,6 +505,22 @@ namespace Type
         Interface* CreateFromString(std::string_view stringRepresentation);
     } // namespace Matcher
 
+    // the order of the viewers of a window ("Viewers" key of a [Type.<name>] section)
+    namespace ViewerOrder
+    {
+        constexpr uint32 MAX_ENTRIES     = 32; // the other entries of the list are ignored
+        constexpr size_t MAX_NAME_LENGTH = 64; // a longer entry is ignored
+
+        struct Viewer {
+            std::string_view kind; // FileWindow::GetViewerKind
+            std::string_view name; // ViewControl::GetName
+        };
+        // the names of the list, each one once, in the form used by Sort (empty: no list)
+        std::vector<std::string> Read(const AppCUI::Utils::IniValue& value);
+        // the indexes of the viewers in the wanted order: the listed ones, then the others as they were
+        std::vector<uint32> Sort(const std::vector<std::string>& order, std::span<const Viewer> viewers);
+    } // namespace ViewerOrder
+
     struct PluginCommand
     {
         FixSizeString<25> name;
@@ -517,6 +533,7 @@ namespace Type
         Matcher::Interface* pattern;
         std::vector<Matcher::Interface*> patterns;
         std::vector<PluginCommand> commands;
+        std::vector<std::string> viewersOrder;
         uint64 extension;
         std::set<uint64> extensions;
         FixSizeString<27> name;
@@ -556,6 +573,11 @@ namespace Type
         {
             return commands;
         }
+        // see ViewerOrder (empty: the order of the plugin)
+        inline const std::vector<std::string>& GetViewersOrder() const
+        {
+            return viewersOrder;
+        }
         void ApplyKeyBindings(const App::Keys::Registry& registry);
         std::string GetKeysSection() const;
 
@@ -592,6 +614,7 @@ namespace App
         constexpr int SHOW_TUTORIAL     = 110003;
         constexpr int COURSE_GUIDE      = 110004; // the quick guide of Learning and Evaluation Mode
         constexpr int COURSE_SCORE      = 110005; // the score details of Learning and Evaluation Mode
+        constexpr int TUTORIAL_EDITOR   = 110006;
 
         constexpr int OPEN_FILE         = 120000;
         constexpr int OPEN_FOLDER       = 120001;
@@ -831,6 +854,7 @@ namespace App
         void OpenFolder();
         void ShowErrors();
         void ShowTutorial();
+        void ShowTutorialEditor();
         void ShowAboutWindow();
         void ShowRestrictedModeWindow();
         void ShowKeyboardShortcuts();
@@ -1083,6 +1107,7 @@ namespace App
         void ShowGoToDialog();
         void ShowFindDialog();
         void ShowCopyDialog();
+        void SortViewers(); // as the settings of the type plugin ask
 
       public:
         FileWindow(std::unique_ptr<GView::Object> obj, Reference<GView::App::Instance> gviewApp, Reference<Type::Plugin> typePlugin);
@@ -1122,6 +1147,7 @@ namespace App
         // title = object name [+ " - Teacher solution[ (replay)]"] [+ " - " + course watermark]
         void RefreshTitle();
         std::string_view GetCurrentViewerKind();
+        static std::string_view GetViewerKind(Reference<View::ViewControl> viewer);
         // the disassembly view of the window (any tab), nullptr when it has none
         View::DissasmViewer::Instance* FindDissasmView();
         // makes the disassembly view the shown one; false when the window has none
@@ -1220,6 +1246,22 @@ namespace App
         static void RemoveFolder() noexcept;
 
         static constexpr size_t MAX_NAME_LENGTH = 64;
+    };
+
+    // Location of the cache files (FileCache.cpp): next to the analysed file or in the cache folder of the user.
+    struct FileCacheAccess {
+        static void SetSameLocation(bool value);
+        static bool GetSameLocation();
+        // empty => the default folder of the user (the tests use another one)
+        static void SetUserFolder(const std::filesystem::path& folder);
+        // [GView] Config.CacheSameLocationAsAnalyzedFile, or its old place [View.Dissasm]
+        static bool ReadSameLocation(AppCUI::Utils::IniObject& ini);
+        // moves the value to [GView] (written with its default when it does not exist)
+        static void UpdateSettings(AppCUI::Utils::IniObject& ini);
+        // FileCache::Open with a given location
+        static FileCacheStatus Open(FileCache& cache, Reference<GView::Object> object, std::string_view owner, bool acceptChangedFile, bool sameLocation);
+        // empty when the cache is not opened
+        static const std::filesystem::path& GetPath(const FileCache& cache);
     };
 
     class ErrorDialog : public AppCUI::Controls::Window

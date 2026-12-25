@@ -7,5 +7,8 @@ target_sources(GViewCore PRIVATE
 	StartsWithMatcher.cpp
 	LineStartsWithMatcher.cpp
 	TextParser.cpp
-	FolderViewPlugin.cpp)
+	FolderViewPlugin.cpp
+	ViewerOrder.cpp)
+
+add_testing_sources(GViewCore tests_viewerorder.cpp)
 

@@ -133,6 +133,9 @@ bool Plugin::Init(AppCUI::Utils::IniSection section)
         this->extension = EXTENSION_EMPTY_HASH;
     }
 
+    // the order of the viewers
+    this->viewersOrder = ViewerOrder::Read(section.GetValue("Viewers"));
+
     // commands
     for (auto item : section)
     {

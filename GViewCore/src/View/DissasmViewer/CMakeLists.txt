@@ -21,6 +21,8 @@ target_sources(
 	DissasmFunctionUtils.cpp
 	DissasmCache.hpp
 	DissasmCache.cpp
+	DissasmLegacyCache.hpp
+	DissasmLegacyCache.cpp
 	DissasmAnalysisExport.hpp
 	DissasmAnalysisExport.cpp
 	DissasmChainedFixups.hpp
@@ -77,20 +79,17 @@ target_sources(
 	x86_x64/X86UpxStub.hpp
 	x86_x64/X86UpxStub.cpp
 
-	jclass/allocator.cpp
-	jclass/ast.cpp
-	jclass/ast.hpp
-	jclass/buffer_reader.cpp
+	jclass/class_listing.cpp
+	jclass/class_listing.hpp
 	jclass/class_parser.cpp
 	jclass/class_parser.hpp
-	jclass/global.hpp
-	jclass/raw_opcodes.hpp
+	jclass/opcodes.cpp
+	jclass/opcodes.hpp
 	jclass/DissasmJClass.cpp
 )
 
 add_testing_sources(GViewCore tests_dissasmviewer.cpp)
 add_testing_sources(GViewCore "tests_dissasmreplay.cpp;tests_dissasm_fixture.hpp;tests_dissasm_fuzz.hpp")
-target_sources(GViewCore PRIVATE jclass/GViewJClass.natvis)
 add_testing_sources(GViewCore tests_dissasm_zone_buttons.cpp)
 add_testing_sources(GViewCore tests_dissasm_file_content.cpp)
 add_testing_sources(GViewCore tests_dissasm_collapsible_zones.cpp)
@@ -99,3 +98,5 @@ add_testing_sources(GViewCore tests_dissasm_structures.cpp)
 add_testing_sources(GViewCore tests_dissasm_user_labels.cpp)
 add_testing_sources(GViewCore tests_dissasm_zone_edit.cpp)
 add_testing_sources(GViewCore tests_dissasm_structure_edit.cpp)
+add_testing_sources(GViewCore tests_dissasm_cache.cpp)
+add_testing_sources(GViewCore tests_dissasm_jclass.cpp)

@@ -1073,7 +1073,7 @@ TEST_CASE("ZoneSplitInTheView", "[Dissasm]ZoneEdit")
 {
     // the whole way: split, split again, saved, opened by another view, merged; a cache next to a file that does not exist
     const auto path      = std::filesystem::temp_directory_path() / "gview_zone_split_test.bin";
-    const auto cachePath = DissasmCache::GetCacheFilePath(path.u16string(), true);
+    const auto cachePath = std::filesystem::path(path) += ".gview.cache";
     std::error_code ec;
     std::filesystem::remove(cachePath, ec);
     const auto fileData = SplitCode();
