@@ -56,6 +56,9 @@ std::unique_ptr<GView::Object> MakeObject(
     GView::Utils::DataCache cache;
     REQUIRE(cache.Init(std::move(file), 1)); // 64K cache
     const auto pathText = path.u16string();
+    // AppCUI copies an empty UTF-16 text with memcpy into a buffer that is not allocated (UBSan): an empty path is given as ASCII
+    if (pathText.empty())
+        return std::make_unique<GView::Object>(type, std::move(cache), nullptr, name, std::string_view(""), 0);
     return std::make_unique<GView::Object>(type, std::move(cache), nullptr, name, std::u16string_view(pathText), 0);
 }
 

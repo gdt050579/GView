@@ -108,7 +108,7 @@ TEST_CASE("Viewers order: viewers of the same kind", "[ViewerOrder]")
 TEST_CASE("Viewers order: a type plugin reads its setting", "[ViewerOrder]")
 {
     IniObject ini;
-    REQUIRE(ini.CreateFromString("[Type.A]\nviewers = [DissasmViewer, BufferViewer]\n[Type.B]\nPriority = 1\n"));
+    REQUIRE(ini.CreateFromString("[Type.A]\nDescription = A\nviewers = [DissasmViewer, BufferViewer]\n[Type.B]\nDescription = B\nPriority = 1\n"));
     Plugin a, b;
     REQUIRE(a.Init(ini.GetSection("Type.A")));
     REQUIRE(b.Init(ini.GetSection("Type.B")));
@@ -165,7 +165,7 @@ Names WindowViewers(std::string_view setting)
     Names names;
     {
         IniObject ini;
-        REQUIRE(ini.CreateFromString(std::string("[Type.TEST]\nPriority = 1\n").append(setting)));
+        REQUIRE(ini.CreateFromString(std::string("[Type.TEST]\nDescription = test\nPriority = 1\n").append(setting)));
         Plugin plugin;
         REQUIRE(plugin.Init(ini.GetSection("Type.TEST")));
 
