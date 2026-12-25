@@ -6,6 +6,7 @@
 #include "DissasmIOHelpers.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "DissasmReplayRecorder.hpp"
+#include "DissasmZoneEdit.hpp"
 #include "x86_x64/DissasmX86LocalVariables.hpp"
 
 #include <algorithm>
@@ -366,6 +367,12 @@ void Instance::LoadCacheData()
         return;
     }
     cacheData.hasCache = true;
+    // the zones edited by the user, before any of them is analyzed; the records of the zones are under their edited offsets
+    const auto editsResult = ApplyCachedZoneEdits(*settings, cacheData, obj->GetData().GetSize());
+    if (editsResult == DissasmZoneEditsResult::Applied)
+        RecomputeDissasmZones();
+    else if (editsResult == DissasmZoneEditsResult::Rejected)
+        cacheData.keepBackupOnSave = true; // the next save does not have the edits: a copy of the file does
     // the records keyed by the first line of the zone (old layout) are moved to the file offset key of their zone
     MigrateLegacyCodeZoneRecords(cacheData, settings->parseZones);
     replay->LoadFromCache(cacheData); // the replay journal of the file (one record for the file)
@@ -806,6 +813,32 @@ static void UserDataRangesToBuffer(const std::vector<DissasmInstructionSet::Data
     }
 }
 
+void GView::View::DissasmViewer::ForgetCodeZoneRecords(DissasmCache& cache, const DissasmCodeZone& zone)
+{
+    const auto unappliedName = std::string(UNAPPLIED_CODE_ZONE_RECORD_PREFIX) + std::to_string(zone.zoneDetails.startingZonePoint);
+    if (zone.mergedUnappliedRecord)
+        cache.zonesData.erase(unappliedName);
+    LocalString<64> name;
+    FormatCodeZoneRecordName(name, zone);
+    // as SaveCacheData: kept aside, an older record kept aside stays as it is
+    if (auto record = cache.zonesData.extract(name.GetText()); !record.empty() && zone.cacheRecordRejected) {
+        record.key() = unappliedName;
+        cache.zonesData.insert(std::move(record));
+    }
+    for (const auto format : { FormatUserDataRecordName,
+                               FormatUserFunctionsRecordName,
+                               FormatUserStructuresRecordName,
+                               FormatOperandStructuresRecordName,
+                               FormatOperandConstantsRecordName,
+                               FormatBookmarksRecordName,
+                               FormatRepeatableCommentsRecordName,
+                               FormatUserPrototypesRecordName,
+                               FormatUserLabelsRecordName }) {
+        format(name, zone);
+        cache.zonesData.erase(name.GetText());
+    }
+}
+
 void Instance::SaveCacheData()
 {
     if (!config.EnableDeepScanDissasmOnStart)
@@ -983,7 +1016,8 @@ bool SettingsData::SaveToCache(DissasmCache& cache, Reference<GView::Object> obj
 {
     std::vector<std::byte> buffer;
     LocalString<64> zoneName;
-    for (auto& [start, zone] : disassemblyZones) {
+    // the zones of the plugin, not the ones edited by the user: they are validated before the edits are applied
+    for (const auto& [start, zone] : GetPluginZones(*this)) {
         // the version 1 record (the hash of the first data cache window): the readers of version 1 still validate the file
         if (!zone.ToBuffer(buffer, obj, false))
             return false;
@@ -997,7 +1031,10 @@ bool SettingsData::SaveToCache(DissasmCache& cache, Reference<GView::Object> obj
         if (!cache.AddRegion(zoneName.GetText(), buffer.data(), (uint32) buffer.size()))
             return false;
     }
-    return true;
+    if (zoneEdits.empty())
+        return true;
+    ZoneEditsToBuffer(zoneEdits, buffer);
+    return cache.AddRegion(std::string(DISSASM_ZONE_EDITS_RECORD), buffer.data(), static_cast<uint32>(buffer.size()));
 }
 
 bool SettingsData::ValidateCacheData(DissasmCache& cache, Reference<GView::Object> obj)
@@ -1005,7 +1042,7 @@ bool SettingsData::ValidateCacheData(DissasmCache& cache, Reference<GView::Objec
     std::vector<std::byte> buffer;
     LocalString<64> zoneName;
     uint32 validatedZones = 0;
-    for (auto& [start, zone] : disassemblyZones) {
+    for (const auto& [start, zone] : GetPluginZones(*this)) {
         // every version: the version 1 record (or the raw structure written before the field by field format). A zone without a record
         // is a zone the plugin did not give when the cache was saved (the PE plugin gave only .text): the other zones validate the file
         zoneName.SetFormat("DisassemblyZone.%llu", start);
@@ -1259,6 +1296,12 @@ static void ApplyAddressKeyedVariables(
     }
     zone.RemoveRootAnnotationLines(removedLines);
     zoneLinesChanged = true;
+}
+
+void GView::View::DissasmViewer::RemoveUserRemovedVariables(DissasmCodeZone& zone, const std::set<std::pair<uint64, int32>>& removed)
+{
+    bool zoneLinesChanged = false;
+    ApplyAddressKeyedVariables(zone, {}, removed, zoneLinesChanged);
 }
 
 // a version 3 / 4 / 5 / 6 record: [comments][label names][local variables][decimal operands], from version 4 [collapsible zones], from

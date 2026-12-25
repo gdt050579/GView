@@ -34,6 +34,10 @@ target_sources(
 	DissasmAssistantRequest.hpp
 	DissasmAnnotations.hpp
 	DissasmAnnotations.cpp
+	DissasmZoneEdit.hpp
+	DissasmZoneEdit.cpp
+	DissasmZoneEditDialog.hpp
+	DissasmZoneEditDialog.cpp
 	DissasmSignatures.hpp
 	DissasmSignatures.cpp
 	DissasmApiPrototypes.cpp
@@ -88,3 +92,4 @@ add_testing_sources(GViewCore tests_dissasm_collapsible_zones.cpp)
 add_testing_sources(GViewCore tests_dissasm_upx.cpp)
 add_testing_sources(GViewCore tests_dissasm_structures.cpp)
 add_testing_sources(GViewCore tests_dissasm_user_labels.cpp)
+add_testing_sources(GViewCore tests_dissasm_zone_edit.cpp)

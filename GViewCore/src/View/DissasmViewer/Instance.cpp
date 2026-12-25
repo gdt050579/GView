@@ -1263,8 +1263,7 @@ static std::tuple<DissasmParseZoneType, uint64, bool> GetParseZoneKey(const Pars
     }
 }
 
-// the analysis of a zone is valid for the other details (the name is only shown)
-static bool HaveSameAnalysis(const DisassemblyZone& first, const DisassemblyZone& second)
+bool GView::View::DissasmViewer::HaveSameAnalysis(const DisassemblyZone& first, const DisassemblyZone& second)
 {
     return first.startingZonePoint == second.startingZonePoint && first.size == second.size && first.entryPoint == second.entryPoint &&
            first.language == second.language && first.isData == second.isData && first.isUninitialized == second.isUninitialized &&
@@ -1282,6 +1281,8 @@ DissasmZonesUpdate GView::View::DissasmViewer::UpdateDissasmParseZones(SettingsD
     update.previousLines.reserve(previous.size());
     std::map<std::tuple<DissasmParseZoneType, uint64, bool>, uint32> newZones;
     uint32 newCodeZones = 0;
+    std::vector<bool> isTaken(zones.size(), false); // the new zones that have a previous one
+    std::vector<std::pair<size_t, DisassemblyZone>> goneCodeZones;
     for (uint32 index = 0; index < static_cast<uint32>(zones.size()); index++) {
         newZones.emplace(GetParseZoneKey(*zones[index]), index);
         if (zones[index]->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
@@ -1292,8 +1293,11 @@ DissasmZonesUpdate GView::View::DissasmViewer::UpdateDissasmParseZones(SettingsD
         auto& oldZone = previous[index];
         update.previousLines.push_back(oldZone->endingLineIndex - oldZone->startLineIndex);
         const auto found = newZones.find(GetParseZoneKey(*oldZone));
-        if (found != newZones.end())
+        if (found != newZones.end()) {
             update.newIndexes[index] = found->second;
+            isTaken[found->second]   = true;
+        } else if (oldZone->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
+            goneCodeZones.emplace_back(index, static_cast<const DissasmCodeZone&>(*oldZone).zoneDetails);
 
         if (oldZone->zoneType != DissasmParseZoneType::DissasmCodeParseZone) {
             // only their state is kept: the structure / the size can be another one now
@@ -1319,6 +1323,20 @@ DissasmZonesUpdate GView::View::DissasmViewer::UpdateDissasmParseZones(SettingsD
         update.removedCodeZones.push_back(std::move(oldZone));
     }
     update.hasNewCodeZones = newCodeZones > 0;
+    for (const auto& [previousIndex, gone] : goneCodeZones) {
+        uint64 mostBytes = 0;
+        for (uint32 index = 0; index < static_cast<uint32>(zones.size()); index++) {
+            if (isTaken[index] || zones[index]->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+                continue;
+            const auto& details = static_cast<const DissasmCodeZone&>(*zones[index]).zoneDetails;
+            const uint64 start  = std::max(gone.startingZonePoint, details.startingZonePoint);
+            const uint64 end    = std::min(GetZoneBytesEnd(gone.startingZonePoint, gone.size), GetZoneBytesEnd(details.startingZonePoint, details.size));
+            if (end > start && end - start > mostBytes) {
+                mostBytes                        = end - start;
+                update.newIndexes[previousIndex] = index;
+            }
+        }
+    }
 
     LinkCodeZones(zones);
     RelayoutDissasmParseZones(zones, params.textSize); // the lines of the text zones, every zone after the previous one
@@ -2660,7 +2678,7 @@ std::string Instance::ReplayStatusText() const
 
 bool Instance::IsCourseStateEmpty() const
 {
-    if (cacheData.hasCache || !replay->Journal().events.empty())
+    if (cacheData.hasCache || !replay->Journal().events.empty() || !settings->zoneEdits.empty())
         return false;
     for (const auto& zone : settings->parseZones)
         if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone && static_cast<const DissasmCodeZone*>(zone.get())->CanUndoEdit())

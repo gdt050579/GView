@@ -258,6 +258,71 @@ json GView::View::DissasmViewer::ExportZoneAnnotations(DissasmCodeZone& zone)
     return result;
 }
 
+std::optional<uint64> GView::View::DissasmViewer::RebaseToZone(uint64 relativeAddress, uint64 zoneStart, const DisassemblyZone& zone)
+{
+    if (relativeAddress > UINT64_MAX - zoneStart)
+        return {};
+    const uint64 fileOffset = zoneStart + relativeAddress;
+    if (fileOffset < zone.startingZonePoint || fileOffset - zone.startingZonePoint >= zone.size)
+        return {};
+    return fileOffset - zone.startingZonePoint;
+}
+
+// the first and the last address of an entry of the list `name` of ExportZoneAnnotations
+static std::optional<std::pair<uint64, uint64>> GetEntryAddresses(std::string_view name, const json& item)
+{
+    const auto address = [](const json& value, const char* field) -> std::optional<uint64> {
+        return value.is_object() && value.contains(field) ? ParseAddress(value[field]) : std::nullopt;
+    };
+    std::optional<uint64> first, last;
+    if (name == "collapsibleZones") {
+        if (item.is_object() && item.contains("first") && item.contains("last")) {
+            first = address(item["first"], "address");
+            last  = address(item["last"], "address");
+        }
+    } else if (name == "dataRanges") {
+        const uint64 size = item.is_object() && item.contains("size") && item["size"].is_number_unsigned() ? item["size"].get<uint64>() : 0;
+        first             = address(item, "address");
+        if (first.has_value() && size > 0 && size - 1u <= UINT64_MAX - first.value())
+            last = first.value() + (size - 1u);
+    } else {
+        first = address(item, "address");
+        if (!first.has_value())
+            first = address(item, "function");
+        last = first;
+    }
+    if (!first.has_value() || !last.has_value())
+        return {};
+    return std::make_pair(first.value(), last.value());
+}
+
+std::vector<json> GView::View::DissasmViewer::DistributeZoneAnnotations(
+      const json& annotations, uint64 zoneStart, const std::vector<DisassemblyZone>& zones, uint32& dropped)
+{
+    const uint64 base = annotations.contains("addressBase") ? ParseAddress(annotations["addressBase"]).value_or(zoneStart) : zoneStart;
+    std::vector<json> result;
+    for (const auto& zone : zones) // the addresses of the entries stay: only the address of the start of the zone changes (it may wrap around)
+        result.push_back({ { "fileOffset", Hex(zone.startingZonePoint) }, { "addressBase", Hex(base + (zone.startingZonePoint - zoneStart)) } });
+    for (const auto& entry : annotations.items()) {
+        if (!entry.value().is_array())
+            continue;
+        for (const auto& item : entry.value()) {
+            const auto addresses = GetEntryAddresses(entry.key(), item);
+            bool kept            = false;
+            for (size_t index = 0; addresses.has_value() && index < zones.size(); index++) {
+                if (!DissasmCodeZone::IsNativeCodeLanguage(zones[index].language) || !RebaseToZone(addresses->first - base, zoneStart, zones[index]) ||
+                    !RebaseToZone(addresses->second - base, zoneStart, zones[index]))
+                    continue;
+                result[index][entry.key()].push_back(item);
+                kept = true;
+            }
+            if (!kept)
+                dropped++;
+        }
+    }
+    return result;
+}
+
 json GView::View::DissasmViewer::BuildAnnotationsDocument(const std::vector<DissasmCodeZone*>& zones, std::string_view fileName)
 {
     json document = { { "format", DISSASM_ANNOTATIONS_FORMAT }, { "version", DISSASM_ANNOTATIONS_VERSION }, { "file", fileName } };
@@ -538,6 +603,8 @@ bool GView::View::DissasmViewer::BeginCodeZoneReanalysis(DissasmCodeZone& zone, 
 
 void GView::View::DissasmViewer::FinishCodeZoneReanalysis(DissasmCodeZone& zone, DissasmReanalysis& state, DissasmAnnotationsImport& imported)
 {
+    if (!state.removedVariables.empty())
+        RemoveUserRemovedVariables(zone, state.removedVariables);
     ImportZoneAnnotations(zone, state.annotations, imported); // clears the history: it comes back after
     zone.RestoreEditHistory(std::move(state.history));
 }
