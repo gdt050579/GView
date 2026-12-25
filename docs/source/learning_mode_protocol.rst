@@ -1238,7 +1238,7 @@ on purpose: a released GView drops the whole ``replay`` of a newer version, but 
 it does not know and keeps the times of the later events right, so the older clients still read these documents.
 Edit kinds use the annotations vocabulary (``comment``, ``name``,
 ``variable``, ``decimal``, ``zoneAdd``, ``zoneRemove``, ``dataRanges``, ``functions``, ``variableStructures``,
-``operandStructure``, ``operandConstant``, ``repeatableComment``, ``prototypes``); payloads: ``{"before","after"}``
+``operandStructure``, ``operandConstant``, ``repeatableComment``, ``prototypes``, ``label``); payloads: ``{"before","after"}``
 (texts; a missing key = none), ``{"operand"}``, ``{"first","last","name","collapsed"}``, lists ``{"before":[..],
 "after":[..]}``. Reading is tolerant (an unreadable zone or event is skipped and counted); a wrong ``format`` or a
 newer ``version`` is an error; a ``replay`` of a newer version is dropped. ``"encoding"`` is reserved (no compression

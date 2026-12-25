@@ -735,6 +735,52 @@ void GView::View::DissasmViewer::UserPrototypesToBuffer(const std::map<uint64, s
     }
 }
 
+constexpr uint32 DISSASM_USER_LABELS_MAGIC   = 0x4C554447; // "GDUL"
+constexpr uint32 DISSASM_USER_LABELS_VERSION = 1;
+
+static void FormatUserLabelsRecordName(LocalString<64>& name, const DissasmCodeZone& zone)
+{
+    name.SetFormat("DissasmUserLabels.%llu", static_cast<unsigned long long>(zone.zoneDetails.startingZonePoint));
+}
+
+std::map<uint64, std::string> GView::View::DissasmViewer::ReadUserLabels(const DissasmCache& cache, const DissasmCodeZone& zone)
+{
+    std::map<uint64, std::string> labels;
+    LocalString<64> name;
+    FormatUserLabelsRecordName(name, zone);
+    const auto entry = cache.zonesData.find(name.GetText());
+    if (entry == cache.zonesData.end() || !entry->second.data)
+        return labels;
+    const std::byte* start = entry->second.data.get();
+    const std::byte* end   = start + entry->second.size;
+    uint32 magic = 0, version = 0, count = 0;
+    if (!read_primitive(start, end, magic) || magic != DISSASM_USER_LABELS_MAGIC || !read_primitive(start, end, version) ||
+        version != DISSASM_USER_LABELS_VERSION || !read_primitive(start, end, count) || count > DISSASM_MAX_USER_LABELS)
+        return labels;
+    for (uint32 index = 0; index < count; index++) {
+        uint64 address = 0;
+        std::string label;
+        if (!read_primitive(start, end, address) || !read_u32_len_prefixed_string(start, end, label))
+            return {};
+        // the instruction that starts at the address is checked when the label is placed (PlaceUserLabels)
+        if (address < zone.zoneDetails.size && !label.empty() && label.size() <= DISSASM_MAX_USER_LABEL_NAME_SIZE)
+            labels[address] = std::move(label);
+    }
+    return labels;
+}
+
+void GView::View::DissasmViewer::UserLabelsToBuffer(const std::map<uint64, std::string>& labels, std::vector<std::byte>& buffer)
+{
+    buffer.clear();
+    append_bytes(buffer, DISSASM_USER_LABELS_MAGIC);
+    append_bytes(buffer, DISSASM_USER_LABELS_VERSION);
+    append_bytes(buffer, static_cast<uint32>(labels.size()));
+    for (const auto& [address, label] : labels) {
+        append_bytes(buffer, address);
+        append_string(buffer, label);
+    }
+}
+
 static void UserFunctionsToBuffer(const std::map<uint64, uint8>& functions, std::vector<std::byte>& buffer)
 {
     buffer.clear();
@@ -831,6 +877,9 @@ void Instance::SaveCacheData()
         FormatUserPrototypesRecordName(zoneName, *static_cast<DissasmCodeZone*>(zone.get()));
         if (auto entry = cacheData.zonesData.find(zoneName.GetText()); entry != cacheData.zonesData.end() && entry->second.data)
             keptRecords.insert_or_assign(zoneName.GetText(), std::move(entry->second));
+        FormatUserLabelsRecordName(zoneName, *static_cast<DissasmCodeZone*>(zone.get()));
+        if (auto entry = cacheData.zonesData.find(zoneName.GetText()); entry != cacheData.zonesData.end() && entry->second.data)
+            keptRecords.insert_or_assign(zoneName.GetText(), std::move(entry->second));
     }
     // the records of no zone: the legacy records that were not matched to a zone and the records kept aside before
     for (auto& [name, entry] : cacheData.zonesData) {
@@ -908,6 +957,12 @@ void Instance::SaveCacheData()
         if (!dissasmZone->userPrototypes.empty()) {
             UserPrototypesToBuffer(dissasmZone->userPrototypes, buffer);
             FormatUserPrototypesRecordName(zoneName, *dissasmZone);
+            if (!cacheData.AddRegion(zoneName.GetText(), buffer.data(), (uint32) buffer.size()))
+                return;
+        }
+        if (!dissasmZone->userLabels.empty()) {
+            UserLabelsToBuffer(dissasmZone->userLabels, buffer);
+            FormatUserLabelsRecordName(zoneName, *dissasmZone);
             if (!cacheData.AddRegion(zoneName.GetText(), buffer.data(), (uint32) buffer.size()))
                 return;
         }
@@ -1512,7 +1567,11 @@ bool DissasmCodeZone::TryLoadDataFromCache(DissasmCache& cache, bool& zoneLinesC
         return true;
     if (zoneType != DissasmParseZoneType::DissasmCodeParseZone)
         return false;
-    const bool loaded = TryLoadCodeZoneRecord(cache, zoneLinesChanged);
+    // the labels added by the user first: the names, the comments and the collapsible zones of the record may be on their lines
+    const bool labelsPlaced = PlaceUserLabels();
+    const bool loaded       = TryLoadCodeZoneRecord(cache, zoneLinesChanged);
+    if (labelsPlaced)
+        zoneLinesChanged = true;
     // a record that an older version could not apply (it was kept aside): its comments, names and zones come back
     if (MergeUnappliedRecord(cache))
         zoneLinesChanged = true;

@@ -214,6 +214,7 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
             zone->bookmarks              = ReadBookmarks(cache, *zone);
             zone->repeatableComments     = ReadRepeatableComments(cache, *zone);
             zone->userPrototypes         = ReadUserPrototypes(cache, *zone);
+            zone->userLabels             = ReadUserLabels(cache, *zone);
         }
         if (!zone->InitZone(initData))
             continue;
@@ -250,6 +251,7 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
                                           { "bookmarks", result.bookmarks },
                                           { "repeatableComments", result.repeatableComments },
                                           { "prototypes", result.prototypes },
+                                          { "labels", result.labels },
                                           { "skipped", result.skipped } };
         else
             root["annotationsImport"] = { { "error", optionError } };

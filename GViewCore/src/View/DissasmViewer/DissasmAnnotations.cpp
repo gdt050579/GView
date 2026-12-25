@@ -205,6 +205,13 @@ json GView::View::DissasmViewer::ExportZoneAnnotations(DissasmCodeZone& zone)
     if (!prototypes.empty())
         result["prototypes"] = std::move(prototypes);
 
+    // the labels added by the user (N); the renamed ones are in the names too
+    json labels = json::array();
+    for (const auto& [address, name] : zone.userLabels)
+        labels.push_back({ { "address", Hex(base + address) }, { "name", name } });
+    if (!labels.empty())
+        result["labels"] = std::move(labels);
+
     json names = json::array();
     for (const auto& [address, name] : zone.GetUserLabelNames())
         names.push_back({ { "address", Hex(base + address) }, { "name", name } });
@@ -402,6 +409,37 @@ void GView::View::DissasmViewer::ImportZoneAnnotations(DissasmCodeZone& zone, co
         result.bookmarks++;
     }
 
+    // the labels added by the user, before the names, the comments and the collapsible zones that may be on their lines: the ones the zone
+    // has (a new analysis has no line for them yet), then the ones of the document
+    bool labelsPlaced = zone.PlaceUserLabels();
+    std::map<uint64, std::string> newLabels;
+    for (const auto& item : ArrayField(zoneJson, "labels")) {
+        const auto address = item.is_object() && item.contains("address") ? rebase(item["address"]) : std::nullopt;
+        const auto name    = item.is_object() ? StringField(item, "name", DISSASM_MAX_USER_LABEL_NAME_SIZE) : std::nullopt;
+        if (!address.has_value() || !name.has_value() || name->find('\0') != std::string::npos)
+            result.skipped++;
+        else if (!zone.GetLabelNameAt(address.value()).empty()) { // it has a label (of the user, of the analysis): its name
+            if (zone.GetLabelNameAt(address.value()) == name.value() || zone.ApplyUserLabelName(address.value(), name.value()))
+                result.labels++;
+            else
+                result.skipped++;
+        } else
+            newLabels[address.value()] = name.value();
+    }
+    if (!newLabels.empty()) {
+        for (const auto& [address, name] : newLabels)
+            if (zone.userLabels.size() < DISSASM_MAX_USER_LABELS || zone.userLabels.contains(address))
+                zone.userLabels[address] = name;
+        labelsPlaced = zone.PlaceUserLabels() || labelsPlaced;
+        for (const auto& [address, name] : newLabels)
+            if (zone.IsUserLabel(address))
+                result.labels++;
+            else
+                result.skipped++; // no instruction starts there: kept for another analysis
+    }
+    if (labelsPlaced)
+        result.zonesWithNewLines.push_back(&zone);
+
     for (const auto& item : ArrayField(zoneJson, "names")) {
         const auto address = item.is_object() && item.contains("address") ? rebase(item["address"]) : std::nullopt;
         const auto name    = item.is_object() ? StringField(item, "name", MAX_NAME_SIZE) : std::nullopt;
@@ -474,7 +512,7 @@ void GView::View::DissasmViewer::ImportZoneAnnotations(DissasmCodeZone& zone, co
     }
     if (!collapsibles.empty()) {
         const size_t before = zone.collapsibleZones.size();
-        if (zone.ApplyCollapsibleZoneAnchors(collapsibles))
+        if (zone.ApplyCollapsibleZoneAnchors(collapsibles) && !labelsPlaced)
             result.zonesWithNewLines.push_back(&zone);
         const size_t placed = zone.collapsibleZones.size() - before;
         result.collapsibleZones += static_cast<uint32>(placed);
@@ -491,6 +529,7 @@ bool GView::View::DissasmViewer::BeginCodeZoneReanalysis(DissasmCodeZone& zone, 
     state.annotations            = ExportZoneAnnotations(zone); // the data of the user, by address
     state.history                = zone.TakeEditHistory();
     zone.dissasmType.annotations = {}; // the labels of the previous analysis (the deep scan gives new ones)
+    zone.ForgetPlacedUserLabels();     // FinishCodeZoneReanalysis places them again
     if (zone.InitZone(initData))
         return true;
     zone.RestoreEditHistory(std::move(state.history));
