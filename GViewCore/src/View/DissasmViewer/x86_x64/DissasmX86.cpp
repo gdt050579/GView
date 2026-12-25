@@ -1555,7 +1555,7 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
 
         dli.renderer.WriteSingleLineCharacterBuffer(0, dli.screenLineToDraw + 1u, chars, false);
 
-        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, zone);
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, zone->isCollapsed, zone);
         return true;
     }
 
@@ -1663,10 +1663,8 @@ bool Instance::DrawDissasmX86AndX64CodeZone(DrawLineInfo& dli, DissasmCodeZone* 
     const auto asmCacheLine = zone->asmPreCacheData.GetLine();
     if (!asmCacheLine)
         return false;
-    if (asmCacheLine->shouldAddButton) {
-        RegisterStructureCollapseButton(
-              dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed ? SpecialChars::TriangleRight : SpecialChars::TriangleLeft, zone, true);
-    }
+    if (asmCacheLine->shouldAddButton)
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, asmCacheLine->isZoneCollapsed, zone);
     uint32 arrowsColumn = UINT32_MAX;
     const AsmColumns columns = GetAsmColumns(zone);
     AsmLineSeparators separators;

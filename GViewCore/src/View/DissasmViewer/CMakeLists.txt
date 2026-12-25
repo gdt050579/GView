@@ -80,3 +80,4 @@ target_sources(
 add_testing_sources(GViewCore tests_dissasmviewer.cpp)
 add_testing_sources(GViewCore "tests_dissasmreplay.cpp;tests_dissasm_fixture.hpp;tests_dissasm_fuzz.hpp")
 target_sources(GViewCore PRIVATE jclass/GViewJClass.natvis)
+add_testing_sources(GViewCore tests_dissasm_zone_buttons.cpp)
