@@ -276,15 +276,17 @@ void Instance::OnMousePressed(int x, int y, Input::MouseButton button, Input::Ke
             (IsReadOnlyRole() ? readOnlyRightClickMenu : rightClickMenu).Show(this, x, y);
         }
     } else if (mpInfo.location == MouseLocation::Outside) {
-        // the buttons of the zones and the bullets of the collapsible zones inside the code zones; they are placed on screen rows (1 for the
-        // initial empty line), the zones use absolute lines
-        for (const auto* buttons : { &MyLine.buttons, &MyLine.bullets }) {
-            for (const auto& btn : *buttons)
-                if (btn.x == x && btn.y == y) {
-                    ChangeZoneCollapseState(btn.zone, Cursor.startViewLine + static_cast<uint32>(btn.y - 1));
+        // the buttons of the zones and of the collapsible zones inside the code zones; they are placed on screen rows (1 for the initial
+        // empty line). The view or the lines may have moved since they were drawn (a frame update runs before the click of the same event, a
+        // zone prepared in the paint moves the cursor): a button keeps its line in its zone, not the line that is on its row now
+        for (const auto& btn : MyLine.buttons)
+            if (btn.x == x && btn.y == y) {
+                // the lines of the zone itself moved (its analysis ended): the button is not there any more, the next paint draws it again
+                if (btn.lineInZone >= 2u && !static_cast<DissasmCodeZone*>(btn.zone)->HasCollapseButton(btn.lineInZone - 2u, btn.lineAddress, btn.isCollapsed))
                     return;
-                }
-        }
+                ChangeZoneCollapseState(btn.zone, btn.zone->startLineIndex + btn.lineInZone);
+                return;
+            }
     }
 }
 
@@ -353,8 +355,8 @@ bool Instance::NeedsWholeAnalysis(uint32 commandId)
         return false;
     // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
     // what they need themselves (GoTo: ResolveGoToText, Find: RunSearch, Save work: BuildWorkDocumentText)
-    const bool ownCommand = (commandId >= COMMAND_ADD_NEW_TYPE && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
-                            commandId <= static_cast<uint32>(RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE) ||
+    const bool ownCommand = (commandId >= COMMAND_ADD_SHOW_FILE_CONTENT && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
+                            commandId <= static_cast<uint32>(RIGHT_CLICK_CODE_ZONE_MERGE) ||
                             (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_ADD_ZONE);
     if (!ownCommand)
         return false;
@@ -365,6 +367,7 @@ bool Instance::NeedsWholeAnalysis(uint32 commandId)
     case COMMAND_JUMP_FORWARD:
     case COMMAND_GOTO_ADDRESS:
     case COMMAND_SHOW_ONLY_DISSASM:
+    case COMMAND_ADD_SHOW_FILE_CONTENT:
     case COMMAND_CHANGE_ADDRESS_MODE:
         return false;
     default:
@@ -719,9 +722,6 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         if (!frameUpdatesSeen || NeedsWholeAnalysis(static_cast<uint32>(ID)))
             FinishDeepScans(); // the commands that use the analysis (labels, cross references, the cache, the export)
         switch (ID) {
-        case COMMAND_ADD_NEW_TYPE:
-            Dialogs::MessageBox::ShowNotification("Info", "OK!");
-            return true;
         case COMMAND_ADD_SHOW_FILE_CONTENT:
             config.ShowFileContent = !config.ShowFileContent;
             this->RecomputeDissasmZones();
@@ -794,11 +794,26 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
         // case RIGHT_CLICK_MENU_CMD_NEW_COLLAPSE_ZONE:
         //     AddNewCollapsibleTextZone();
         //     return true;
+        case RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE:
+            NewStructure();
+            return true;
+        case RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE:
+            EditStructure();
+            return true;
+        case RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE:
+            DeleteStructure();
+            return true;
         case RIGHT_CLICK_ADD_COMMENT:
             AddComment();
             return true;
         case RIGHT_CLICK_CODE_ZONE_EDIT:
             EditDissasmCodeZoneCommand();
+            return true;
+        case RIGHT_CLICK_CODE_ZONE_SPLIT:
+            SplitDissasmCodeZoneCommand();
+            return true;
+        case RIGHT_CLICK_CODE_ZONE_MERGE:
+            MergeDissasmCodeZoneCommand();
             return true;
         case COMMAND_QUERY_FUNCTION_NAME:
         case RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_NAME_FUNCTION:

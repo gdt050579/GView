@@ -637,4 +637,128 @@ class DissasmTestInstance
     {
         delete instance;
     }
+
+    // the private parts of a view (Instance) the tests of its paints and clicks need
+    static auto& GetCursor(Instance& view)
+    {
+        return view.Cursor;
+    }
+    static const auto& GetButtons(const Instance& view)
+    {
+        return view.MyLine.buttons;
+    }
+    static auto& GetParseZones(Instance& view)
+    {
+        return view.settings->parseZones;
+    }
+    static uint32 GetLastLine(const Instance& view)
+    {
+        return view.Layout.totalLinesSize;
+    }
+    static void PlaceZones(Instance& view) // as OnStart, without the window and the cache
+    {
+        view.RecomputeDissasmLayout();
+        view.RecomputeDissasmZones();
+    }
+    static void ResizeZone(Instance& view, DissasmCodeZone& zone) // after a collapsible zone changed
+    {
+        view.AdjustZoneExtendedSize(&zone, zone.GetDisplayLinesCount() + 1u); // +1 for the title
+    }
+    static auto& GetSettings(Instance& view)
+    {
+        return *view.settings;
+    }
+    static void ReplaceZone(Instance& view, DissasmZoneChangePlan& plan)
+    {
+        view.ReplaceCodeZone(plan);
+    }
+    static void SaveCache(Instance& view) // next to the file of the object
+    {
+        view.config.EnableDeepScanDissasmOnStart    = true;
+        view.config.CacheSameLocationAsAnalyzedFile = true;
+        view.SaveCacheData();
+    }
+    static void LoadCache(Instance& view)
+    {
+        view.config.EnableDeepScanDissasmOnStart    = true;
+        view.config.CacheSameLocationAsAnalyzedFile = true;
+        view.LoadCacheData();
+    }
+};
+
+// a view of a file with x64 code zones, painted on a canvas: no window and no event loop, a paint / a frame update runs when a test asks it
+class DissasmTestView
+{
+    std::vector<unsigned char> file;
+    DummyType contentType;
+    std::unique_ptr<GView::Object> object;
+    AppCUI::Graphics::Canvas canvas;
+
+  public:
+    static constexpr int WIDTH = 120, HEIGHT = 30;
+    std::unique_ptr<Instance> view;
+
+    DissasmTestView(std::vector<unsigned char> fileData, std::initializer_list<std::pair<uint64, uint64>> codeZones, std::u16string_view path = u"loc")
+        : file(std::move(fileData))
+    {
+        REQUIRE(AppCUI::Application::InitForTests(WIDTH, HEIGHT));
+        auto memoryFile = std::make_unique<AppCUI::OS::MemoryFile>();
+        REQUIRE(memoryFile->Create(file.data(), file.size()));
+        GView::Utils::DataCache cache;
+        REQUIRE(cache.Init(std::move(memoryFile), static_cast<uint32>(file.size())));
+        object = std::make_unique<GView::Object>(GView::Object::Type::MemoryBuffer, std::move(cache), &contentType, "dummy", path, 1);
+        Settings settings;
+        for (const auto& [start, size] : codeZones)
+            settings.AddDisassemblyZone(start, size, start, DisassemblyLanguage::x64);
+        REQUIRE(canvas.Create(WIDTH, HEIGHT));
+        view = std::make_unique<Instance>(object.get(), &settings);
+        REQUIRE(view->Resize(WIDTH, HEIGHT));
+        DissasmTestInstance::PlaceZones(*view);
+    }
+    ~DissasmTestView()
+    {
+        view.reset();
+        (void) AppCUI::Application::RunTestScript(""); // no events: it ends the application
+    }
+
+    DissasmCodeZone& Zone(size_t index)
+    {
+        return static_cast<DissasmCodeZone&>(*DissasmTestInstance::GetParseZones(*view)[index]);
+    }
+    void Paint()
+    {
+        view->Paint(canvas);
+    }
+    // the frame updates until nothing changes any more; false when they never stop asking for a paint
+    bool Settle()
+    {
+        for (uint32 frame = 0; frame < 10000; frame++) {
+            const bool repaint = view->OnFrameUpdate();
+            if (repaint)
+                Paint();
+            else if (!view->HasPendingDeepScans())
+                return true;
+        }
+        return false;
+    }
+    void ShowLine(uint32 firstLine, uint32 cursorRow = 0)
+    {
+        auto& cursor         = DissasmTestInstance::GetCursor(*view);
+        cursor.startViewLine = firstLine;
+        cursor.lineInView    = cursorRow;
+        cursor.hasMovedView  = true;
+    }
+    // the button shown on a row (from 0); the triangle tells its state
+    bool HasButton(uint32 row, bool collapsed)
+    {
+        const auto expected = collapsed ? AppCUI::Graphics::SpecialChars::TriangleRight : AppCUI::Graphics::SpecialChars::TriangleDown;
+        for (const auto& button : DissasmTestInstance::GetButtons(*view))
+            if (button.y == static_cast<int>(row) + 1)
+                return button.c == expected;
+        return false;
+    }
+    void Click(uint32 row)
+    {
+        view->OnMousePressed(3, static_cast<int>(row) + 1, AppCUI::Input::MouseButton::Left, AppCUI::Input::Key::None);
+    }
 };

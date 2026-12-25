@@ -20,6 +20,15 @@ constexpr std::string_view DISSASM_ANNOTATIONS_FORMAT  = "gview-disassembly-anno
 constexpr uint32 DISSASM_ANNOTATIONS_VERSION           = 1;
 
 nlohmann::json ExportZoneAnnotations(DissasmCodeZone& zone);
+// the address of `relativeAddress` (relative to zoneStart, a file offset) relative to the start of the zone; none outside of the zone
+std::optional<uint64> RebaseToZone(uint64 relativeAddress, uint64 zoneStart, const DisassemblyZone& zone);
+// The annotations of a zone that started at zoneStart (ExportZoneAnnotations) for the zones that replace it: each one gets the entries inside of
+// it, by their file offsets (the addressBase moves with the start). An entry with a range (a data range, a collapsible zone) goes only to a zone
+// that has it whole. dropped: the entries that no zone has (they are added to it)
+std::vector<nlohmann::json> DistributeZoneAnnotations(
+      const nlohmann::json& annotations, uint64 zoneStart, const std::vector<DisassemblyZone>& zones, uint32& dropped);
+// the entries of `source` added to the ones of `target` (two zones that become one), with their addresses moved to the addressBase of `target`
+void MergeZoneAnnotations(nlohmann::json& target, nlohmann::json source);
 // the document of the zones: {format, version, file, zones: [...]}
 nlohmann::json BuildAnnotationsDocument(const std::vector<DissasmCodeZone*>& zones, std::string_view fileName);
 
@@ -41,8 +50,9 @@ struct DissasmAnnotationsImport {
     uint32 bookmarks         = 0; // the bookmarks of the user (IDA Alt+M)
     uint32 repeatableComments = 0; // the repeatable comments (IDA ;)
     uint32 prototypes         = 0; // the prototypes of the functions (IDA Y)
+    uint32 labels             = 0; // the labels added by the user (N)
     std::vector<DissasmCodeZone*> zonesToReanalyze; // their data ranges changed: a new analysis gives their lines
-    std::vector<DissasmCodeZone*> zonesWithNewLines; // a collapsed zone was placed: the size of the zone changed
+    std::vector<DissasmCodeZone*> zonesWithNewLines; // a collapsed zone or a label was placed: the size of the zone changed
 };
 // Adds the annotations of a zone of the document to the zone: the ones of the document win, the other data of the zone stays (nothing is
 // deleted). The history of the edits is cleared (an import is not an edit that can be undone).
@@ -66,6 +76,7 @@ struct DissasmCodeZoneInitData;
 struct DissasmReanalysis {
     nlohmann::json annotations;
     DissasmEditHistory history;
+    std::set<std::pair<uint64, int32>> removedVariables; // a zone that replaces another one (DissasmZoneEdit.hpp): the ones removed there
 };
 // the new analysis starts (InitZone with the budgets of initData: the deep scan may continue, IsDeepScanPending); false when the zone can
 // not be initialized. FinishCodeZoneReanalysis once the deep scan ended (committed or cancelled): the annotations and the history come back

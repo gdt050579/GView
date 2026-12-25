@@ -4,7 +4,6 @@
 #include <array>
 
 using AppCUI::uint32;
-constexpr uint32 COMMAND_ADD_NEW_TYPE           = 100;
 constexpr uint32 COMMAND_ADD_SHOW_FILE_CONTENT  = 101;
 constexpr uint32 COMMAND_EXPORT_ASM_FILE        = 102;
 constexpr uint32 COMMAND_JUMP_BACK              = 103;
@@ -79,7 +78,6 @@ constexpr uint32 COMMAND_NAV_OPEN         = 0xC00D;
 constexpr uint32 COMMAND_NAV_ADD_ZONE     = 0xC00E;
 
 using AppCUI::int32;
-// TODO: reenable
 constexpr int32 RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE    = 0;
 constexpr int32 RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE   = 1;
 constexpr int32 RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE = 2;
@@ -99,6 +97,8 @@ constexpr int32 RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_FN_NAME_AND_EXPLANATION = 14
 constexpr int32 RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_MITRE_TECHNIQUES        = 15;
 constexpr int32 RIGHT_CLICK_DISSASM_RENAME_LOCAL_VARIABLE                   = 16;
 constexpr int32 RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE                   = 17;
+constexpr int32 RIGHT_CLICK_CODE_ZONE_SPLIT                                 = 18;
+constexpr int32 RIGHT_CLICK_CODE_ZONE_MERGE                                 = 19;
 
 struct RightClickCommand {
     int commandID;
@@ -108,9 +108,6 @@ struct RightClickCommand {
 };
 
 inline RightClickCommand RIGHT_CLICK_MENU_COMMANDS[] = {
-    /*{ RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE, "New structure" },
-    { RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE, "Edit structure" },
-    { RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE, "Delete structure" },*/
     { RIGHT_CLICK_CLEAR_SELECTION, "Clear selections" },
 };
 
@@ -121,6 +118,10 @@ struct RightClickSubMenus {
 };
 
 const RightClickSubMenus RIGHT_CLICK_SUB_MENUS_COMMANDS[] = {
+    { "Structure",
+      { { RIGHT_CLICK_MENU_CMD_NEW_STRUCTURE, "New structure" },
+        { RIGHT_CLICK_MENU_CMD_EDIT_STRUCTURE, "Edit structure" },
+        { RIGHT_CLICK_MENU_CMD_DELETE_STRUCTURE, "Delete structure" } } },
     { "CollapsibleZone",
       { { RIGHT_CLICK_MENU_CMD_NEW_COLLAPSE_ZONE, "Add collapse zone" },
         { RIGHT_CLICK_DISSASM_REMOVE_COLLAPSE_ZONE, "Remove collapse zone" },
@@ -129,7 +130,8 @@ const RightClickSubMenus RIGHT_CLICK_SUB_MENUS_COMMANDS[] = {
     { "Comment", { { RIGHT_CLICK_ADD_COMMENT, "Add comment" }, { RIGHT_CLICK_REMOVE_COMMENT, "Remove comment" } } },
     { "LocalVariable",
       { { RIGHT_CLICK_DISSASM_RENAME_LOCAL_VARIABLE, "Rename local variable" }, { RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE, "Remove local variable" } } },
-    { "CodeZone", { { RIGHT_CLICK_CODE_ZONE_EDIT, "Edit zone" } } },
+    { "CodeZone",
+      { { RIGHT_CLICK_CODE_ZONE_EDIT, "Edit zone" }, { RIGHT_CLICK_CODE_ZONE_SPLIT, "Split zone" }, { RIGHT_CLICK_CODE_ZONE_MERGE, "Merge with next zone" } } },
     { "Assistant",
       {
             { RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_NAME_FUNCTION, "Ask appropriate name function" },
@@ -193,15 +195,15 @@ namespace View
             DissasmColors ConfigColors;
             uint32 ThemeVersion = 0; // incremented on every theme switch (OnThemeChanged): the views compare it when they paint
 
-            // TODO: reenable when the functionality is implemented
             //  Command Bar keys
-            // inline static DissasmCommand AddNewTypeCommand            = { Input::Key::F6, "AddNewType", "Add new data type", COMMAND_ADD_NEW_TYPE };
             inline static KeyboardControl ShowOnlyDissasmCommand = {
                 Input::Key::F3, "ShowOnlyDissasm", "Show only the dissasm code", COMMAND_SHOW_ONLY_DISSASM
             };
-            // inline static DissasmCommand ShowOrHideFileContentCommand = {
-            //     Input::Key::F9, "ShowOrHideFileContent", "Show or hide file content", COMMAND_ADD_SHOW_FILE_CONTENT
-            // };
+            // not F9: the requirement of a task window (LearningRequirement) and the panels (PanelSelect) use it
+            inline static KeyboardControl ShowOrHideFileContentCommand = { Input::Key::Ctrl | Input::Key::F9,
+                                                                           "ShowOrHideFileContent",
+                                                                           "Show or hide the bytes of the file that are outside of the zones",
+                                                                           COMMAND_ADD_SHOW_FILE_CONTENT };
             inline static KeyboardControl AsmExportFileContentCommand = {
                 Input::Key::Ctrl | Input::Key::F8, "AsmExportToFile", "Export ASM content to file", COMMAND_EXPORT_ASM_FILE
             };
@@ -313,8 +315,8 @@ namespace View
                 ReplayBackCommand, ReplayForwardCommand, ReplayToStartCommand, ReplayToEndCommand
             };
 
-            inline static std::array<std::reference_wrapper<KeyboardControl>, 23> CommandBarCommands = {
-                /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
+            inline static std::array<std::reference_wrapper<KeyboardControl>, 24> CommandBarCommands = {
+                ChangeAddressModeCommand,
                 GoToAddressCommand,
                 FindCommand,
                 ToggleKeyProfileCommand,
@@ -330,13 +332,14 @@ namespace View
                 ShowImportsCommand,
                 ShowStringsCommand,
                 FindNextCommand,
-                ShowOnlyDissasmCommand, /*ShowOrHideFileContentCommand,*/
+                ShowOnlyDissasmCommand,
+                ShowOrHideFileContentCommand,
                 AsmExportFileContentCommand,
                 JumpBackCommand,
                 JumpForwardCommand,
                 GotoEntrypointCommand,
                 CommandQueryFunctionName,
-                CommandQueryMITRETechnique
+                CommandQueryMITRETechnique,
             };
 
             // Other keys
@@ -353,12 +356,14 @@ namespace View
             };
             inline static KeyboardControl RemoveCommentCommand    = { Input::Key::Delete, "RemoveComment", "Remove comment", COMMAND_REMOVE_COMMENT };
             inline static KeyboardControl RenameLabelCommand      = {
-                Input::Key::N, "RenameLabel", "Rename label, function or local variable", COMMAND_RENAME_LABEL
+                Input::Key::N, "RenameLabel", "Rename label, function or local variable (on an instruction without a label: add one)", COMMAND_RENAME_LABEL
             };
-            inline static KeyboardControl RemoveLocalVariableCommand = { Input::Key::Shift | Input::Key::Delete,
-                                                                         "RemoveLocalVariable",
-                                                                         "Remove the local variable defined or used on the current line",
-                                                                         COMMAND_REMOVE_LOCAL_VARIABLE };
+            inline static KeyboardControl RemoveLocalVariableCommand = {
+                Input::Key::Shift | Input::Key::Delete,
+                "RemoveLocalVariable",
+                "Remove the local variable defined or used on the current line, or the label added on it with RenameLabel",
+                COMMAND_REMOVE_LOCAL_VARIABLE
+            };
             inline static KeyboardControl SaveCacheCommand        = {
                 Input::Key::Ctrl | Input::Key::S, "SaveCache", "Save dissasm cache (will automatically save on ESCAPE)", COMMAND_SAVE_DISSASM_CACHE
             };
@@ -480,8 +485,8 @@ namespace View
             };
             inline static Input::KeyMap Map;
 
-            inline static std::array<std::reference_wrapper<KeyboardControl>, 38> AllKeyboardCommands = {
-                /*AddNewTypeCommand,*/ ChangeAddressModeCommand,
+            inline static std::array<std::reference_wrapper<KeyboardControl>, 39> AllKeyboardCommands = {
+                ChangeAddressModeCommand,
                 ExportAnnotationsCommand,
                 ImportAnnotationsCommand,
                 CreateSignaturesCommand,
@@ -502,7 +507,8 @@ namespace View
                 ShowStringsCommand,
                 FindNextCommand,
                 ShowOnlyDissasmCommand,
-                /*ShowOrHideFileContentCommand,*/ AsmExportFileContentCommand,
+                ShowOrHideFileContentCommand,
+                AsmExportFileContentCommand,
                 JumpBackCommand,
                 JumpForwardCommand,
                 GotoEntrypointCommand,
@@ -518,7 +524,7 @@ namespace View
                 ReplayForwardCommand,
                 ReplayToStartCommand,
                 ReplayToEndCommand,
-                EditReplayJournalCommand
+                EditReplayJournalCommand,
             };
             bool Loaded;
 

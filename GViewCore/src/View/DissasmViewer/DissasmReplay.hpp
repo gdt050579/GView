@@ -142,8 +142,8 @@ bool IsValidReplayEvent(const DissasmReplayEvent& event, size_t zoneCount, size_
 //     Import: [u8 source] | Reanalysis: [varint zone] | Idle: [varint seconds] | Session: nothing
 //   Version 1 (read, never written): no flags byte (breaks false), the kinds up to Reanalysis. An older GView does not read a version 2
 //   record: it keeps its bytes and replaces them once it records events of its own.
-//   payload: the texts (Comment, LabelName, VariableName, OperandStructure, OperandConstant, RepeatableComment): [u8 flags: 1 before, 2 after]
-//            [before][after]; DecimalOperand: [varint numberIndex]; AddZone / RemoveZone: anchor(first) anchor(last) [name][u8 collapsed];
+//   payload: the texts (Comment, LabelName, VariableName, OperandStructure, OperandConstant, RepeatableComment, UserLabel): [u8 flags: 1 before,
+//            2 after][before][after]; DecimalOperand: [varint numberIndex]; AddZone / RemoveZone: anchor(first) anchor(last) [name][u8 collapsed];
 //            DataRanges: twice (before, after) [varint n] n x [varint start][varint size][u8 unit][u8 isOffset][u8 reference];
 //            UserFunctions: twice [varint n] n x [varint address][u8 flags]; VariableStructures: twice [varint n] n x [varint function]
 //            [svarint frameOffset][name]; UserPrototypes: twice [varint n] n x [varint function][text]
@@ -169,10 +169,10 @@ std::optional<std::pair<DissasmCommentAnchor, DissasmReplayEdit>> MakeReplayEdit
 DissasmEdit ToDissasmEdit(const DissasmReplayEdit& edit, const DissasmCommentAnchor& at);
 // the edits that need a new analysis of their zone (DissasmEditPlace::reanalyze)
 bool ReplayEditNeedsReanalysis(DissasmEdit::Kind kind);
-// the edits of a text (before / after): Comment, LabelName, VariableName, OperandStructure, OperandConstant, RepeatableComment
+// the edits of a text (before / after): Comment, LabelName, VariableName, OperandStructure, OperandConstant, RepeatableComment, UserLabel
 bool IsReplayTextEdit(DissasmEdit::Kind kind);
 // the names of the kinds of the edits in the work documents (the vocabulary of the annotations: comment, name, variable, decimal, zoneAdd,
-// zoneRemove, dataRanges, functions, variableStructures, operandStructure, operandConstant, repeatableComment, prototypes)
+// zoneRemove, dataRanges, functions, variableStructures, operandStructure, operandConstant, repeatableComment, prototypes, label)
 std::string_view ReplayEditKindName(DissasmEdit::Kind kind);
 std::optional<DissasmEdit::Kind> ReplayEditKindFromName(std::string_view name);
 // the event with the fields that its kind does not use reset (and the same for its edit)

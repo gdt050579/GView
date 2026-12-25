@@ -70,6 +70,71 @@ Three ways to change them:
 
 *Show only the dissasm* (``F3``) still hides both byte columns, whatever their widths.
 
+Disassembly view file content
+-----------------------------
+
+The bytes of the file that belong to no structure, code or collapsible zone are shown as text between the zones and
+after the last one. ``Ctrl+F9`` (``ShowOrHideFileContent``) hides or shows them; ``Config.ShowFileContent`` (default
+``true``) in the ``[View.Dissasm]`` section and the view's properties panel are the same option. As for ``F3``, the key
+changes the option until GView is closed; it applies to every opened disassembly view.
+
+* The zones stay, with their edits and their collapsed state. The selection is cleared; a cursor or a place of the
+  jumps history that was in the hidden bytes moves to the closest zone.
+* GoTo an address reaches only the code zones: an address outside of them is refused, whether its bytes are shown or hidden.
+* A file without zones shows only a message while its content is hidden.
+* The option is independent of *Show only the dissasm* (``F3``), which hides the byte columns of the code lines and no
+  zone.
+
+Editing a code zone
+-------------------
+
+*Edit zone* in the right-click menu of the disassembly view changes the zone of the cursor: its name, its range (the start as a
+file offset and the size, hexadecimal), its entry point (a file offset, empty when it has none) and its language.
+
+* The range must be inside the file and can not overlap another zone, a structure or a collapsible zone. Of a data zone only
+  the name can be changed.
+* A new range, entry point or language analyzes the zone again. The names, the comments and the other annotations keep their
+  file offsets; GView asks before it drops the ones outside of the new range, or the undo history of the zone.
+* The change can not be undone with the undo key: edit the zone again. It is saved in the cache of the file, with the annotations.
+* It is not available in the read-only windows of Learning and Evaluation Mode, and the start of a zone can not be changed in
+  the window of a task.
+
+*Split zone* in the same menu splits the zone of the cursor in two; the instruction, the data line or the ``align`` line under
+the cursor starts the second zone.
+
+* On a label or a local variable the split is at the instruction below it, on a collapsed zone at its first instruction. The
+  title, the columns header and the first instruction of the zone can not be used, a data zone can not be split.
+* A dialog shows the place of the split and asks for the names of the two zones: the first one keeps the name, the second one
+  gets the next number (``.text`` and ``.text_2``). The entry point stays in the zone that contains it.
+* The annotations stay at their addresses. A collapsible zone or a data range that crosses the split is dropped, after a
+  confirmation. A function that is called only from the other zone is kept as a function created by the user.
+* *Merge with next zone* is the inverse: the zone of the cursor and the next one become one zone, with the name of the first.
+  Only neighbouring parts of the same original zone, in the same language, can be merged.
+* Both are saved in the cache of the file, can not be undone with the undo key and are not available in the read-only windows
+  and in the window of a task.
+
+Structures
+----------
+
+The *Structure* entries of the right-click menu of the disassembly view place a structure over the bytes of the file, change it or
+delete it.
+
+* *New structure* starts from the byte under the cursor in the file content (``Ctrl+F9`` shows it), or from the first byte after the
+  structure of the cursor. The offset (a hexadecimal file offset) can be changed in the dialog. *Edit structure* and *Delete
+  structure* need the cursor on a structure.
+* The definition is a list of fields, each one with a ``;`` after it: ``UInt32 size;UInt16 ids[4];UInt8 key[2][8];AsciiZ name;``. The
+  types are ``UInt8``, ``UInt16``, ``UInt32``, ``UInt64``, ``Int8``, ``Int16``, ``Int32``, ``Int64`` and the zero terminated strings
+  ``AsciiZ``, ``Utf16Z``, ``Utf32Z``. An array has one or two dimensions, ``name[rows][cells]``; a size is decimal or ``0x`` hexadecimal.
+* The alignment places the fields as a C compiler does: packed (no padding), at most 2, 4, 8 or 16 bytes (``#pragma pack``), or the
+  natural alignment of each type.
+* A structure must be inside the file and can not overlap a zone or another structure. A name has at most 255 printable ASCII
+  characters, a definition at most 4096 characters and 256 fields; a file has at most 1024 edited structures, with 65536 lines (fields
+  and array cells) all together.
+* The structures of the file type (the DOS header of a PE) can be edited and deleted too. *Restore* in the *Edit structure* dialog
+  brings back the original one; after it was deleted, *Restore* in the *New structure* dialog does it, for the offset written there.
+* The names, definitions, alignments and offsets, and the deleted structures of the file type, are saved in the cache of the file. The
+  changes can not be undone with the undo key. They are not available in the read-only windows of Learning and Evaluation Mode.
+
 Temporary folder
 ----------------
 

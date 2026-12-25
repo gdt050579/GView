@@ -162,6 +162,13 @@ namespace View
             // caches saved before did) and its fields
             bool ToBuffer(std::vector<std::byte>& buffer, Reference<GView::Object> obj, bool hashWholeZone = true) const;
         };
+        // the analysis of a zone is valid for the other details (the name is only shown)
+        bool HaveSameAnalysis(const DisassemblyZone& first, const DisassemblyZone& second);
+        // a zone of the plugin changed by the user and the zones that replace it, in the order of their offsets (DissasmZoneEdit.hpp)
+        struct DissasmZoneEdit {
+            DisassemblyZone original;
+            std::vector<DisassemblyZone> zones;
+        };
 
         enum class InternalDissasmType : uint8 {
             UInt8,
@@ -190,16 +197,35 @@ namespace View
             uint32 height{ 0 };
 
             std::vector<DissasmStructureType> internalTypes{};
+            // UserDefined: the rule its own fields are placed by (a structure inside another one keeps its rule)
+            StructureAlignment alignment{ StructureAlignment::Packed };
+
+            // lines of the type when it is expanded: its own line and the ones of its fields / cells
             uint32 GetExpandedSize() const;
-            // bytes of the file covered by the type, the fields one after another as they are drawn (no padding); 0 for the types whose
-            // size depends on the data (strings)
+            // bytes of the file covered by the type, with the padding of its alignment, saturated. The size of a string depends on the data,
+            // the type alone can not tell it: a string counts as 0 here, a type with strings gives only the bytes of its other fields
+            // (HasDataDependentSize). The real size comes from BuildStructureLines
             uint64 GetByteSize() const;
+            bool HasDataDependentSize() const;
+            // the alignment of the type, at least 1: a primitive - its size, a string - its code unit, an array - its cell, a structure - the
+            // largest one of its fields
+            uint32 GetAlignment() const;
+            // the alignment of a field of this structure: the one of its type, limited by the rule of the structure
+            uint32 GetFieldAlignment(const DissasmStructureType& field) const;
 
             DissasmStructureType() = default;
             DissasmStructureType(InternalDissasmType primary, std::string_view name, uint32 secondary = 0, uint32 width = 0, uint32 height = 0)
                 : primaryType(primary), name(name), secondaryType(secondary), width(width), height(height)
             {
             }
+        };
+
+        // a structure placed, changed or deleted by the user at a file offset (DissasmStructureEdit.hpp)
+        struct DissasmStructureEdit {
+            std::optional<DissasmStructureType> original;  // the one of the plugin; none: the plugin placed nothing there
+            uint64 originalSize = 0;                       // the bytes it covers, with its strings
+            std::optional<DissasmStructureType> structure; // the one of the user; none: the structure of the plugin is deleted
+            uint64 size = 0;
         };
 
         enum class DissasmParseZoneType : uint8 { StructureParseZone, DissasmCodeParseZone, CollapsibleAndTextZone };
@@ -213,19 +239,55 @@ namespace View
             uint32 extendedSize;
             // uint32 textLinesOffset;
             uint16 zoneID; // TODO: maybe can be replaced by the index in an array
-            bool isCollapsed;
+            bool isCollapsed = false; // set by the layout; a zone created outside of it (the tests) is expanded
 
             DissasmParseZoneType zoneType;
         };
 
-        struct DissasmParseStructureZone : public ParseZone {
-            int16 structureIndex;
-            DissasmStructureType dissasmType;
-            std::list<std::reference_wrapper<const DissasmStructureType>> types;
-            std::list<int32> levels;
-            uint64 textFileOffset;
-            uint64 initialTextFileOffset;
+        // a zero terminated string of a structure: at most this many code units are read, the terminator included
+        static constexpr uint32 DISSASM_MAX_STRUCTURE_STRING_UNITS = 4096;
+        // lines of the rows and cells of one array: the cells after them are not expanded (the array line tells it)
+        static constexpr uint32 DISSASM_MAX_ARRAY_LINES = 16384;
+
+        enum class DissasmStringEnd : uint8 { Terminator, EndOfFile, TooLong };
+
+        struct DissasmStringExtent {
+            uint32 size          = 0; // bytes, with the terminator when there is one
+            DissasmStringEnd end = DissasmStringEnd::EndOfFile;
         };
+
+        // a line of an expanded structure zone
+        struct DissasmStructureLine {
+            const DissasmStructureType* type; // inside DissasmParseStructureZone::dissasmType
+            uint64 offset;                    // the file offset of the value
+            uint32 level;                     // 0: the structure, 1: its fields ...
+            DissasmStringExtent string;       // AsciiZ, Utf16Z, Utf32Z
+        };
+
+        struct DissasmParseStructureZone : public ParseZone {
+            DissasmStructureType dissasmType;
+            uint64 textFileOffset; // the file offset of the structure
+            // every line of the expanded structure (extendedSize + 1), computed once: the offset of a field depends on the size of the
+            // strings before it. A collapsed zone shows only the first one
+            std::vector<DissasmStructureLine> lines;
+        };
+
+        // bytes of a code unit of a string type, 0 for the other types
+        uint32 GetStringUnitSize(InternalDissasmType type);
+        // looks for the terminator of the string found at `offset`: DISSASM_MAX_STRUCTURE_STRING_UNITS, the end of the file and what the data
+        // cache returns are the limits
+        DissasmStringExtent MeasureStructureString(Reference<GView::Object> obj, uint64 offset, uint32 unitSize);
+        // the text of a string line: quoted, on at most `maxCharacters` characters (printable ASCII), "..." after a text that does not fit and
+        // a note for a string without a terminator. Little endian code units, the ones that are not printable ASCII are escaped
+        std::string FormatStructureString(const DissasmStructureLine& line, Reference<GView::Object> obj, uint32 maxCharacters);
+        // the line of an array: its dimensions, its name and a note when it has more cells than the expanded ones
+        std::string FormatArrayTitle(const DissasmStructureType& type);
+        // the definition SettingsData::ParseStructureDefinition reads back as the same fields ("UInt32 x;UInt8 m[2][3];"), without the name and
+        // the alignment of the structure; empty for a type that can not be written as a definition
+        std::string FormatStructureDefinition(const DissasmStructureType& type);
+        // adds the lines of the type placed at `offset`; returns the end (exclusive) of its bytes, saturated
+        uint64 BuildStructureLines(
+              const DissasmStructureType& type, uint64 offset, Reference<GView::Object> obj, std::vector<DissasmStructureLine>& lines, uint32 level = 0);
 
         struct CollapsibleAndTextData {
             uint64 startingOffset;
@@ -682,6 +744,9 @@ namespace View
             std::function<const MemoryMappingEntry*(const X86OperandsInfo&)> findImport;
             // the file offset of an address (address space of the labels): the jump tables of the switches are read there
             std::function<std::optional<uint64>(uint64)> addressToFileOffset;
+            // an address (address space of the labels) has bytes in the file. addressToFileOffset does not tell it: an address of a section
+            // without raw data (UPX0) gets the offset of the bytes of another section. Empty: the addresses that have a file offset
+            std::function<bool(uint64)> hasFileBytes;
             // the VA of the RVA 0 (PE): the jump tables of MSVC x64 hold RVAs
             std::optional<uint64> imageBase;
             // the time the deep scan may take in InitZone; it continues later (DissasmCodeZone::ContinueDeepScan) when it does not end. None: the
@@ -717,7 +782,10 @@ namespace View
 
             DisassemblyLanguage defaultLanguage;
             std::map<uint64, DisassemblyZone> disassemblyZones;
-            std::deque<char*> buffersToDelete;
+            std::deque<std::unique_ptr<char[]>> definitionBuffers; // the names of the fields (Settings::AddType)
+            std::deque<std::string> structureNames;                // the names given to the types and to the variables
+            std::deque<std::string> arrayCellNames;                // "[0]", "[1]" ... shared by all the arrays (a deque keeps their addresses)
+            std::map<uint64, DissasmZoneEdit> zoneEdits;           // the edits of the user in disassemblyZones, by the file offset the plugin gave
             uint32 availableID;
 
             std::unordered_map<uint64, MemoryMappingEntry> memoryMappings; // memory locations to functions
@@ -768,9 +836,25 @@ namespace View
             std::vector<uint64> offsetsToSearch;
             std::vector<std::unique_ptr<ParseZone>> parseZones;
             std::map<uint64, DissasmStructureType> dissasmTypeMapped; // mapped types against the offset of the file
+            std::map<uint64, DissasmStructureEdit> structureEdits;    // the edits of the user in dissasmTypeMapped, by file offset
             std::map<uint64, CollapsibleAndTextData> collapsibleAndTextZones;
             std::unordered_map<TypeID, DissasmStructureType> userDesignedTypes; // user defined types
             Reference<BufferViewer::OffsetTranslateInterface> offsetTranslateCallback;
+
+            // a copy of the name (NUL terminated) that lives as long as the settings
+            std::string_view KeepStructureName(std::string_view name);
+            // the rows and the cells of an array that has its type, width and height set, up to DISSASM_MAX_ARRAY_LINES
+            void BuildArrayCells(DissasmStructureType& array, const DissasmStructureType& cell);
+            // reads and checks a definition without registering the type; on failure `error` tells the field and what is wrong with it. The
+            // names of the type live as long as the settings. maxFields, maxLines (GetExpandedSize): checked before anything is built
+            std::optional<DissasmStructureType> ParseStructureDefinition(
+                  std::string_view structureName,
+                  std::string_view definition,
+                  StructureAlignment alignment,
+                  std::string& error,
+                  uint32 maxFields = UINT32_MAX,
+                  uint32 maxLines  = UINT32_MAX);
+            TypeID RegisterStructureType(DissasmStructureType type);
 
             bool SaveToCache(DissasmCache& cache, Reference<GView::Object> obj);
             bool ValidateCacheData(DissasmCache& cache, Reference<GView::Object> obj);
@@ -786,6 +870,7 @@ namespace View
             uint64 fileSize;
             bool showFileContent; // the gap / trailing text zones are shown
             bool structuresInitialCollapsedState;
+            Reference<GView::Object> obj; // the strings of the structures are read from it (none: they are empty)
         };
         void BuildDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params);
         // lines of the text of a text zone: a collapsible zone has its title line besides them
@@ -793,6 +878,8 @@ namespace View
         // the text line size changed: the text zones get their new number of lines and every zone is moved after the previous one (the
         // structure and code zones keep their lines); true when any line changed
         bool RelayoutDissasmParseZones(std::vector<std::unique_ptr<ParseZone>>& zones, uint32 textSize);
+        // after lines were hidden: a cursor below `line` moves up to it, the view only when it does not show the line; true when the view moved
+        bool LimitCursorToLine(uint32 line, uint32 visibleRows, uint32& startViewLine, uint32& lineInView);
 
         // The code zone records were keyed by the first line of their zone ("DissasmParseZoneType.<line>"): it depended on the view width
         // and on the zones placed before, so it rarely matches the current layout. When the cache is loaded they are moved (once) to the
@@ -800,6 +887,11 @@ namespace View
         void MigrateLegacyCodeZoneRecords(DissasmCache& cache, const std::vector<std::unique_ptr<ParseZone>>& zones);
         // every code zone knows the other code zones of the file (DissasmCodeZone::siblingZones)
         void LinkCodeZones(const std::vector<std::unique_ptr<ParseZone>>& zones);
+        // the records of a prepared code zone that is replaced (DissasmZoneEdit.hpp): its data goes on in the new zones. A record that could not
+        // be applied stays aside in the cache
+        void ForgetCodeZoneRecords(DissasmCache& cache, const DissasmCodeZone& zone);
+        // the variables the user removed (function start, frame offset) removed from a new analysis of the zone
+        void RemoveUserRemovedVariables(DissasmCodeZone& zone, const std::set<std::pair<uint64, int32>>& removed);
         // the data defined by the user in a code zone, saved in the cache (read before the zone is analyzed)
         std::vector<DissasmInstructionSet::DataRange> ReadUserDataRanges(const DissasmCache& cache, const DissasmCodeZone& zone);
         // the functions edited by the user in a code zone (DissasmCodeZone::userFunctions), saved in the cache (read before the zone is
@@ -830,6 +922,10 @@ namespace View
         // not a prototype or a function outside of the zone dropped
         std::map<uint64, std::string> ReadUserPrototypes(const DissasmCache& cache, const DissasmCodeZone& zone);
         void UserPrototypesToBuffer(const std::map<uint64, std::string>& prototypes, std::vector<std::byte>& buffer);
+        // the labels the user added to a code zone (DissasmCodeZone::userLabels, N), saved in the cache; an empty / too long name
+        // (DISSASM_MAX_USER_LABEL_NAME_SIZE) or an address outside of the zone dropped
+        std::map<uint64, std::string> ReadUserLabels(const DissasmCache& cache, const DissasmCodeZone& zone);
+        void UserLabelsToBuffer(const std::map<uint64, std::string>& labels, std::vector<std::byte>& buffer);
         constexpr size_t DISSASM_MAX_REPEATABLE_COMMENT_SIZE = 64 * 1024;
         // a name the record and the annotations accept: empty (no structure) or the name of a structure (letters, digits, _)
         bool IsValidUserStructureName(std::string_view name);
@@ -892,6 +988,25 @@ namespace View
                 return zoneIndex == other.zoneIndex && lineInZone == other.lineInZone && lineInView == other.lineInView && offset == other.offset;
             }
         };
+
+        // What UpdateDissasmParseZones did with the zones of the previous layout
+        struct DissasmZonesUpdate {
+            // the index of every previous zone in the new layout; CursorState::NO_ZONE: the zone is gone
+            std::vector<uint32> newIndexes;
+            std::vector<uint32> previousLines; // the lines every previous zone had
+            // the code zones that are not in the new layout: alive until the caller dropped its pointers to them
+            std::vector<std::unique_ptr<ParseZone>> removedCodeZones;
+            bool hasNewCodeZones = false; // a code zone without a previous one: not analysed yet
+
+            // a place of the previous layout in the new one: the same line of the same zone; the place of a zone that is gone goes to the
+            // closest line of the zones around it. A place without a zone, or of no previous zone, stays as it is
+            CursorState MapCursorState(const CursorState& state, const std::vector<std::unique_ptr<ParseZone>>& zones) const;
+        };
+        // The zones laid out again (the file content shown / hidden) without losing what they hold: a code zone whose settings are the same
+        // is the same object (its analysis, the edits of the user, a scan that did not end), the structures and the collapsible zones stay
+        // collapsed / expanded, the text zones are created again. The places of a code zone whose start moved (edited by the user) go to the new
+        // code zone that has the most of its bytes. The first layout is the one of BuildDissasmParseZones.
+        DissasmZonesUpdate UpdateDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params);
 
         // Back / forward history of the jumps (follow call / jump, go to entry point, go to line), like in a browser:
         // the list holds the visited locations (oldest first) and `current` is the one the cursor arrived at last.
@@ -960,6 +1075,8 @@ namespace View
         class DissasmReplayController;
         struct DissasmReplayJournal;
         struct DissasmWorkMeta;
+        struct DissasmReanalysis;     // DissasmAnnotations.hpp
+        struct DissasmZoneChangePlan; // DissasmZoneEdit.hpp
         enum class DissasmReplayImportSource : uint8;
 
         // The columns before the disassembly of a code line: the address, the bytes (op codes) and their text. The widths come from the
@@ -1036,12 +1153,13 @@ namespace View
                 ColorPair color;
                 uint64 offsetStructure;
                 ParseZone* zone;
+                bool isCollapsed;
+                uint32 lineInZone;  // 0: the title of the zone, else the first line of a collapsible zone (after the title and the columns header)
+                uint64 lineAddress; // the address of that line
             };
 
             struct {
                 std::vector<ButtonsData> buttons;
-                // used for collpasible zones until buttons are fixed, TODO: remove
-                std::vector<ButtonsData> bullets;
             } MyLine;
 
             struct ZoneLocation {
@@ -1053,6 +1171,7 @@ namespace View
             Reference<GView::Object> obj;
             Pointer<SettingsData> settings;
             static Config config;
+            std::optional<bool> shownFileContent; // Config.ShowFileContent of the current zones (none before the first layout)
             CharacterBuffer chars;
             AdvancedSelection selection;
             CodePage codePage;
@@ -1093,11 +1212,9 @@ namespace View
             DissasmCache cacheData;
             Reference<CommonInterfaces::QueryInterface> queryInterface;
 
-            inline void UpdateCurrentZoneIndex(const DissasmStructureType& cType, DissasmParseStructureZone* zone, bool increaseOffset);
-
             void RecomputeDissasmLayout();
             bool WriteTextLineToChars(DrawLineInfo& dli);
-            bool WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureType& currentType, uint32 spaces, DissasmParseStructureZone* structureZone);
+            bool WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureLine& line, DissasmParseStructureZone* structureZone);
             bool DrawCollapsibleAndTextZone(DrawLineInfo& dli, CollapsibleAndTextZone* zone);
             bool DrawStructureZone(DrawLineInfo& dli, DissasmParseStructureZone* structureZone);
             bool DrawDissasmZone(DrawLineInfo& dli, DissasmCodeZone* zone);
@@ -1105,13 +1222,15 @@ namespace View
             bool DrawDissasmJavaByteCodeZone(DrawLineInfo& dli, DissasmCodeZone* zone);
             bool PrepareDrawLineInfo(DrawLineInfo& dli);
 
-            void RegisterStructureCollapseButton(uint32 screenLine, SpecialChars c, ParseZone* zone, bool isBullet = false);
+            void RegisterStructureCollapseButton(uint32 screenLine, bool isCollapsed, ParseZone* zone, uint32 lineInZone = 0, uint64 lineAddress = 0);
             void ChangeZoneCollapseState(ParseZone* zoneToChange, uint32 line);
+            void MoveCursorUpTo(uint32 line); // LimitCursorToLine for the cursor of the view
 
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, const char* fmt, ...);
             void AddStringToChars(DrawLineInfo& dli, ColorPair pair, string_view stringToAdd);
 
             void HighlightSelectionAndDrawCursorText(DrawLineInfo& dli, uint32 maxLineLength, uint32 availableCharacters);
+            // the zones laid out again after a setting changed; the code zones keep their analysis and the edits of the user
             void RecomputeDissasmZones();
             uint64 GetZonesMaxSize() const;
             void UpdateLayoutTotalLines();
@@ -1351,15 +1470,42 @@ namespace View
             // analysis runs now (ReanalyzeCodeZone)
             bool ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAddress, bool background);
             void FillCodeZoneInitData(DissasmCodeZoneInitData& initData, DrawLineInfo* dli, DissasmCodeZone* zone);
+            // Config.AlignPadding changed: the code zones prepared with the other value are analyzed again (their annotations are kept)
+            void ApplyAlignPadding();
             void RefreshDataZones(); // the data zones analyzed again: a code zone changed its references (its labels there)
             // the labels of a zone changed (analyzed, renamed): the lines of the other zones are prepared again (their operands and comments
             // name its places: cs:dword_14000C0D0, dq sub_140001000)
             void ForgetLinesReferringTo(DissasmCodeZone* zone);
+            // a label line was added / removed above the instruction at `address` (the zone had `linesBefore` shown lines): the cursor and
+            // the jumps history stay on their instructions, the size of the zone and its lines are updated
+            void UserLabelLineChanged(DissasmCodeZone* zone, uint64 address, uint32 linesBefore);
             int PrintCursorValueInfo(int x, int y, Renderer& r);
             void CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation operation);
             void DissasmZoneProcessSpaceKey(DissasmCodeZone* zone, uint32 line, uint64* offsetToReach = nullptr);
 
+            // the line of an anchor in its zone (after the title and the columns header), the line that contains its address when no line
+            // starts there any more; none without such a line
+            std::optional<uint32> GetZoneLineOfAnchor(DissasmCodeZone* zone, const DissasmCommentAnchor& anchor);
+            // the new analysis of a zone started: its lines, and the annotations of the user now or when its scan ends (EndDeepScan)
+            void ShowReanalyzedZone(DissasmCodeZone* zone, std::unique_ptr<DissasmReanalysis> state);
+            // the structures placed at runtime (DissasmStructureEdit.hpp): a new one at the byte of the cursor, the one of the cursor edited or
+            // deleted. As the edits of the zones, not edits that can be undone nor ones of the replay journal
+            void NewStructure();
+            void EditStructure();
+            void DeleteStructure();
+            const DissasmParseStructureZone* GetCursorStructure() const; // null: the cursor is not on a structure
+            void ShowEditedStructures(uint64 offset);                    // the zones laid out again, the cursor on the structure / the byte at `offset`
+            // the properties of the zone of the cursor: its name, range, entry point and language
             void EditDissasmCodeZoneCommand();
+            // the zone of the cursor split at its line (GetDissasmZoneSplitOffset), merged with the next part of the same zone of the plugin
+            void SplitDissasmCodeZoneCommand();
+            void MergeDissasmCodeZoneCommand();
+            // the code zone of the cursor; none (and a message: move the cursor on a zone to `action` it) on another zone
+            DissasmCodeZone* GetCursorCodeZone(std::string_view action);
+            // a zone (two for a merge) replaced by one or several (DissasmZoneEdit.hpp): laid out and analyzed again with the annotations of the user, the
+            // cursor and the jumps history on their instructions. It is not an edit that can be undone nor one of the replay journal: both
+            // keep their places by the zone
+            void ReplaceCodeZone(DissasmZoneChangePlan& plan);
             void QuerySmartAssistant(QueryTypeSmartAssistant queryType);
             void QuerySmartAssistantX86X64(
                   DissasmCodeZone* codeZone, uint32 line, const QuerySmartAssistantParams& queryParams, QueryTypeSmartAssistant queryType);

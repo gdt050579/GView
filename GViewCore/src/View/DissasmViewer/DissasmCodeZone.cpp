@@ -7968,9 +7968,37 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
         }
     }
 
+    // the jump of the UPX stub to the original entry point: a label with a name of its own, a location (not the start of a function). The
+    // functions of the user and the names of the plugin / of the thunks stay
+    void NameUpxJump()
+    {
+        if (!zone->upxStub.has_value())
+            return;
+        const uint64 tailJump = zone->upxStub->tailJump;
+        if (tailJump >= codeSize || zone->userFunctions.contains(tailJump))
+            return;
+        std::unordered_set<std::string> usedNames;
+        usedNames.reserve(callsFound.size());
+        for (const auto& call : callsFound)
+            usedNames.insert(call.second);
+        std::string name = "upx_jump_to_oep";
+        for (uint32 index = 1; usedNames.contains(name) && index < 1000; index++)
+            name = "upx_jump_to_oep_" + std::to_string(index);
+        if (usedNames.contains(name))
+            return;
+        const uint64 fileOffset = codeStart + tailJump;
+        const auto call = std::lower_bound(callsFound.begin(), callsFound.end(), fileOffset, [](const auto& item, uint64 value) { return item.first < value; });
+        if (call == callsFound.end() || call->first != fileOffset) {
+            callsFound.insert(call, { fileOffset, std::move(name) });
+            callsMap.insert({ fileOffset, true });
+        } else if (GetLabelType(call->second) != OTHER)
+            call->second = std::move(name);
+    }
+
     // after the analyses of the sweep: the reached padding becomes instructions (the lines are counted again), then the labels
     void EndFinish()
     {
+        NameUpxJump();
         if (finishPaddingReached && pendingRanges.empty()) {
             // the reached padding only: the lines are counted again, the instructions and the analysis stay
             recountedOffsets.clear();
@@ -8072,6 +8100,7 @@ struct GView::View::DissasmViewer::DissasmDeepScan {
         std::sort(zone->noReturnFunctions.begin(), zone->noReturnFunctions.end());
         zone->noReturnCalls = std::move(noReturnCalls);
         zone->dissasmType.annotations   = std::move(annotations);
+        zone->ForgetPlacedUserLabels(); // placed again with the other annotations of the user
         MergeChunkFrames();
         LinkFuncletFrames();
         LinkArm64FuncletFrames();
@@ -8281,12 +8310,15 @@ bool DissasmCodeZone::ApplyUserLabelName(uint64 address, const std::string& name
     for (const auto& [line, details] : annotations.mappings) {
         if (IsLocalVariableAnnotation(details) || details.second != address)
             continue;
-        if (details.first == name)
+        if (details.first == name) {
+            KeepUserLabelName(address, name);
             return true;
+        }
         const std::string currentName = details.first; // add_name_change replaces it
         if (!annotations.add_name_change(currentName, name, line))
             break; // another label has this name: kept as an orphan
         orphanLabelNames.erase(address);
+        KeepUserLabelName(address, name);
         return true;
     }
     orphanLabelNames[address] = name;
@@ -8516,7 +8548,14 @@ bool GView::View::DissasmViewer::DissasmCodeZone::InitZone(DissasmCodeZoneInitDa
     deepScan.reset();
     deepScanInitData.reset();
     lineCounter.reset();
+    upxStub.reset();
     if (IsValidCodeZone(zoneDetails, initData.obj)) {
+        upxStub = FindUpxStub(initData);
+        if (upxStub.has_value() && upxStub->entry > 0) { // the packed data before the stub never runs into it: its lines are the decoded ones
+            const auto place = std::lower_bound(instructionBoundaries.begin(), instructionBoundaries.end(), upxStub->entry);
+            if (place == instructionBoundaries.end() || *place != upxStub->entry)
+                instructionBoundaries.insert(place, upxStub->entry);
+        }
         lineCounter = std::make_unique<DissasmLineCounter>(cachedCodeOffsets, zoneDetails, initData.obj, &instructionBoundaries, paddingAlignmentBase);
         if (!lineCounter->Start(capstoneArch, internalArchitecture, &instructionSet))
             lineCounter.reset();
@@ -8579,11 +8618,55 @@ bool GView::View::DissasmViewer::DissasmCodeZone::InitZone(DissasmCodeZoneInitDa
     return true;
 }
 
+std::optional<X86UpxStub> DissasmCodeZone::FindUpxStub(const DissasmCodeZoneInitData& initData) const
+{
+    const bool isX86             = zoneDetails.language == DisassemblyLanguage::x86 || zoneDetails.language == DisassemblyLanguage::x64;
+    Reference<GView::Object> obj = initData.obj;
+    if (!isX86 || zoneDetails.isData || !zoneDetails.HasEntryPoint() || zoneDetails.entryPoint >= obj->GetData().GetSize())
+        return {};
+    const csh handle = GetDecodeHandle();
+    if (handle == 0)
+        return {};
+    const uint64 entry = zoneDetails.entryPoint - zoneDetails.startingZonePoint;
+    auto stub          = FindX86UpxStub(
+          handle,
+          Is64BitCode(),
+          DissasmCodeLinesWalker(
+                obj, zoneDetails.startingZonePoint, zoneDetails.size, handle, entry, &instructionBoundaries, paddingAlignmentBase, &instructionSet));
+    if (!stub.has_value())
+        return {};
+    const uint64 address = (labelAddressBase + stub->originalEntryPoint) & (Is64BitCode() ? UINT64_MAX : 0xFFFFFFFFull);
+    if (initData.hasFileBytes)
+        stub->originalEntryInFile = initData.hasFileBytes(address);
+    else
+        stub->originalEntryInFile = !initData.addressToFileOffset || initData.addressToFileOffset(address).has_value();
+    return stub;
+}
+
+std::string DissasmCodeZone::FormatUpxComment(uint64 relativeAddress, bool isLabel) const
+{
+    if (!upxStub.has_value())
+        return {};
+    if (isLabel)
+        return relativeAddress == upxStub->entry ? "UPX unpacking stub" : "";
+    if (relativeAddress != upxStub->tailJump)
+        return {};
+    const uint64 address = (labelAddressBase + upxStub->originalEntryPoint) & (Is64BitCode() ? UINT64_MAX : 0xFFFFFFFFull);
+    LocalString<128> text;
+    text.SetFormat(
+          "UPX: jump to the original entry point (OEP) 0x%llx%s",
+          static_cast<unsigned long long>(address),
+          upxStub->originalEntryInFile ? "" : ", unpacked in memory (no bytes in the file)");
+    return std::string(text.GetText(), text.Len());
+}
+
 bool DissasmCodeZone::FinishLineCount()
 {
     asmLinesCount = lineCounter->lines;
     lineCounter.reset();
-    RebuildLineIndex(); // the trailing zeros are not lines: the drawn lines are prepared again
+    // the trailing zeros are not lines: the drawn lines are prepared again, the collapsible zones added on them have no lines any more
+    std::erase_if(collapsibleZones, [this](const DissasmCollapsibleZone& zone) { return zone.end > GetExpandedLinesCount(); });
+    RebuildLineIndex();
     if (!deepScanInitData.has_value())
         return true;
     deepScan = std::make_unique<DissasmDeepScan>(this, deepScanInitData.value(), internalArchitecture, asmLinesCount);
@@ -8621,9 +8704,15 @@ void DissasmCodeZone::CommitDeepScan()
 {
     if (!deepScan || deepScan->phase != DissasmDeepScan::Phase::Done)
         return;
+    // the collapsible zones added during the scan stay on their instructions, their edits are dropped (kept by the previous lines)
+    const auto zones = GetCollapsibleZoneAnchors();
+    collapsibleZones.clear();
+    RestoreEditHistory(TakeEditHistory());
     deepScan->Commit();
     deepScan.reset();
     RebuildLineIndex();
+    if (!zones.empty())
+        ApplyCollapsibleZoneAnchors(zones);
 }
 
 void DissasmCodeZone::CancelDeepScan()
@@ -10124,10 +10213,11 @@ std::optional<DissasmCodeZone::LinePlace> DissasmCodeZone::DisplayToExpanded(uin
         hidden += zone.end - zone.start - 1u;
         hiddenUntil = zone.end;
     }
-    const uint32 expandedLine = displayLine + hidden;
-    if (expandedLine >= GetExpandedLinesCount())
+    // (displayLine + hidden can overflow: a line after the end is not a line of the start of the zone)
+    const uint32 expandedLines = GetExpandedLinesCount();
+    if (hidden >= expandedLines || displayLine >= expandedLines - hidden)
         return {};
-    return LinePlace{ expandedLine, nullptr };
+    return LinePlace{ displayLine + hidden, nullptr };
 }
 
 uint32 DissasmCodeZone::ExpandedToDisplay(uint32 expandedLine) const
@@ -10608,7 +10698,118 @@ bool DissasmCodeZone::RenameLabel(uint32 expandedLine, const std::string& curren
     edit.address = address;
     edit.before  = currentName;
     edit.after   = newName;
+    KeepUserLabelName(address, newName);
     RecordEdit(std::move(edit));
+    return true;
+}
+
+void DissasmCodeZone::KeepUserLabelName(uint64 address, const std::string& name)
+{
+    if (const auto label = userLabels.find(address); label != userLabels.end())
+        label->second = name;
+}
+
+GStatus DissasmCodeZone::InsertUserLabel(uint64 address, const std::string& name)
+{
+    if (!CanReachAsmLines())
+        return GStatus::Error("Labels can be added only in the initialized x86/x64/ARM dissasm zones!");
+    // no NUL in a name: the records of the cache do not accept it
+    if (name.empty() || name.size() > DISSASM_MAX_USER_LABEL_NAME_SIZE || name.find('\0') != std::string::npos) {
+        LocalString<128> message;
+        message.SetFormat("Invalid name! It can not be empty and it has at most %u characters.", static_cast<uint32>(DISSASM_MAX_USER_LABEL_NAME_SIZE));
+        return GStatus::Error(message.GetText());
+    }
+    if (labelLineOfAddress.contains(address))
+        return GStatus::Error("This address already has a label!");
+    if (dissasmType.annotations.contains_annotation_name(name))
+        return GStatus::Error("Name already exists!");
+    if (userLabels.size() >= DISSASM_MAX_USER_LABELS && !userLabels.contains(address))
+        return GStatus::Error("There are too many labels in this zone!");
+    const auto line    = GetExpandedLineOfAnchor({ DissasmCommentAnchor::Kind::Instruction, address, 0 });
+    offsetCacheMaxLine = 0; // the decoding position moved
+    if (!line.has_value())
+        return GStatus::Error("No instruction starts at this address!");
+    InsertRootLabelLines({ { line.value(), address, name } });
+    userLabels[address] = name;
+    placedUserLabels.insert(address);
+    orphanLabelNames.erase(address); // a name kept for a label that was not there
+    return GStatus::Ok();
+}
+
+bool DissasmCodeZone::EraseUserLabel(uint64 address)
+{
+    const auto line = labelLineOfAddress.find(address);
+    if (!IsUserLabel(address) || line == labelLineOfAddress.end())
+        return false;
+    const uint32 labelLine = line->second;
+    auto& annotations      = dissasmType.annotations;
+    const auto label       = annotations.find(labelLine);
+    if (label == annotations.end())
+        return false;
+    // the name can be used again
+    if (const auto current = annotations.current_name_to_initial_name.find(label->second.first); current != annotations.current_name_to_initial_name.end()) {
+        annotations.initial_name_to_current_name.erase(current->second);
+        annotations.current_name_to_initial_name.erase(current);
+    }
+    RemoveRootAnnotationLines({ labelLine });
+    placedUserLabels.erase(address);
+    userLabels.erase(address);
+    return true;
+}
+
+GStatus DissasmCodeZone::AddUserLabel(uint64 address, const std::string& name)
+{
+    auto status = InsertUserLabel(address, name);
+    if (!status.ok)
+        return status;
+    DissasmEdit edit;
+    edit.kind    = DissasmEdit::Kind::UserLabel;
+    edit.address = address;
+    edit.after   = name;
+    RecordEdit(std::move(edit));
+    return status;
+}
+
+bool DissasmCodeZone::RemoveUserLabel(uint64 address)
+{
+    const std::string name = GetLabelNameAt(address);
+    if (!EraseUserLabel(address))
+        return false;
+    DissasmEdit edit;
+    edit.kind    = DissasmEdit::Kind::UserLabel;
+    edit.address = address;
+    edit.before  = name;
+    RecordEdit(std::move(edit));
+    return true;
+}
+
+bool DissasmCodeZone::PlaceUserLabels()
+{
+    if (userLabels.empty() || !CanReachAsmLines())
+        return false;
+    RebuildLineIndex(); // the annotations may have been replaced
+    std::vector<NewLabelLine> labels;
+    std::set<std::string> newNames;
+    const auto isFree = [&](const std::string& name) { return !dissasmType.annotations.contains_annotation_name(name) && !newNames.contains(name); };
+    for (const auto& [address, name] : userLabels) {
+        if (labelLineOfAddress.contains(address))
+            continue; // the analysis has a label there (or it is placed already)
+        // the name is used by a label of this analysis: the automatic name, until the names of the user are applied
+        const std::string shownName = isFree(name) ? name : GetLabelName("loc_", address);
+        if (shownName.empty() || !isFree(shownName))
+            continue;
+        const auto line = GetExpandedLineOfAnchor({ DissasmCommentAnchor::Kind::Instruction, address, 0 });
+        if (!line.has_value())
+            continue;                                           // no instruction starts there in this analysis
+        labels.push_back({ line.value(), address, shownName }); // sorted: the instructions are ordered by address
+        newNames.insert(shownName);
+    }
+    offsetCacheMaxLine = 0; // the decoding position moved
+    if (labels.empty())
+        return false;
+    InsertRootLabelLines(labels);
+    for (const auto& label : labels)
+        placedUserLabels.insert(label.address);
     return true;
 }
 
@@ -10629,8 +10830,14 @@ bool DissasmCodeZone::ApplyEdit(const DissasmEdit& edit, bool forward)
         const std::string currentName = dissasmType.annotations.find(line->second)->second.first;
         if (currentName != value.value() && !dissasmType.annotations.add_name_change(currentName, value.value(), line->second))
             return false; // another label has this name now
+        KeepUserLabelName(edit.address, value.value());
         break;
     }
+    case DissasmEdit::Kind::UserLabel:
+        // the lines move back to where they were: the edits of the collapsible zones (by lines) recorded before still apply
+        if (value.has_value() ? !InsertUserLabel(edit.address, value.value()).ok : !EraseUserLabel(edit.address))
+            return false;
+        break;
     case DissasmEdit::Kind::VariableName: {
         const auto function = localVariables.FindFunctionByStart(edit.address);
         const auto variable = function ? function->FindVariable(edit.frameOffset) : nullptr;
@@ -10718,6 +10925,7 @@ static DissasmEditPlace GetEditPlace(const DissasmEdit& edit)
         place.address = edit.address;
     place.onLabel   = edit.kind == DissasmEdit::Kind::LabelName || edit.kind == DissasmEdit::Kind::VariableName ||
                     (edit.kind == DissasmEdit::Kind::Comment && edit.anchor.kind != DissasmCommentAnchor::Kind::Instruction);
+    place.isLabelLine = edit.kind == DissasmEdit::Kind::UserLabel;
     place.reanalyze = edit.kind == DissasmEdit::Kind::DataRanges || edit.kind == DissasmEdit::Kind::UserFunctions ||
                       edit.kind == DissasmEdit::Kind::VariableStructures || edit.kind == DissasmEdit::Kind::UserPrototypes;
     return place;
@@ -10816,6 +11024,12 @@ bool DissasmCodeZone::CollapseOrExtendZone(uint32 zoneLine, CollapseExpandType c
     return true;
 }
 
+bool DissasmCodeZone::HasCollapseButton(uint32 zoneLine, uint64 address, bool isCollapsed)
+{
+    const auto line = GetCurrentAsmLine(zoneLine, zoneObject, nullptr);
+    return line.shouldAddButton && line.isZoneCollapsed == isCollapsed && line.address == address;
+}
+
 bool DissasmCodeZone::RemoveCollapsibleZone(uint32 zoneLine)
 {
     const auto place = DisplayToExpanded(zoneLine);
@@ -10876,6 +11090,8 @@ DissasmAsmPreCacheLine DissasmCodeZone::BuildExpandedLine(uint32 expandedLine, u
                 function = GetLabelName("sub_", chunk->function);
             line.autoComment = "Chunk of " + function + (line.autoComment.empty() ? std::string() : "; " + line.autoComment);
         }
+        if (const auto stub = FormatUpxComment(line.address, true); !stub.empty())
+            line.autoComment = stub + (line.autoComment.empty() ? std::string() : "; " + line.autoComment);
         return line;
     }
 
@@ -10902,6 +11118,10 @@ DissasmAsmPreCacheLine DissasmCodeZone::BuildExpandedLine(uint32 expandedLine, u
             line.autoComment       = line.autoComment.empty() ? mark : line.autoComment + "; " + mark;
             line.constantComment   = false;
         }
+    if (auto oep = FormatUpxComment(line.address, false); !oep.empty()) {
+        line.autoComment     = line.autoComment.empty() ? std::move(oep) : oep + "; " + line.autoComment;
+        line.constantComment = false;
+    }
     lastDrawnLine = instructionIndex;
     return line;
 }
@@ -11190,6 +11410,47 @@ void DissasmCodeZone::RemoveRootAnnotationLines(const std::vector<uint32>& sorte
             zones.push_back(std::move(zone));
     }
     collapsibleZones = std::move(zones);
+    RebuildLineIndex();
+}
+
+void DissasmCodeZone::InsertRootLabelLines(const std::vector<NewLabelLine>& sortedLabels)
+{
+    if (sortedLabels.empty())
+        return;
+    assert(std::is_sorted(sortedLabels.begin(), sortedLabels.end(), [](const auto& left, const auto& right) { return left.line < right.line; }));
+
+    // every line moves down by the number of labels placed above it (or right above it)
+    const auto insertedUntil = [&sortedLabels](uint32 line) {
+        const auto next = std::upper_bound(sortedLabels.begin(), sortedLabels.end(), line, [](uint32 value, const auto& label) { return value < label.line; });
+        return static_cast<uint32>(next - sortedLabels.begin());
+    };
+
+    auto& annotations = dissasmType.annotations;
+    AnnotationContainer::AnnotationMap shiftedAnnotations;
+    for (auto& [line, details] : annotations.mappings)
+        shiftedAnnotations.emplace_hint(shiftedAnnotations.end(), line + insertedUntil(line), std::move(details));
+    uint32 insertedBefore = 0;
+    for (const auto& label : sortedLabels) {
+        shiftedAnnotations.insert({ label.line + insertedBefore, { label.name, label.address } });
+        insertedBefore++;
+        // the initial name is the one the analysis would give: the name is a name of the user (GetUserLabelNames)
+        const std::string initialName                         = GetLabelName("loc_", label.address);
+        annotations.initial_name_to_current_name[initialName] = label.name;
+        annotations.current_name_to_initial_name[label.name]  = initialName;
+    }
+    annotations.mappings = std::move(shiftedAnnotations);
+
+    // comments are keyed by line - 1 (line 0 lives at UINT32_MAX)
+    decltype(dissasmType.commentsData.comments) shiftedComments;
+    for (auto& [key, text] : dissasmType.commentsData.comments)
+        shiftedComments.insert({ key + insertedUntil(key + 1u), std::move(text) });
+    dissasmType.commentsData.comments = std::move(shiftedComments);
+
+    // the collapsible zones keep their lines: a label added above the first line of a zone stays outside of it
+    for (auto& zone : collapsibleZones) {
+        zone.end += insertedUntil(zone.end - 1u); // by its last line (zone.end is exclusive, a zone is never empty)
+        zone.start += insertedUntil(zone.start);
+    }
     RebuildLineIndex();
 }
 

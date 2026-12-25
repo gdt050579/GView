@@ -47,6 +47,7 @@ namespace
     const RetiredDefault RETIRED_DEFAULTS[] = {
         { "View.Dissasm", "ShowOnlyDissasm", Key::F7 },
         { "View.Dissasm", "AsmExportToFile", Key::F8 },
+        { "View.Dissasm", "ShowOrHideFileContent", Key::F9 },
     };
     bool IsRetiredDefault(std::string_view section, std::string_view caption, Key key)
     {
