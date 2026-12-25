@@ -85,6 +85,20 @@ changes the option until GView is closed; it applies to every opened disassembly
 * The option is independent of *Show only the dissasm* (``F3``), which hides the byte columns of the code lines and no
   zone.
 
+Editing a code zone
+-------------------
+
+*Edit zone* in the right-click menu of the disassembly view changes the zone of the cursor: its name, its range (the start as a
+file offset and the size, hexadecimal), its entry point (a file offset, empty when it has none) and its language.
+
+* The range must be inside the file and can not overlap another zone, a structure or a collapsible zone. Of a data zone only
+  the name can be changed.
+* A new range, entry point or language analyzes the zone again. The names, the comments and the other annotations keep their
+  file offsets; GView asks before it drops the ones outside of the new range, or the undo history of the zone.
+* The change can not be undone with the undo key: edit the zone again. It is saved in the cache of the file, with the annotations.
+* It is not available in the read-only windows of Learning and Evaluation Mode, and the start of a zone can not be changed in
+  the window of a task.
+
 Temporary folder
 ----------------
 

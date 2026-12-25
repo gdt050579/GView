@@ -162,6 +162,13 @@ namespace View
             // caches saved before did) and its fields
             bool ToBuffer(std::vector<std::byte>& buffer, Reference<GView::Object> obj, bool hashWholeZone = true) const;
         };
+        // the analysis of a zone is valid for the other details (the name is only shown)
+        bool HaveSameAnalysis(const DisassemblyZone& first, const DisassemblyZone& second);
+        // a zone of the plugin changed by the user and the zones that replace it, in the order of their offsets (DissasmZoneEdit.hpp)
+        struct DissasmZoneEdit {
+            DisassemblyZone original;
+            std::vector<DisassemblyZone> zones;
+        };
 
         enum class InternalDissasmType : uint8 {
             UInt8,
@@ -770,6 +777,7 @@ namespace View
             std::deque<std::unique_ptr<char[]>> definitionBuffers; // the names of the fields (Settings::AddType)
             std::deque<std::string> structureNames;                // the names given to the types and to the variables
             std::deque<std::string> arrayCellNames;                // "[0]", "[1]" ... shared by all the arrays (a deque keeps their addresses)
+            std::map<uint64, DissasmZoneEdit> zoneEdits;           // the edits of the user in disassemblyZones, by the file offset the plugin gave
             uint32 availableID;
 
             std::unordered_map<uint64, MemoryMappingEntry> memoryMappings; // memory locations to functions
@@ -865,6 +873,11 @@ namespace View
         void MigrateLegacyCodeZoneRecords(DissasmCache& cache, const std::vector<std::unique_ptr<ParseZone>>& zones);
         // every code zone knows the other code zones of the file (DissasmCodeZone::siblingZones)
         void LinkCodeZones(const std::vector<std::unique_ptr<ParseZone>>& zones);
+        // the records of a prepared code zone that is replaced (DissasmZoneEdit.hpp): its data goes on in the new zones. A record that could not
+        // be applied stays aside in the cache
+        void ForgetCodeZoneRecords(DissasmCache& cache, const DissasmCodeZone& zone);
+        // the variables the user removed (function start, frame offset) removed from a new analysis of the zone
+        void RemoveUserRemovedVariables(DissasmCodeZone& zone, const std::set<std::pair<uint64, int32>>& removed);
         // the data defined by the user in a code zone, saved in the cache (read before the zone is analyzed)
         std::vector<DissasmInstructionSet::DataRange> ReadUserDataRanges(const DissasmCache& cache, const DissasmCodeZone& zone);
         // the functions edited by the user in a code zone (DissasmCodeZone::userFunctions), saved in the cache (read before the zone is
@@ -977,7 +990,8 @@ namespace View
         };
         // The zones laid out again (the file content shown / hidden) without losing what they hold: a code zone whose settings are the same
         // is the same object (its analysis, the edits of the user, a scan that did not end), the structures and the collapsible zones stay
-        // collapsed / expanded, the text zones are created again. The first layout is the one of BuildDissasmParseZones.
+        // collapsed / expanded, the text zones are created again. The places of a code zone whose start moved (edited by the user) go to the new
+        // code zone that has the most of its bytes. The first layout is the one of BuildDissasmParseZones.
         DissasmZonesUpdate UpdateDissasmParseZones(SettingsData& settings, const DissasmZonesLayoutParams& params);
 
         // Back / forward history of the jumps (follow call / jump, go to entry point, go to line), like in a browser:
@@ -1047,6 +1061,8 @@ namespace View
         class DissasmReplayController;
         struct DissasmReplayJournal;
         struct DissasmWorkMeta;
+        struct DissasmReanalysis;     // DissasmAnnotations.hpp
+        struct DissasmZoneChangePlan; // DissasmZoneEdit.hpp
         enum class DissasmReplayImportSource : uint8;
 
         // The columns before the disassembly of a code line: the address, the bytes (op codes) and their text. The widths come from the
@@ -1453,7 +1469,17 @@ namespace View
             void CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation operation);
             void DissasmZoneProcessSpaceKey(DissasmCodeZone* zone, uint32 line, uint64* offsetToReach = nullptr);
 
+            // the line of an anchor in its zone (after the title and the columns header), the line that contains its address when no line
+            // starts there any more; none without such a line
+            std::optional<uint32> GetZoneLineOfAnchor(DissasmCodeZone* zone, const DissasmCommentAnchor& anchor);
+            // the new analysis of a zone started: its lines, and the annotations of the user now or when its scan ends (EndDeepScan)
+            void ShowReanalyzedZone(DissasmCodeZone* zone, std::unique_ptr<DissasmReanalysis> state);
+            // the properties of the zone of the cursor: its name, range, entry point and language
             void EditDissasmCodeZoneCommand();
+            // a zone replaced by one or several (DissasmZoneEdit.hpp): laid out and analyzed again with the annotations of the user, the
+            // cursor and the jumps history on their instructions. It is not an edit that can be undone nor one of the replay journal: both
+            // keep their places by the zone
+            void ReplaceCodeZone(DissasmZoneChangePlan& plan);
             void QuerySmartAssistant(QueryTypeSmartAssistant queryType);
             void QuerySmartAssistantX86X64(
                   DissasmCodeZone* codeZone, uint32 line, const QuerySmartAssistantParams& queryParams, QueryTypeSmartAssistant queryType);

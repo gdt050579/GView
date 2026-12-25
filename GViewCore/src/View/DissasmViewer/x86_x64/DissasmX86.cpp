@@ -9,6 +9,7 @@
 #include "DissasmReplayRecorder.hpp"
 #include "DissasmReplayController.hpp"
 #include "DissasmWorkDocument.hpp"
+#include "DissasmZoneEditDialog.hpp"
 #include <capstone/capstone.h>
 #include <cassert>
 #include <ranges>
@@ -3819,13 +3820,24 @@ bool Instance::ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAd
     }
     if (!zone->zoneDetails.isData)
         replay->OnReanalysis(*zone); // a marker of the journal (the data zones follow their code zones: RefreshDataZones)
+    ShowReanalyzedZone(zone, std::move(state));
+    if (zone->pendingReanalysis)
+        zone->pendingReanalysisAddress = keepAddress;
+    if (keepAddress.has_value()) {
+        DissasmReplaySuspendScope suspendRecording(replay.get()); // the cursor stays on the edit: not a jump of the user
+        MoveCursorToZoneFileOffset(zone, zone->cachedCodeOffsets[0].offset + keepAddress.value(), false);
+    }
+    return true;
+}
+
+void Instance::ShowReanalyzedZone(DissasmCodeZone* zone, std::unique_ptr<DissasmReanalysis> state)
+{
     AdjustZoneExtendedSize(zone, zone->GetDisplayLinesCount() + 1u); // +1 for the title
     zone->asmPreCacheData.Clear();
     drawnLinesGeneration++;
     if (zone->IsDeepScanPending()) {
         // a big zone: its instructions are shown now, the labels and the annotations when the scan ends (EndDeepScan)
-        zone->pendingReanalysis        = std::move(state);
-        zone->pendingReanalysisAddress = keepAddress;
+        zone->pendingReanalysis = std::move(state);
     } else {
         DissasmAnnotationsImport imported;
         FinishCodeZoneReanalysis(*zone, *state, imported);
@@ -3834,11 +3846,22 @@ bool Instance::ReanalyzeZone(DissasmCodeZone* zone, std::optional<uint64> keepAd
             RefreshDataZones(); // their labels are the places this code refers to
         ForgetLinesReferringTo(zone);
     }
-    if (keepAddress.has_value()) {
-        DissasmReplaySuspendScope suspendRecording(replay.get()); // the cursor stays on the edit: not a jump of the user
-        MoveCursorToZoneFileOffset(zone, zone->cachedCodeOffsets[0].offset + keepAddress.value(), false);
+}
+
+std::optional<uint32> Instance::GetZoneLineOfAnchor(DissasmCodeZone* zone, const DissasmCommentAnchor& anchor)
+{
+    auto expandedLine = zone->GetExpandedLineOfAnchor(anchor);
+    if (!expandedLine.has_value() && zone->asmLinesCount > 0) {
+        // no line starts there any more (a padding instruction inside an align line): the line that contains it
+        uint32 instructionIndex = 0;
+        if (cs_insn* insn = GetCurrentInstructionByOffset(zone->cachedCodeOffsets[0].offset + anchor.address, zone, obj, instructionIndex)) {
+            cs_free(insn, 1);
+            expandedLine = zone->InstructionIndexToExpanded(std::min(instructionIndex, zone->asmLinesCount - 1u));
+        }
     }
-    return true;
+    if (!expandedLine.has_value())
+        return {};
+    return 2u + zone->ExpandedToDisplay(expandedLine.value()); // +1 for the title, +1 for the columns header
 }
 
 void Instance::ApplyAlignPadding()
@@ -3879,18 +3902,8 @@ void Instance::ApplyAlignPadding()
     const auto moveToPlace = [this](CursorState& state, const Place& place) {
         if (!place.has_value() || place->first->IsDeepScanPending() || place->first->cachedCodeOffsets.empty())
             return;
-        const auto& [zone, anchor] = place.value();
-        auto expandedLine          = zone->GetExpandedLineOfAnchor(anchor);
-        if (!expandedLine.has_value() && zone->asmLinesCount > 0) {
-            // no line starts there any more (a padding instruction inside an align line): the line that contains it
-            uint32 instructionIndex = 0;
-            if (cs_insn* insn = GetCurrentInstructionByOffset(zone->cachedCodeOffsets[0].offset + anchor.address, zone, obj, instructionIndex)) {
-                cs_free(insn, 1);
-                expandedLine = zone->InstructionIndexToExpanded(std::min(instructionIndex, zone->asmLinesCount - 1u));
-            }
-        }
-        if (expandedLine.has_value())
-            state.lineInZone = 2u + zone->ExpandedToDisplay(expandedLine.value()); // +1 for the title, +1 for the columns header
+        if (const auto line = GetZoneLineOfAnchor(place->first, place->second); line.has_value())
+            state.lineInZone = line.value();
     };
     size_t historyIndex = 0;
     jumps_holder.ForEach([&](CursorState& state) { moveToPlace(state, historyPlaces[historyIndex++]); });
@@ -3936,7 +3949,133 @@ void Instance::ToggleNumberBase()
 
 void Instance::EditDissasmCodeZoneCommand()
 {
-    AppCUI::Dialogs::MessageBox::ShowError("Error", "Not implemented yet !");
+    const auto zonesFound = GetZonesIndexesFromLinePosition(Cursor.ToLinePosition().line);
+    if (zonesFound.size() != 1 || settings->parseZones[zonesFound[0].zoneIndex]->zoneType != DissasmParseZoneType::DissasmCodeParseZone) {
+        Dialogs::MessageBox::ShowNotification("Warning", "Please move the cursor on a dissasm zone to edit it!");
+        return;
+    }
+    const auto* zone   = static_cast<const DissasmCodeZone*>(settings->parseZones[zonesFound[0].zoneIndex].get());
+    const auto details = zone->zoneDetails;
+
+    // the addresses of the zone, when the plugin translates its offsets
+    LocalString<128> addresses;
+    if (details.isUninitialized)
+        addresses.SetFormat("The start is not in the file, its address (VA) is 0x%llX", static_cast<unsigned long long>(details.virtualAddress));
+    else if (settings->offsetTranslateCallback.IsValid()) {
+        const auto translate = [&](DissasmPEConversionType type) {
+            return settings->offsetTranslateCallback->TranslateFromFileOffset(details.startingZonePoint, static_cast<uint32>(type));
+        };
+        const uint64 va  = translate(DissasmPEConversionType::VA);
+        const uint64 rva = translate(DissasmPEConversionType::RVA);
+        if (va != static_cast<uint64>(-1) && rva != static_cast<uint64>(-1))
+            addresses.SetFormat("The current start: VA 0x%llX, RVA 0x%llX", static_cast<unsigned long long>(va), static_cast<unsigned long long>(rva));
+    }
+
+    DissasmZoneChangePlan plan;
+    EditZoneDialog dialog(details, addresses.ToStringView(), [&](const DisassemblyZone& edited) {
+        // the work documents of a course find the zones by their file offset: the work saved in an edited zone would not be found again
+        if (role == GView::Security::Learning::WorkspaceRole::Student && edited.startingZonePoint != details.startingZonePoint)
+            return Utils::GStatus::Error("The start of a zone can not be changed in the window of a task: the saved work is found by it!");
+        return PlanDissasmZoneChange(*settings, { details.startingZonePoint, { edited } }, obj->GetData().GetSize(), plan);
+    });
+    if (dialog.Show() != Dialogs::Result::Ok)
+        return;
+    const bool isSameZone = HaveSameAnalysis(dialog.GetZone(), details);
+    if (isSameZone && dialog.GetZone().name == details.name)
+        return;
+    const bool losesHistory = !isSameZone && (zone->CanUndoEdit() || zone->CanRedoEdit());
+    if (plan.dropped > 0 || losesHistory) {
+        std::string question;
+        if (plan.dropped > 0)
+            question = std::to_string(plan.dropped) + " annotations (names, comments, ...) are outside of the new zone: they will be lost. ";
+        if (losesHistory)
+            question += "The previous edits of the zone can not be undone any more. ";
+        if (Dialogs::MessageBox::ShowOkCancel("Edit zone", question + "Continue?") != Dialogs::Result::Ok)
+            return;
+    }
+    ReplaceCodeZone(plan);
+    if (plan.dropped > 0)
+        Dialogs::MessageBox::ShowNotification("Edit zone", "The zone was changed, " + std::to_string(plan.dropped) + " annotations were dropped.");
+}
+
+void Instance::ReplaceCodeZone(DissasmZoneChangePlan& plan)
+{
+    // the places of the zone, by file offset: its lines and the addresses relative to its start change
+    using Place               = std::optional<std::pair<uint64, DissasmCommentAnchor>>;
+    const bool isAnalyzed     = !plan.userData.empty();
+    const uint64 replacedZone = plan.change.zoneStart;
+    const auto getPlace       = [&](const CursorState& state) -> Place {
+        const auto place = isAnalyzed ? ResolvePlace(state) : std::nullopt;
+        if (!place.has_value() || place->first->zoneDetails.startingZonePoint != replacedZone || place->first->cachedCodeOffsets.empty())
+            return {};
+        return std::make_pair(place->first->cachedCodeOffsets[0].offset + place->second.address, place->second);
+    };
+    const CursorState previousCursor = SaveCursorState();
+    const Place cursorPlace          = getPlace(previousCursor);
+    std::vector<Place> historyPlaces;
+    jumps_holder.ForEach([&](CursorState& state) { historyPlaces.push_back(getPlace(state)); });
+    for (const auto& parseZone : settings->parseZones) {
+        if (!isAnalyzed || parseZone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+            continue;
+        const auto& zone = static_cast<const DissasmCodeZone&>(*parseZone);
+        if (zone.zoneDetails.startingZonePoint == replacedZone && zone.CanReachAsmLines())
+            ForgetCodeZoneRecords(cacheData, zone); // the new zones have its data
+    }
+
+    DissasmReplaySuspendScope suspendRecording(replay.get());
+    const auto analyze = [this](DissasmCodeZone& zone, DissasmZoneUserData& userData) {
+        // nothing to carry over (the previous zone was never prepared), or not decoded: prepared when it is shown, as any zone
+        if (userData.annotations.is_null() || !DissasmCodeZone::IsNativeCodeLanguage(zone.zoneDetails.language))
+            return;
+        DissasmCodeZoneInitData initData{};
+        FillCodeZoneInitData(initData, nullptr, &zone);
+        initData.deepScanBudget  = DEEP_SCAN_BUDGET_IN_INIT; // as ReanalyzeZone for an edit of the user
+        initData.lineCountBudget = LINE_COUNT_BUDGET_IN_INIT;
+        auto state               = std::make_unique<DissasmReanalysis>();
+        if (!BeginEditedZoneAnalysis(zone, initData, userData, *state)) {
+            Dialogs::MessageBox::ShowError("Error", "The dissasm zone could not be analyzed!");
+            return;
+        }
+        zone.editObserver = replay.get();
+        ShowReanalyzedZone(&zone, std::move(state));
+    };
+    ApplyDissasmZoneChange(*settings, plan, [this]() { RecomputeDissasmZones(); }, analyze);
+    navigationBandKey = 0;
+    if (plan.dropped > 0)
+        replay->MarkDirty(); // the work saved on the course server still has them
+    if (!isAnalyzed)
+        return;
+
+    // the cursor and the jumps history on the same instructions / labels, when a new zone has them
+    const auto moveToPlace = [&](CursorState& state, const Place& place) -> DissasmCodeZone* {
+        if (!place.has_value())
+            return nullptr;
+        for (uint32 index = 0; index < static_cast<uint32>(settings->parseZones.size()); index++) {
+            if (settings->parseZones[index]->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
+                continue;
+            auto* zone = static_cast<DissasmCodeZone*>(settings->parseZones[index].get());
+            if (!plan.userData.contains(zone->zoneDetails.startingZonePoint) || !zone->CanReachAsmLines())
+                continue;
+            const auto address = RebaseToZone(place->first, 0, zone->zoneDetails);
+            if (!address.has_value())
+                continue;
+            state.zoneIndex = index;
+            auto anchor     = place->second;
+            anchor.address  = address.value();
+            // the lines are not all counted yet: a pending cursor goes to its place when the scan ends
+            if (const auto line = zone->IsCountingLines() ? std::nullopt : GetZoneLineOfAnchor(zone, anchor); line.has_value())
+                state.lineInZone = line.value();
+            if (&place == &cursorPlace && zone->pendingReanalysis)
+                zone->pendingReanalysisAddress = anchor.address;
+            return zone;
+        }
+        return nullptr;
+    };
+    size_t historyIndex = 0;
+    jumps_holder.ForEach([&](CursorState& state) { moveToPlace(state, historyPlaces[historyIndex++]); });
+    CursorState cursorState = previousCursor;
+    if (moveToPlace(cursorState, cursorPlace) != nullptr)
+        RestoreCursorState(cursorState);
 }
 
 void Instance::CommandExecuteCollapsibleZoneOperation(CollapsibleZoneOperation operation)

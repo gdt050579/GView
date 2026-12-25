@@ -4,6 +4,7 @@
 #include "DissasmObjC.hpp"
 #include "DissasmRtti.hpp"
 #include "DissasmAnnotations.hpp"
+#include "DissasmZoneEdit.hpp"
 #include "DissasmSignatures.hpp"
 #include "DissasmFunctionUtils.hpp"
 #include "x86_x64/X86InstructionInfo.hpp"
@@ -46,6 +47,19 @@ json CommentsToJson(const DissasmUserComments& comments, uint64 labelBase)
     return list;
 }
 
+// the code zones of the viewer
+void BuildAnalysisZones(SettingsData& settings)
+{
+    settings.parseZones.clear();
+    for (const auto& [start, details] : settings.disassemblyZones) {
+        auto zone         = std::make_unique<DissasmCodeZone>();
+        zone->zoneType    = DissasmParseZoneType::DissasmCodeParseZone;
+        zone->zoneDetails = details;
+        settings.parseZones.push_back(std::move(zone));
+    }
+    LinkCodeZones(settings.parseZones);
+}
+
 // the cache of the file (next to it, or in the folder of the user): the comments and the names of the user
 void LoadAnalysisCache(DissasmCache& cache, Reference<GView::Object> obj, SettingsData* settings)
 {
@@ -56,6 +70,8 @@ void LoadAnalysisCache(DissasmCache& cache, Reference<GView::Object> obj, Settin
             continue;
         if (cache.LoadCacheFile(path.u16string()) && settings->ValidateCacheData(cache, obj)) {
             cache.hasCache = true;
+            if (ApplyCachedZoneEdits(*settings, cache, obj->GetData().GetSize()) == DissasmZoneEditsResult::Applied)
+                BuildAnalysisZones(*settings); // the zones edited by the user
             MigrateLegacyCodeZoneRecords(cache, settings->parseZones);
             return;
         }
@@ -176,14 +192,7 @@ bool GView::View::DissasmViewer::BuildAnalysisJson(
     ApplyChainedFixups(*settings, obj); // Mach-O: the pointers and the import slots that dyld writes
     ApplyObjCMetadata(*settings, obj);  // Mach-O: the Objective-C methods, the selector / class references
     ApplyCppRtti(*settings, obj);       // C++: the vtables, the type descriptors / typeinfo objects
-    // the code zones of the viewer
-    for (const auto& [start, details] : settings->disassemblyZones) {
-        auto zone         = std::make_unique<DissasmCodeZone>();
-        zone->zoneType    = DissasmParseZoneType::DissasmCodeParseZone;
-        zone->zoneDetails = details;
-        settings->parseZones.push_back(std::move(zone));
-    }
-    LinkCodeZones(settings->parseZones);
+    BuildAnalysisZones(*settings);
     DissasmCache cache;
     LoadAnalysisCache(cache, obj, settings.get());
 
