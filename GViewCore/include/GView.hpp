@@ -2208,8 +2208,9 @@ namespace View
             void AddCollapsibleZone(uint64 offset, uint64 size);
 
             /**
-             * Add a new data type with its definition. Default data types: UInt8-64,Int8-64, float,double, asciiZ, Unicode16Z,Unicode32Z
-             *
+             * Add a new data type with its definition. Default data types: UInt8-64, Int8-64, AsciiZ, Utf16Z, Utf32Z (zero terminated
+             * strings, little endian; the fields after a string start after its terminator). A field can be an array: "UInt16 a[4];" or
+             * "UInt8 m[2][3];" (2 rows of 3 cells).
              *
              * @param[in] name Name of the new type
              * @param[in] definition Multiple statements in the form DataType variableName followed by semicolon. Example: name="Point",
@@ -2229,8 +2230,8 @@ namespace View
             void AddBidimensionalArray(uint64 offset, std::string_view name, TypeID type, uint32 width, uint32 height);
 
             /*
-             * types: uin8-64,int8-64, float,double, char* (asciiZ), Unicode16Z,Unicode32Z
-             * auto point_id = AddType("Point","struct Point{ uint32 x;uint32 y };");
+             * types: UInt8-64, Int8-64, AsciiZ, Utf16Z, Utf32Z
+             * auto point_id = AddType("Point","UInt32 x;UInt32 y;");
              * AddVariable(0x1234, "MyPoint", point_id);
              */
 

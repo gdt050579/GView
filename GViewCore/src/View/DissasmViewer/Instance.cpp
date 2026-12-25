@@ -712,129 +712,21 @@ bool Instance::PrepareDrawLineInfo(DrawLineInfo& dli)
     return true;
 }
 
-inline void GView::View::DissasmViewer::Instance::UpdateCurrentZoneIndex(
-      const DissasmStructureType& cType, DissasmParseStructureZone* zone, bool increaseOffset)
-{
-    if (cType.primaryType >= InternalDissasmType::UInt8 && cType.primaryType <= InternalDissasmType::Int64) {
-        // UInt8, UInt16, UInt32, UInt64 then Int8, Int16, Int32, Int64: index % 4 -> 1, 2, 4, 8 bytes
-        const uint32 val = 1u << ((uint8) cType.primaryType % 4u);
-        if (increaseOffset)
-            zone->textFileOffset += val;
-        else
-            zone->textFileOffset -= val;
-        // zone.textFileOffset += (increaseOffset ? 1 : -1) * (((int) cType.primaryType + 1u) % 4);
-    }
-}
-
 bool Instance::DrawStructureZone(DrawLineInfo& dli, DissasmParseStructureZone* structureZone)
 {
-    if (structureZone->structureIndex >= 0 && (uint32) structureZone->structureIndex == structureZone->extendedSize) {
-        while (structureZone->levels.size() > 1) {
-            structureZone->types.pop_back();
-            structureZone->levels.pop_back();
-        }
-        structureZone->levels.pop_back();
-        structureZone->levels.push_back(0);
-        structureZone->structureIndex = 0;
-        structureZone->textFileOffset = structureZone->initialTextFileOffset;
-    }
-
-    uint32 levelToReach = dli.textLineToDraw;
-    int16& levelNow     = structureZone->structureIndex;
-
-    // TODO: consider if this value can be bigger than int16
-    // bool increaseOffset = levelNow < (int16) levelToReach;
-
-    // levelNow     = 0;
-    // levelToReach = 47;
-
-    // TODO: consider optimization if the levelToReach > levelNow and levelToReach should reach close to 0 then it all should be reset to 0
-    while (levelNow < (int16) levelToReach) {
-        const DissasmStructureType& currentType = structureZone->types.back();
-        int currentLevel                        = structureZone->levels.back();
-
-        switch (currentType.primaryType) {
-        case InternalDissasmType::UnidimnsionalArray:
-        case InternalDissasmType::UserDefined:
-            if (currentLevel >= 0 && (size_t) currentLevel < currentType.internalTypes.size()) {
-                UpdateCurrentZoneIndex(currentType.internalTypes[currentLevel], structureZone, true);
-                structureZone->types.push_back(currentType.internalTypes[currentLevel]);
-                structureZone->levels.push_back(0);
-            } else {
-                structureZone->types.pop_back();
-                structureZone->levels.pop_back();
-                currentLevel = structureZone->levels.back() + 1;
-                structureZone->levels.pop_back();
-                structureZone->levels.push_back(currentLevel);
-                continue;
-            }
-            break;
-        default:
-            // for basic types remove them and go back
-            structureZone->types.pop_back();
-            structureZone->levels.pop_back();
-            currentLevel = structureZone->levels.back() + 1;
-            structureZone->levels.pop_back();
-            structureZone->levels.push_back(currentLevel);
-            continue;
-            break;
-        }
-
-        levelNow++;
-    }
-
-    // levelNow     = 47;
-    // levelToReach = 0;
-
-    bool isFromBreak = false;
-
-    while (levelNow > (int16) levelToReach) {
-        const DissasmStructureType& currentType = structureZone->types.back();
-        int currentLevel                        = structureZone->levels.back();
-
-        switch (currentType.primaryType) {
-        case InternalDissasmType::UnidimnsionalArray:
-        case InternalDissasmType::UserDefined:
-            if (currentLevel > 0) {
-                structureZone->levels.pop_back();
-                currentLevel--;
-                structureZone->levels.push_back(currentLevel);
-                structureZone->types.push_back(currentType.internalTypes[currentLevel]);
-                int32 anteriorLevel = (int32) currentType.internalTypes[currentLevel].internalTypes.size();
-                if (anteriorLevel > 0)
-                    anteriorLevel--;
-                structureZone->levels.push_back(anteriorLevel);
-                isFromBreak = false;
-            } else {
-                if (isFromBreak) {
-                    isFromBreak = false;
-                    break;
-                }
-                UpdateCurrentZoneIndex(structureZone->types.back(), structureZone, false);
-                structureZone->types.pop_back();
-                structureZone->levels.pop_back();
-                continue;
-            }
-            break;
-        default:
-            // for basic types remove them and go back
-            UpdateCurrentZoneIndex(structureZone->types.back(), structureZone, false);
-            structureZone->types.pop_back();
-            structureZone->levels.pop_back();
-            isFromBreak = true;
-            continue;
-            break;
-        }
-
-        levelNow--;
-    }
-
-    WriteStructureToScreen(dli, structureZone->types.back(), (uint32) (structureZone->levels.size() - 1) * 4, structureZone);
-    return true;
+    if (dli.textLineToDraw >= structureZone->lines.size())
+        return false;
+    return WriteStructureToScreen(dli, structureZone->lines[dli.textLineToDraw], structureZone);
 }
 
-bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureType& currentType, uint32 spaces, DissasmParseStructureZone* structureZone)
+bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureLine& line, DissasmParseStructureZone* structureZone)
 {
+    const DissasmStructureType& currentType = *line.type;
+
+    // the line is cut at the width of the view: the names and the strings may be longer
+    const uint32 lineSize = std::max<uint32>(Layout.totalCharactersPerLine, Layout.startingTextLineOffset);
+    CHECK(this->chars.Resize(lineSize), false, "");
+
     ColorPair normalColor = ColorMan.Colors.Normal;
 
     dli.chLineStart   = this->chars.GetBuffer();
@@ -849,13 +741,11 @@ bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureT
 
     dli.chText = dli.chNameAndSize;
 
-    if (spaces > 0) {
-        for (uint32 i = 0; i < spaces; i++) {
-            dli.chText->Code  = codePage[' '];
-            dli.chText->Color = normalColor;
-            dli.chText++;
-        }
-    }
+    const Character* lineEnd = dli.chLineStart + lineSize;
+    auto addText             = [&](ColorPair color, std::string_view text) {
+        AddStringToChars(dli, color, text.substr(0, std::min<size_t>(text.size(), static_cast<size_t>(lineEnd - dli.chText))));
+    };
+    addText(normalColor, std::string(static_cast<size_t>(line.level) * 4, ' '));
 
     uint32 typeSize    = 0;
     bool isSignedValue = false;
@@ -894,35 +784,38 @@ bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureT
         isSignedValue = true;
         break;
     case GView::View::DissasmViewer::InternalDissasmType::AsciiZ:
-        break;
     case GView::View::DissasmViewer::InternalDissasmType::Utf16Z:
-        break;
     case GView::View::DissasmViewer::InternalDissasmType::Utf32Z:
+        addText(normalColor, currentType.name);
+        addText(normalColor, ": ");
+        addText(normalColor, FormatStructureString(line, this->obj, static_cast<uint32>(lineEnd - dli.chText)));
         break;
     case GView::View::DissasmViewer::InternalDissasmType::UnidimnsionalArray:
-        AddStringToChars(dli, ColorMan.Colors.StructureColor, "Array[%u]", currentType.width);
-        AddStringToChars(dli, ColorMan.Colors.StructureColor, " %s", currentType.name.data());
-        break;
     case GView::View::DissasmViewer::InternalDissasmType::BidimensionalArray:
+        addText(ColorMan.Colors.StructureColor, FormatArrayTitle(currentType));
         break;
     case GView::View::DissasmViewer::InternalDissasmType::UserDefined:
-        AddStringToChars(dli, ColorMan.Colors.StructureColor, "Structure");
-        AddStringToChars(dli, ColorMan.Colors.StructureColor, " %s", currentType.name.data());
-        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, structureZone->isCollapsed, structureZone);
+        addText(ColorMan.Colors.StructureColor, "Structure ");
+        addText(ColorMan.Colors.StructureColor, currentType.name);
         break;
     default:
         return false;
     }
 
+    // the button collapses the whole zone: only its first line has it, when there is something to collapse
+    if (line.level == 0 && structureZone->extendedSize > 0)
+        RegisterStructureCollapseButton(dli.screenLineToDraw + 1, structureZone->isCollapsed, structureZone);
+
     if (typeSize > 0) {
-        // TODO: check textFileOffset!!
-        const BufferView buf = this->obj->GetData().Get(structureZone->textFileOffset - typeSize, typeSize, false);
+        const BufferView buf = this->obj->GetData().Get(line.offset, typeSize, false);
 
         // the cache may return fewer bytes than requested (end of file): never index past what was returned
         char buffer[9] = {};
         for (uint32 i = 0; i < typeSize && i < buf.GetLength(); i++)
             buffer[i] = static_cast<char>(buf[i]);
 
+        addText(normalColor, currentType.name);
+        addText(normalColor, ": ");
         if (isSignedValue) {
             int64 value;
             memcpy(&value, buffer, sizeof(value));
@@ -931,11 +824,11 @@ bool Instance::WriteStructureToScreen(DrawLineInfo& dli, const DissasmStructureT
                 const uint32 unusedBits = static_cast<uint32>(sizeof(value) - typeSize) * 8u;
                 value                   = static_cast<int64>(static_cast<uint64>(value) << unusedBits) >> unusedBits;
             }
-            AddStringToChars(dli, normalColor, "%s: %lli", currentType.name.data(), static_cast<long long>(value));
+            addText(normalColor, std::to_string(value));
         } else {
             uint64 value;
             memcpy(&value, buffer, sizeof(value));
-            AddStringToChars(dli, normalColor, "%s: %llu", currentType.name.data(), value);
+            addText(normalColor, std::to_string(value));
         }
     }
 
@@ -1210,9 +1103,15 @@ void GView::View::DissasmViewer::BuildDissasmParseZones(SettingsData& settings, 
             // the bytes of the file covered by the zone: the structure fields (the structures have no size of their own), the code,
             // the collapsible zone
             uint64 zoneBytesEnd = zoneOffset;
+            std::unique_ptr<DissasmParseStructureZone> structureZone;
             switch (entry.zoneType) {
             case DissasmParseZoneType::StructureParseZone:
-                zoneBytesEnd = GetZoneBytesEnd(zoneOffset, static_cast<const DissasmStructureType*>(entry.data)->GetByteSize());
+                structureZone                 = std::make_unique<DissasmParseStructureZone>();
+                structureZone->dissasmType    = *static_cast<const DissasmStructureType*>(entry.data);
+                structureZone->textFileOffset = zoneOffset;
+                structureZone->lines.reserve(structureZone->dissasmType.GetExpandedSize());
+                // the strings are measured here, once
+                zoneBytesEnd = BuildStructureLines(structureZone->dissasmType, zoneOffset, params.obj, structureZone->lines);
                 break;
             case DissasmParseZoneType::DissasmCodeParseZone:
                 zoneBytesEnd = GetZoneBytesEnd(zoneOffset, static_cast<const DisassemblyZone*>(entry.data)->size);
@@ -1230,27 +1129,18 @@ void GView::View::DissasmViewer::BuildDissasmParseZones(SettingsData& settings, 
 
             switch (entry.zoneType) {
             case DissasmParseZoneType::StructureParseZone: {
-                const auto convertedData   = static_cast<DissasmStructureType*>(entry.data);
-                auto parseZone             = std::make_unique<DissasmParseStructureZone>();
-                parseZone->startLineIndex  = currentLine;
-                parseZone->endingLineIndex = parseZone->startLineIndex + 1;
-                parseZone->isCollapsed     = params.structuresInitialCollapsedState;
-                parseZone->extendedSize    = convertedData->GetExpandedSize() - 1;
-                parseZone->dissasmType     = *convertedData;
-                parseZone->levels.push_back(0);
-                parseZone->types.emplace_back(parseZone->dissasmType);
-                parseZone->structureIndex = 0;
-                // the fields are read from the file offset of the structure
-                parseZone->textFileOffset        = zoneOffset;
-                parseZone->initialTextFileOffset = zoneOffset;
-                parseZone->zoneID                = currentIndex++;
-                parseZone->zoneType              = DissasmParseZoneType::StructureParseZone;
+                structureZone->startLineIndex  = currentLine;
+                structureZone->endingLineIndex = structureZone->startLineIndex + 1;
+                structureZone->isCollapsed     = params.structuresInitialCollapsedState;
+                structureZone->extendedSize    = static_cast<uint32>(structureZone->lines.size()) - 1;
+                structureZone->zoneID          = currentIndex++;
+                structureZone->zoneType        = DissasmParseZoneType::StructureParseZone;
 
-                if (!parseZone->isCollapsed)
-                    parseZone->endingLineIndex += parseZone->extendedSize;
+                if (!structureZone->isCollapsed)
+                    structureZone->endingLineIndex += structureZone->extendedSize;
 
-                currentLine = parseZone->endingLineIndex;
-                zones.push_back(std::move(parseZone));
+                currentLine = structureZone->endingLineIndex;
+                zones.push_back(std::move(structureZone));
             } break;
             case DissasmParseZoneType::DissasmCodeParseZone: {
                 // TODO: resize vectors! -> there could be done some approximations for the best speed
@@ -1337,7 +1227,7 @@ static std::tuple<DissasmParseZoneType, uint64, bool> GetParseZoneKey(const Pars
 {
     switch (zone.zoneType) {
     case DissasmParseZoneType::StructureParseZone:
-        return { zone.zoneType, static_cast<const DissasmParseStructureZone&>(zone).initialTextFileOffset, false };
+        return { zone.zoneType, static_cast<const DissasmParseStructureZone&>(zone).textFileOffset, false };
     case DissasmParseZoneType::DissasmCodeParseZone:
         return { zone.zoneType, static_cast<const DissasmCodeZone&>(zone).zoneDetails.startingZonePoint, false };
     default: {
@@ -1460,6 +1350,7 @@ void Instance::RecomputeDissasmZones()
     params.fileSize                        = this->obj->GetData().GetSize();
     params.showFileContent                 = config.ShowFileContent;
     params.structuresInitialCollapsedState = Layout.structuresInitialCollapsedState;
+    params.obj                             = this->obj;
     // it owns the code zones that are gone until the end of this function: the pointers to them are dropped below
     const auto update = UpdateDissasmParseZones(*settings.get(), params);
 
@@ -2149,11 +2040,6 @@ Instance::~Instance()
     for (const auto& zone : settings->parseZones)
         if (zone->zoneType == DissasmParseZoneType::DissasmCodeParseZone)
             static_cast<DissasmCodeZone*>(zone.get())->editObserver = nullptr;
-    while (!settings->buffersToDelete.empty()) {
-        char* bufferToDelete = settings->buffersToDelete.back();
-        settings->buffersToDelete.pop_back();
-        delete[] bufferToDelete; // allocated with new char[] (Settings::AddType)
-    }
 }
 
 // the constant an argument line gives: push 3, mov edx, 0x80000000, mov dword ptr [rsp + 0x20], 3, mov w1, #3; 0 for xor ecx, ecx /
