@@ -99,6 +99,8 @@ constexpr int32 RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_FN_NAME_AND_EXPLANATION = 14
 constexpr int32 RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_MITRE_TECHNIQUES        = 15;
 constexpr int32 RIGHT_CLICK_DISSASM_RENAME_LOCAL_VARIABLE                   = 16;
 constexpr int32 RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE                   = 17;
+constexpr int32 RIGHT_CLICK_CODE_ZONE_SPLIT                                 = 18;
+constexpr int32 RIGHT_CLICK_CODE_ZONE_MERGE                                 = 19;
 
 struct RightClickCommand {
     int commandID;
@@ -129,7 +131,8 @@ const RightClickSubMenus RIGHT_CLICK_SUB_MENUS_COMMANDS[] = {
     { "Comment", { { RIGHT_CLICK_ADD_COMMENT, "Add comment" }, { RIGHT_CLICK_REMOVE_COMMENT, "Remove comment" } } },
     { "LocalVariable",
       { { RIGHT_CLICK_DISSASM_RENAME_LOCAL_VARIABLE, "Rename local variable" }, { RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE, "Remove local variable" } } },
-    { "CodeZone", { { RIGHT_CLICK_CODE_ZONE_EDIT, "Edit zone" } } },
+    { "CodeZone",
+      { { RIGHT_CLICK_CODE_ZONE_EDIT, "Edit zone" }, { RIGHT_CLICK_CODE_ZONE_SPLIT, "Split zone" }, { RIGHT_CLICK_CODE_ZONE_MERGE, "Merge with next zone" } } },
     { "Assistant",
       {
             { RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_NAME_FUNCTION, "Ask appropriate name function" },

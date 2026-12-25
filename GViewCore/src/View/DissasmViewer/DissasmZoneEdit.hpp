@@ -4,22 +4,24 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace GView::View::DissasmViewer
 {
-// The zones of the listing changed by the user (Edit zone): a zone of SettingsData::disassemblyZones is replaced by one zone (its name, range,
-// entry point, language) or by several (a split). No UI here: Instance::EditDissasmCodeZoneCommand asks for the values, the tests call it
-// directly. SettingsData::zoneEdits keeps every plugin zone that was changed and what replaced it; it is saved in the cache.
+// The zones of the listing changed by the user (Edit zone, Split zone, Merge with next zone): a zone of SettingsData::disassemblyZones is
+// replaced by one zone (its name, range, entry point, language) or by several (a split). No UI here: Instance::EditDissasmCodeZoneCommand
+// asks for the values, the tests call it directly. SettingsData::zoneEdits keeps every plugin zone that was changed and what replaced it; it
+// is saved in the cache.
 //
 // What a change may do (ValidateDissasmZoneChange):
 //  - the name: at most DISSASM_MAX_ZONE_NAME_SIZE bytes. A data zone (uninitialized or not) can only be renamed: its bounds are the ones of
 //    its section and its lines come from the code that refers to it
-//  - the range: not empty, inside the file; the entry point: none or inside the range; the language: one that is decoded (x86, x64, ARM64, ARM,
-//    Thumb), or the one the plugin gave (the Java bytecode is read from the whole file: another zone can not become one). What is as the
-//    plugin gave it is accepted as it is (the last section of a truncated file goes past its end)
+//  - the range: not empty, inside the file (or up to the end the plugin gave); the entry point: none or inside the range; the language: one
+//    that is decoded (x86, x64, ARM64, ARM, Thumb), or the one the plugin gave (the Java bytecode is read from the whole file: another zone
+//    can not become one). What is as the plugin gave it is accepted as it is (the last section of a truncated file goes past its end)
 //  - the layout shows every zone, structure and collapsible zone whole, one after another in the order of their offsets: the bytes of two that
 //    overlap would be shown twice, and nothing can be shown inside a zone. The range can not overlap any of them, but where the zones of the
 //    plugin already did (the overlapping sections of a malformed file); two zones never start at the same offset
@@ -30,6 +32,9 @@ constexpr std::string_view DISSASM_ZONE_EDITS_RECORD = "DissasmZoneEdits";
 struct DissasmZoneChange {
     uint64 zoneStart = 0;               // the zone that is replaced: its current file offset
     std::vector<DisassemblyZone> zones; // what replaces it
+    // a merge: the start of the next zone, replaced too. Both are parts of the same zone of the plugin, one ends where the other starts, and
+    // the new zone (only one) has exactly their bytes
+    std::optional<uint64> nextZoneStart = std::nullopt;
 };
 
 // the work of the user in a zone, for a zone that replaces it
@@ -50,11 +55,24 @@ struct DissasmZoneText {
     std::string name, start, size, entryPoint;
     DisassemblyLanguage language = DisassemblyLanguage::x86;
 };
+// a name typed by the user: no control characters; its size is checked by ValidateDissasmZoneChange
+Utils::GStatus SetDissasmZoneName(const std::string& name, DisassemblyZone& zone);
 // the zone of the texts, the other fields are the ones of `current`; the range itself is checked by ValidateDissasmZoneChange
 Utils::GStatus ParseDissasmZoneText(const DissasmZoneText& text, const DisassemblyZone& current, DisassemblyZone& result);
 
+// The file offset where a zone is split: the first byte of the line `lineInZone` (0: the title, 1: the columns header, as CursorState). A label
+// or a local variable: the instruction it is shown above; a collapsed zone: its first instruction. An error for the title, the header and
+// what starts with the zone. The analysis of the zone must have ended
+Utils::GStatus GetDissasmZoneSplitOffset(DissasmCodeZone& zone, uint32 lineInZone, uint64& splitOffset);
+// The zone that starts at zoneStart split in two: [start, splitOffset) keeps the name, the second one gets the next free number (.text, .text_2).
+// The entry point stays in the part that has it, the other fields are the ones of the zone
+Utils::GStatus SplitDissasmZone(const SettingsData& settings, uint64 zoneStart, uint64 splitOffset, DissasmZoneChange& change);
+// The inverse: the zone that starts at zoneStart and the next part of the same zone of the plugin, with the name of the first one
+Utils::GStatus MergeDissasmZones(const SettingsData& settings, uint64 zoneStart, DissasmZoneChange& change);
+
 Utils::GStatus ValidateDissasmZoneChange(const SettingsData& settings, const DissasmZoneChange& change, uint64 fileSize);
-// Validates the change and takes the work of the user from the zone (its analysis must have ended). Nothing is changed.
+// Validates the change and takes the work of the user from the zone (its analysis must have ended). Nothing is changed. A split: the functions
+// of a part that only another part refers to stay functions (as created by the user), the analysis of the part alone may not find them.
 Utils::GStatus PlanDissasmZoneChange(const SettingsData& settings, DissasmZoneChange change, uint64 fileSize, DissasmZoneChangePlan& plan);
 // Applies a plan: the zones of the settings, then `relayout` (UpdateDissasmParseZones), then `analyze` for every zone that needs a new
 // analysis (BeginEditedZoneAnalysis), in the order of their offsets. A zone that was only renamed keeps its object.

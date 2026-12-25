@@ -3947,14 +3947,32 @@ void Instance::ToggleNumberBase()
     drawnLinesGeneration++;
 }
 
-void Instance::EditDissasmCodeZoneCommand()
+DissasmCodeZone* Instance::GetCursorCodeZone(std::string_view action)
 {
     const auto zonesFound = GetZonesIndexesFromLinePosition(Cursor.ToLinePosition().line);
     if (zonesFound.size() != 1 || settings->parseZones[zonesFound[0].zoneIndex]->zoneType != DissasmParseZoneType::DissasmCodeParseZone) {
-        Dialogs::MessageBox::ShowNotification("Warning", "Please move the cursor on a dissasm zone to edit it!");
-        return;
+        Dialogs::MessageBox::ShowNotification("Warning", "Please move the cursor on a dissasm zone to " + std::string(action) + " it!");
+        return nullptr;
     }
-    const auto* zone   = static_cast<const DissasmCodeZone*>(settings->parseZones[zonesFound[0].zoneIndex].get());
+    return static_cast<DissasmCodeZone*>(settings->parseZones[zonesFound[0].zoneIndex].get());
+}
+
+// what a change of a zone loses (annotations, the undo history): false when the user does not accept it
+static bool ConfirmZoneChange(std::string_view title, uint32 dropped, std::string_view droppedPlace, bool losesHistory)
+{
+    std::string question;
+    if (dropped > 0)
+        question = std::to_string(dropped) + " annotations (names, comments, ...) " + std::string(droppedPlace) + ": they will be lost. ";
+    if (losesHistory)
+        question += "The previous edits of the zone can not be undone any more. ";
+    return question.empty() || Dialogs::MessageBox::ShowOkCancel(title, question + "Continue?") == Dialogs::Result::Ok;
+}
+
+void Instance::EditDissasmCodeZoneCommand()
+{
+    const auto* zone = GetCursorCodeZone("edit");
+    if (!zone)
+        return;
     const auto details = zone->zoneDetails;
 
     // the addresses of the zone, when the plugin translates its offsets
@@ -3984,29 +4002,90 @@ void Instance::EditDissasmCodeZoneCommand()
     if (isSameZone && dialog.GetZone().name == details.name)
         return;
     const bool losesHistory = !isSameZone && (zone->CanUndoEdit() || zone->CanRedoEdit());
-    if (plan.dropped > 0 || losesHistory) {
-        std::string question;
-        if (plan.dropped > 0)
-            question = std::to_string(plan.dropped) + " annotations (names, comments, ...) are outside of the new zone: they will be lost. ";
-        if (losesHistory)
-            question += "The previous edits of the zone can not be undone any more. ";
-        if (Dialogs::MessageBox::ShowOkCancel("Edit zone", question + "Continue?") != Dialogs::Result::Ok)
-            return;
-    }
+    if (!ConfirmZoneChange("Edit zone", plan.dropped, "are outside of the new zone", losesHistory))
+        return;
     ReplaceCodeZone(plan);
     if (plan.dropped > 0)
         Dialogs::MessageBox::ShowNotification("Edit zone", "The zone was changed, " + std::to_string(plan.dropped) + " annotations were dropped.");
 }
 
+void Instance::SplitDissasmCodeZoneCommand()
+{
+    auto* zone = GetCursorCodeZone("split");
+    if (!zone)
+        return;
+    // the work documents of a course find the zones by their file offset, as for a new start (EditDissasmCodeZoneCommand)
+    if (role == GView::Security::Learning::WorkspaceRole::Student) {
+        Dialogs::MessageBox::ShowNotification("Split zone", "A zone can not be split in the window of a task: the saved work is found by its start!");
+        return;
+    }
+    // the pending scans ended before the command (NeedsWholeAnalysis)
+    uint64 splitOffset = 0;
+    DissasmZoneChange change;
+    auto status = GetDissasmZoneSplitOffset(*zone, Cursor.ToLinePosition().line - zone->startLineIndex, splitOffset);
+    if (status.ok)
+        status = SplitDissasmZone(*settings, zone->zoneDetails.startingZonePoint, splitOffset, change);
+    DissasmZoneChangePlan plan;
+    const auto check = [&](const DissasmZoneChange& edited) { return PlanDissasmZoneChange(*settings, edited, obj->GetData().GetSize(), plan); };
+    if (status.ok)
+        status = check(change); // what no name can change is told before the dialog
+    if (!status.ok) {
+        Dialogs::MessageBox::ShowNotification("Split zone", status.message);
+        return;
+    }
+
+    LocalString<64> address;
+    const auto addressMode = static_cast<DissasmPEConversionType>(config.AddressMode);
+    if (settings->offsetTranslateCallback.IsValid() && addressMode != DissasmPEConversionType::FileOffset) {
+        const uint64 value = settings->offsetTranslateCallback->TranslateFromFileOffset(splitOffset, config.AddressMode);
+        if (value != static_cast<uint64>(-1))
+            address.SetFormat("%s 0x%llX", addressMode == DissasmPEConversionType::RVA ? "RVA" : "VA", static_cast<unsigned long long>(value));
+    }
+    SplitZoneDialog dialog(std::move(change), address.ToStringView(), check);
+    if (dialog.Show() != Dialogs::Result::Ok)
+        return;
+    if (!ConfirmZoneChange("Split zone", plan.dropped, "cross the split (a collapsible zone, a data range)", zone->CanUndoEdit() || zone->CanRedoEdit()))
+        return;
+    ReplaceCodeZone(plan); // the zone is gone
+}
+
+void Instance::MergeDissasmCodeZoneCommand()
+{
+    const auto* zone = GetCursorCodeZone("merge");
+    if (!zone)
+        return;
+    if (role == GView::Security::Learning::WorkspaceRole::Student) {
+        Dialogs::MessageBox::ShowNotification("Merge zones", "The zones can not be merged in the window of a task: the saved work is found by their start!");
+        return;
+    }
+    DissasmZoneChange change;
+    DissasmZoneChangePlan plan;
+    auto status = MergeDissasmZones(*settings, zone->zoneDetails.startingZonePoint, change);
+    if (status.ok)
+        status = PlanDissasmZoneChange(*settings, change, obj->GetData().GetSize(), plan);
+    if (!status.ok) {
+        Dialogs::MessageBox::ShowNotification("Merge zones", status.message);
+        return;
+    }
+    bool losesHistory = zone->CanUndoEdit() || zone->CanRedoEdit();
+    if (const auto* next = FindZone(change.nextZoneStart.value()))
+        losesHistory = losesHistory || next->CanUndoEdit() || next->CanRedoEdit();
+    if (!ConfirmZoneChange("Merge zones", plan.dropped, "are outside of the new zone", losesHistory))
+        return;
+    ReplaceCodeZone(plan); // both zones are gone
+}
+
 void Instance::ReplaceCodeZone(DissasmZoneChangePlan& plan)
 {
     // the places of the zone, by file offset: its lines and the addresses relative to its start change
-    using Place               = std::optional<std::pair<uint64, DissasmCommentAnchor>>;
-    const bool isAnalyzed     = !plan.userData.empty();
-    const uint64 replacedZone = plan.change.zoneStart;
-    const auto getPlace       = [&](const CursorState& state) -> Place {
+    using Place           = std::optional<std::pair<uint64, DissasmCommentAnchor>>;
+    const bool isAnalyzed = !plan.userData.empty();
+    const auto isReplaced = [&](const DissasmCodeZone& zone) {
+        return zone.zoneDetails.startingZonePoint == plan.change.zoneStart || zone.zoneDetails.startingZonePoint == plan.change.nextZoneStart;
+    };
+    const auto getPlace = [&](const CursorState& state) -> Place {
         const auto place = isAnalyzed ? ResolvePlace(state) : std::nullopt;
-        if (!place.has_value() || place->first->zoneDetails.startingZonePoint != replacedZone || place->first->cachedCodeOffsets.empty())
+        if (!place.has_value() || !isReplaced(*place->first) || place->first->cachedCodeOffsets.empty())
             return {};
         return std::make_pair(place->first->cachedCodeOffsets[0].offset + place->second.address, place->second);
     };
@@ -4018,7 +4097,7 @@ void Instance::ReplaceCodeZone(DissasmZoneChangePlan& plan)
         if (!isAnalyzed || parseZone->zoneType != DissasmParseZoneType::DissasmCodeParseZone)
             continue;
         const auto& zone = static_cast<const DissasmCodeZone&>(*parseZone);
-        if (zone.zoneDetails.startingZonePoint == replacedZone && zone.CanReachAsmLines())
+        if (isReplaced(zone) && zone.CanReachAsmLines())
             ForgetCodeZoneRecords(cacheData, zone); // the new zones have its data
     }
 

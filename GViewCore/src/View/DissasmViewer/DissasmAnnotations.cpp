@@ -323,6 +323,33 @@ std::vector<json> GView::View::DissasmViewer::DistributeZoneAnnotations(
     return result;
 }
 
+void GView::View::DissasmViewer::MergeZoneAnnotations(json& target, json source)
+{
+    const auto baseOf = [](const json& annotations) {
+        return annotations.contains("addressBase") ? ParseAddress(annotations["addressBase"]).value_or(0) : uint64(0);
+    };
+    const uint64 difference = baseOf(target) - baseOf(source); // it may wrap around
+    const auto moveAddress  = [difference](json& item) {
+        for (const char* name : { "address", "function" })
+            if (const auto field = item.is_object() ? item.find(name) : item.end(); field != item.end())
+                if (const auto address = ParseAddress(*field); address.has_value())
+                    *field = Hex(address.value() + difference);
+    };
+    for (const auto& entry : source.items()) {
+        if (!entry.value().is_array())
+            continue;
+        for (auto& item : entry.value()) {
+            if (difference != 0) {
+                moveAddress(item);
+                for (const char* name : { "first", "last" }) // a collapsible zone
+                    if (const auto field = item.is_object() ? item.find(name) : item.end(); field != item.end())
+                        moveAddress(*field);
+            }
+            target[entry.key()].push_back(std::move(item));
+        }
+    }
+}
+
 json GView::View::DissasmViewer::BuildAnnotationsDocument(const std::vector<DissasmCodeZone*>& zones, std::string_view fileName)
 {
     json document = { { "format", DISSASM_ANNOTATIONS_FORMAT }, { "version", DISSASM_ANNOTATIONS_VERSION }, { "file", fileName } };

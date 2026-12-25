@@ -356,7 +356,7 @@ bool Instance::NeedsWholeAnalysis(uint32 commandId)
     // the commands of the window (GoTo, Find, Copy, the next view, the commands of the type plugins) also pass here first: they do
     // what they need themselves (GoTo: ResolveGoToText, Find: RunSearch, Save work: BuildWorkDocumentText)
     const bool ownCommand = (commandId >= COMMAND_ADD_NEW_TYPE && commandId <= COMMAND_EDIT_REPLAY_JOURNAL) ||
-                            commandId <= static_cast<uint32>(RIGHT_CLICK_DISSASM_REMOVE_LOCAL_VARIABLE) ||
+                            commandId <= static_cast<uint32>(RIGHT_CLICK_CODE_ZONE_MERGE) ||
                             (commandId >= COMMAND_NAV_DOWN && commandId <= COMMAND_NAV_ADD_ZONE);
     if (!ownCommand)
         return false;
@@ -802,6 +802,12 @@ bool Instance::OnEvent(Reference<Control>, Event eventType, int ID)
             return true;
         case RIGHT_CLICK_CODE_ZONE_EDIT:
             EditDissasmCodeZoneCommand();
+            return true;
+        case RIGHT_CLICK_CODE_ZONE_SPLIT:
+            SplitDissasmCodeZoneCommand();
+            return true;
+        case RIGHT_CLICK_CODE_ZONE_MERGE:
+            MergeDissasmCodeZoneCommand();
             return true;
         case COMMAND_QUERY_FUNCTION_NAME:
         case RIGHT_CLICK_DISSASM_ASSISTANT_QUERY_NAME_FUNCTION:

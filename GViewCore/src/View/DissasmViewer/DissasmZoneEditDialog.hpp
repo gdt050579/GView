@@ -30,4 +30,25 @@ class EditZoneDialog : public Window
         return zone;
     }
 };
+
+// The names of the two parts of a zone (Split zone); `check` as for EditZoneDialog
+class SplitZoneDialog : public Window
+{
+  public:
+    using Check = std::function<Utils::GStatus(const DissasmZoneChange&)>;
+
+  private:
+    DissasmZoneChange change; // the names are the edited ones once the dialog is closed with OK
+    Check check;
+    Reference<TextField> firstField, secondField;
+    std::string shownFirst, shownSecond; // the texts of the names before they were edited
+
+    void Validate();
+
+  public:
+    // `change`: the two parts (SplitDissasmZone); `address`: the split in the address mode of the view (empty: only its file offset)
+    SplitZoneDialog(DissasmZoneChange change, std::string_view address, Check check);
+
+    virtual bool OnEvent(Reference<Control>, Event eventType, int ID) override;
+};
 } // namespace GView::View::DissasmViewer
