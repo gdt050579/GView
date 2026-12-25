@@ -91,6 +91,7 @@ constexpr GViewMenuCommand menuHelpList[] = {
 #endif
     { "&Keyboard shortcuts", MenuCommands::AVAILABLE_KEYS, Key::None, &INSTANCE_KEY_CONFIGURATOR },
     { "&Tutorial", MenuCommands::SHOW_TUTORIAL, Key::None },
+    { "Tutorial &editor", MenuCommands::TUTORIAL_EDITOR, Key::None },
 #ifdef GVIEW_HAS_LEARNING_NETWORK
     { "Course &quick guide", MenuCommands::COURSE_GUIDE, Key::None },
 #endif
@@ -877,6 +878,9 @@ bool Instance::OnEvent(Reference<Control> control, Event eventType, int ID)
             return true;
         case MenuCommands::SHOW_TUTORIAL:
             ShowTutorial(); // the same steps as on the first start
+            return true;
+        case MenuCommands::TUTORIAL_EDITOR:
+            ShowTutorialEditor();
             return true;
 #ifdef GVIEW_HAS_LEARNING_NETWORK
         case MenuCommands::COURSE_GUIDE:

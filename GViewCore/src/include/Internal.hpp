@@ -614,6 +614,7 @@ namespace App
         constexpr int SHOW_TUTORIAL     = 110003;
         constexpr int COURSE_GUIDE      = 110004; // the quick guide of Learning and Evaluation Mode
         constexpr int COURSE_SCORE      = 110005; // the score details of Learning and Evaluation Mode
+        constexpr int TUTORIAL_EDITOR   = 110006;
 
         constexpr int OPEN_FILE         = 120000;
         constexpr int OPEN_FOLDER       = 120001;
@@ -853,6 +854,7 @@ namespace App
         void OpenFolder();
         void ShowErrors();
         void ShowTutorial();
+        void ShowTutorialEditor();
         void ShowAboutWindow();
         void ShowRestrictedModeWindow();
         void ShowKeyboardShortcuts();

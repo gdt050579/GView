@@ -26,7 +26,10 @@ Start contributing
    ``GViewCore/include/GView.hpp`` for plugin development. See :doc:`plugin_development`
    for the plugin contract, patterns, and conventions.
 
-5. **Pull requests** — Open PRs against ``main``. CI runs on push and on pull requests;
+5. **Tutorial** — The tutorial shown by *Help > Tutorial* is ``GViewCore/src/App/default.tutorial``. Change it with
+   *Help > Tutorial editor*, not in the code. See :doc:`tutorial_editor`.
+
+6. **Pull requests** — Open PRs against ``main``. CI runs on push and on pull requests;
    ensure builds and tests pass.
 
 Reporting issues
