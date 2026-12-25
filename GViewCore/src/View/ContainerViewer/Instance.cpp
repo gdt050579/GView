@@ -15,6 +15,10 @@ Instance::Instance(Reference<GView::Object> _obj, Settings* _settings)
 {
     this->obj                     = _obj;
     this->tempCountRecursiveItems = 0;
+    this->detailsItem             = InvalidItemHandle;
+    this->currentItemChanged      = false;
+    this->hasMetadata             = false;
+    this->hasPreview              = false;
 
     // settings
     if ((_settings) && (_settings->data))
@@ -46,7 +50,15 @@ Instance::Instance(Reference<GView::Object> _obj, Settings* _settings)
         imgView->SetImage(this->settings->icon, ImageRenderingMethod::PixelTo16ColorsSmallBlock, ImageScaleMethod::NoScale);
     this->propList = Factory::ListView::Create(this, "l:17,t:0,r:0,h:8", { "n:Field,w:20", "n:Value,w:200" }, ListViewFlags::HideColumns);
 
-    this->items = Factory::TreeView::Create(this, "l:0,t:8,r:0,b:0", {}, TreeViewFlags::DynamicallyPopulateNodeChildren | TreeViewFlags::Searchable);
+    if (this->settings->itemDetailsInterface.IsValid()) {
+        this->metadata = this->CreateChildControl<MetadataArea>("l:17,t:0,r:0,h:8");
+        this->metadata->SetVisible(false);
+        this->preview = this->CreateChildControl<PreviewArea>("l:17,t:0,r:0,h:8");
+        this->preview->SetVisible(false);
+    }
+
+    this->items = this->CreateChildControl<ItemsTree>(
+          Reference<Instance>(this), "l:0,t:8,r:0,b:0", TreeViewFlags::DynamicallyPopulateNodeChildren | TreeViewFlags::Searchable);
     this->items->Handlers()->OnItemToggle         = this;
     this->items->Handlers()->OnItemPressed        = this;
     this->items->Handlers()->OnCurrentItemChanged = this;
@@ -165,6 +177,59 @@ void Instance::OpenItem(TreeViewItem item)
 void Instance::OnTreeViewCurrentItemChanged(Reference<TreeView>, TreeViewItem& item)
 {
     UpdatePathForItem(item);
+    this->currentItemChanged = true;
+}
+void Instance::OnItemsTreeEvent()
+{
+    if (this->currentItemChanged) {
+        this->currentItemChanged = false;
+        UpdateItemDetails();
+    }
+}
+void Instance::UpdateItemDetails()
+{
+    if ((this->metadata.IsValid() == false) || (this->preview.IsValid() == false))
+        return; // the plugin does not describe its items
+
+    auto item = this->items->GetCurrentItem();
+    if (item.GetHandle() == this->detailsItem)
+        return;
+    this->detailsItem = item.GetHandle();
+
+    ItemDetails details;
+    if (item.IsValid() && (item.GetHandle() != InvalidItemHandle) && ((item == this->root) == false)) {
+        UpdatePathForItem(item);
+        QueryItemDetails(this->settings->itemDetailsInterface, this->currentPath, item, details);
+    }
+    auto& content     = GetItemDetailsData(details);
+    this->hasMetadata = content.fields.empty() == false;
+    this->hasPreview  = content.preview.content.empty() == false;
+    this->metadata->SetFields(content.fields);
+    this->preview->SetContent(std::move(content.preview));
+    UpdateItemAreas();
+}
+void Instance::UpdateItemAreas()
+{
+    if ((this->metadata.IsValid() == false) || (this->preview.IsValid() == false) || (this->items.IsValid() == false))
+        return;
+    const auto layout = ComputeItemAreasLayout(this->GetWidth(), this->settings->propertiesCount > 0, this->hasMetadata, this->hasPreview);
+    const auto update = [this](Reference<Control> area, const ItemAreasLayout::Area& position) {
+        if ((position.width == 0) && area->HasFocus())
+            this->items->SetFocus();
+        area->SetVisible(position.width > 0);
+        if (position.width > 0) {
+            area->MoveTo(position.x, 0);
+            area->Resize(position.width, ITEM_AREAS_HEIGHT);
+        }
+    };
+    update(this->propList.ToBase<Control>(), layout.properties);
+    update(this->metadata.ToBase<Control>(), layout.metadata);
+    update(this->preview.ToBase<Control>(), layout.preview);
+}
+void Instance::OnAfterResize(int newWidth, int newHeight)
+{
+    ViewControl::OnAfterResize(newWidth, newHeight);
+    UpdateItemAreas();
 }
 bool Instance::OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar)
 {
@@ -263,4 +328,5 @@ void GView::View::ContainerViewer::RegisterKeys(KeyboardControlsInterface* inter
     interface->RegisterKeyText("<type text>", "Search", "Search in the tree (Escape clears the search)");
     interface->RegisterKeyText("Ctrl+Enter / Ctrl+Shift+Enter", "SearchNextPrevious", "Go to the next / previous search match");
     interface->RegisterKeyText("Ctrl+Insert", "CopyRow", "Copy the current row");
+    interface->RegisterKeyText("Shift+Tab", "PreviousArea", "Move from the tree to the areas above it (preview, metadata)");
 }

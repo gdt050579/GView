@@ -16,6 +16,7 @@ struct WordDocumentHDF {
 class ZIPFile : public TypeInterface,
                 public View::ContainerViewer::EnumerateInterface,
                 public View::ContainerViewer::OpenItemInterface,
+                public View::ContainerViewer::ItemDetailsInterface,
                 public GView::HDF::ActionExecutorInterface
 {
   public:
@@ -59,6 +60,8 @@ class ZIPFile : public TypeInterface,
     virtual bool BeginIteration(std::u16string_view path, AppCUI::Controls::TreeViewItem parent) override;
     virtual bool PopulateItem(TreeViewItem item) override;
     virtual void OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewItem item) override;
+    virtual bool OnItemDetails(
+          std::u16string_view path, AppCUI::Controls::TreeViewItem item, uint32 maxPreviewSize, View::ContainerViewer::ItemDetails& details) override;
 
   public:
     Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;

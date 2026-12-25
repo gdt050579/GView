@@ -1594,6 +1594,30 @@ namespace View
         struct CORE_EXPORT OpenItemInterface {
             virtual void OnOpenItem(std::u16string_view path, AppCUI::Controls::TreeViewItem item) = 0;
         };
+        // what a plugin says about one item (filled by ItemDetailsInterface::OnItemDetails, owned by the viewer)
+        struct CORE_EXPORT ItemDetails {
+            static constexpr uint32 MAX_FIELDS             = 64;      // more fields are refused
+            static constexpr uint32 MAX_TEXT_LENGTH        = 1024;    // longer names and values are cut
+            static constexpr uint32 MAX_COMPRESSED_PREVIEW = 0x10000; // SetDeflatedPreview reads at most this many bytes
+
+            void* data;
+
+            ItemDetails();
+            ~ItemDetails();
+            ItemDetails(const ItemDetails&)            = delete; // owns 'data'
+            ItemDetails& operator=(const ItemDetails&) = delete;
+
+            bool AddField(string_view name, const ConstString& value, ListViewItem::Type itemType = ListViewItem::Type::Normal);
+            // the first bytes of the content (copied, cut at the maxPreviewSize received by OnItemDetails)
+            bool SetPreview(const AppCUI::Utils::BufferView& content);
+            // the same, from the first bytes of a raw deflate stream (no zlib / gzip header); false if nothing can be decompressed
+            bool SetDeflatedPreview(const AppCUI::Utils::BufferView& compressed);
+        };
+        struct CORE_EXPORT ItemDetailsInterface {
+            // Called for the item that became current (never for the root of the tree). Must be fast and silent: no dialogs, no
+            // password prompts. Without SetPreview / SetDeflatedPreview there is no preview; if it returns false nothing is shown.
+            virtual bool OnItemDetails(std::u16string_view path, AppCUI::Controls::TreeViewItem item, uint32 maxPreviewSize, ItemDetails& details) = 0;
+        };
         struct CORE_EXPORT Settings {
             void* data;
 
@@ -1604,6 +1628,7 @@ namespace View
             void SetColumns(std::initializer_list<ConstString> columns);
             void SetEnumerateCallback(Reference<EnumerateInterface> callback);
             void SetOpenItemCallback(Reference<OpenItemInterface> callback);
+            void SetItemDetailsCallback(Reference<ItemDetailsInterface> callback);
             bool SetName(std::string_view name);
         };
     }; // namespace ContainerViewer

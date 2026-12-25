@@ -391,8 +391,9 @@ Feature        Gated locations
 Copy           ``FileWindow::ShowCopyDialog`` (Ctrl+C / Ctrl+Insert in every viewer);
                ``BufferViewer::Instance::ShowCopyDialog``; ``TextViewer::Instance::ShowCopyDialog``;
                ``DissasmViewer::Instance::ShowCopyDialog``; all clipboard writes via ``GView::App::SetClipboardText``
-Clipboard      ``GView::App::SetClipboardText`` (BufferViewer ``CopyDialog``, TextViewer, DissasmViewer, Hashes generic
-               plugin MD5/SHA256 copy, learning link dialog - the Copy button is disabled)
+Clipboard      ``GView::App::SetClipboardText`` (BufferViewer ``CopyDialog``, TextViewer, DissasmViewer, the item
+               metadata of the ContainerViewer, Hashes generic plugin MD5/SHA256 copy, learning link dialog - the Copy
+               button is disabled)
 Export         GridViewer export cell/column (hidden + gated); ``DissasmViewer::CommandExportAsmFile``;
                ``GView::App::FileCache`` (silent; the cache of the disassembly view and of the plugins: not written; not read
                either for memory items and for the windows of a teacher's solution); Dropper generic plugin; PE

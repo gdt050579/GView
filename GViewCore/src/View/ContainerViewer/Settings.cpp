@@ -52,6 +52,10 @@ void Settings::SetOpenItemCallback(Reference<OpenItemInterface> callback)
 {
     SD->openItemInterface = callback;
 }
+void Settings::SetItemDetailsCallback(Reference<ItemDetailsInterface> callback)
+{
+    SD->itemDetailsInterface = callback;
+}
 
 bool Settings::SetName(std::string_view name)
 {

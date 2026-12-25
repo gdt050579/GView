@@ -85,6 +85,7 @@ void CreateContainerView(Reference<GView::View::WindowInterface> win, Reference<
 
     settings.SetEnumerateCallback(win->GetObject()->GetContentType<GView::Type::ZIP::ZIPFile>().ToObjectRef<ContainerViewer::EnumerateInterface>());
     settings.SetOpenItemCallback(win->GetObject()->GetContentType<GView::Type::ZIP::ZIPFile>().ToObjectRef<ContainerViewer::OpenItemInterface>());
+    settings.SetItemDetailsCallback(win->GetObject()->GetContentType<GView::Type::ZIP::ZIPFile>().ToObjectRef<ContainerViewer::ItemDetailsInterface>());
 
     win->CreateViewer(settings);
 }

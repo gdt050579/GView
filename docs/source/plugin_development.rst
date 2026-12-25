@@ -94,7 +94,8 @@ viewers and their settings classes:
   ``StructureAlignment::Natural``, or ``Pack2`` ... ``Pack16`` for ``#pragma pack(N)``. The offsets are aligned from
   the start of the structure and the padding is not shown.
 * **ContainerViewer** — Tree view for archives / container content. Settings:
-  ``GView::View::ContainerViewer::Settings``
+  ``GView::View::ContainerViewer::Settings``. ``SetItemDetailsCallback`` is optional: it shows the metadata and a
+  preview of the current item (see `Describing the items of a container`_).
 
 The viewers are shown in the order in which they are created, the first one when the file is opened. The user can change
 that order with the ``Viewers`` key of the ``[Type.<name>]`` section (see :doc:`configuration`), after ``PopulateWindow``
@@ -229,6 +230,37 @@ separates their records. Never write a file of your own next to the analysed one
 * ``Save`` fails (silently) for Learning and Evaluation Mode content that must stay in memory and while ``Export`` is restricted.
   The data has to be usable without a cache.
 * Limits: 128 MiB for a record, 256 MiB for the file, 262144 records for an owner.
+
+Describing the items of a container
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A container plugin can implement ``ContainerViewer::ItemDetailsInterface`` and register it with
+``Settings::SetItemDetailsCallback``. The viewer calls it once when another item becomes current (never for the root of
+the tree) and shows what it receives next to the icon: a list of fields and a preview. An area without content is not
+shown, and a plugin that does not set the callback keeps the viewer without these areas::
+
+   bool MyArchive::OnItemDetails(std::u16string_view path, TreeViewItem item, uint32 maxPreviewSize,
+                                 ContainerViewer::ItemDetails& details) {
+       const auto index = item.GetData(static_cast<uint64>(-1));  // set in PopulateItem
+       if (index >= entries.size()) return false;                 // nothing is shown
+       const auto& entry = entries[index];
+       details.AddField("Name", entry.name);
+       details.AddField("Encrypted", entry.encrypted ? "yes" : "no");
+       if (entry.encrypted) return true;                          // metadata only
+       const auto size = std::min<uint64>(entry.size, maxPreviewSize);
+       details.SetPreview(obj->GetData().Get(entry.offset, static_cast<uint32>(size), false));
+       return true;
+   }
+
+* The callback runs while the user moves through the tree: do not open dialogs, ask for passwords or decompress an
+  entire item. Skip the preview when it is not cheap.
+* Read at most ``maxPreviewSize`` bytes, never a size taken from the file. The viewer copies at most that many.
+* ``SetDeflatedPreview`` takes the start of a raw deflate stream (at most ``ItemDetails::MAX_COMPRESSED_PREVIEW`` bytes
+  are read) and keeps the first ``maxPreviewSize`` bytes of the result. It returns ``false`` for an invalid stream.
+* The viewer decides between text (UTF-8 or UTF-16 without control characters) and a hex dump, and replaces the
+  characters of names and values that would disturb the screen.
+
+The ZIP plugin (``Types/ZIP/src/ItemDetails.cpp``) is the reference implementation.
 
 PositionToColorInterface (buffer highlighting)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
