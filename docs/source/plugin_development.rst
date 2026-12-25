@@ -96,6 +96,11 @@ viewers and their settings classes:
 * **ContainerViewer** — Tree view for archives / container content. Settings:
   ``GView::View::ContainerViewer::Settings``
 
+The viewers are shown in the order in which they are created, the first one when the file is opened. The user can change
+that order with the ``Viewers`` key of the ``[Type.<name>]`` section (see :doc:`configuration`), after ``PopulateWindow``
+returned: a plugin must not depend on the index of a viewer. A viewer is found there by its kind or by its name (the one shown in
+the command bar; ``SetName`` of ``ContainerViewer::Settings`` changes it).
+
 Key interfaces
 --------------
 

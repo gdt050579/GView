@@ -150,8 +150,11 @@ void FileWindow::RefreshTitle()
 }
 std::string_view FileWindow::GetCurrentViewerKind()
 {
+    return GetViewerKind(GetCurrentView());
+}
+std::string_view FileWindow::GetViewerKind(Reference<ViewControl> v)
+{
     // closed set of names (telemetry never reports custom viewer captions)
-    auto v = GetCurrentView();
     if (!v.IsValid())
         return "Other";
     ViewControl* p = v.operator->();
@@ -530,8 +533,30 @@ void FileWindow::EndHDFAttach()
         this->gviewApp->GetHDF()->EndAttach(subject);
 }
 
+void FileWindow::SortViewers()
+{
+    if (!this->typePlugin.IsValid() || this->typePlugin->GetViewersOrder().empty())
+        return;
+    const uint32 count = view->GetChildrenCount();
+    std::vector<Type::ViewerOrder::Viewer> viewers;
+    viewers.reserve(count);
+    for (uint32 index = 0; index < count; index++) {
+        auto v = GetViewByIndex(index);
+        if (!v.IsValid())
+            return;
+        viewers.push_back({ GetViewerKind(v), v->GetName() });
+    }
+    // the tab has no command to move a page: the pages are moved in its list, before one of them is shown
+    Control** pages = view->GetChildrenList();
+    const std::vector<Control*> original(pages, pages + count);
+    const auto sorted = Type::ViewerOrder::Sort(this->typePlugin->GetViewersOrder(), viewers);
+    for (uint32 index = 0; index < count; index++)
+        pages[index] = original[sorted[index]];
+}
+
 void FileWindow::Start()
 {
+    SortViewers();
     this->view->SetCurrentTabPageByIndex(0);
     this->view->SetFocus();
 
