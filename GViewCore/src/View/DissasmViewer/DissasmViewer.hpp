@@ -1122,6 +1122,7 @@ namespace View
             Reference<GView::Object> obj;
             Pointer<SettingsData> settings;
             static Config config;
+            std::optional<bool> shownFileContent; // Config.ShowFileContent of the current zones (none before the first layout)
             CharacterBuffer chars;
             AdvancedSelection selection;
             CodePage codePage;

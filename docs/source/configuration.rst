@@ -70,6 +70,21 @@ Three ways to change them:
 
 *Show only the dissasm* (``F3``) still hides both byte columns, whatever their widths.
 
+Disassembly view file content
+-----------------------------
+
+The bytes of the file that belong to no structure, code or collapsible zone are shown as text between the zones and
+after the last one. ``Ctrl+F9`` (``ShowOrHideFileContent``) hides or shows them; ``Config.ShowFileContent`` (default
+``true``) in the ``[View.Dissasm]`` section and the view's properties panel are the same option. As for ``F3``, the key
+changes the option until GView is closed; it applies to every opened disassembly view.
+
+* The zones stay, with their edits and their collapsed state. The selection is cleared; a cursor or a place of the
+  jumps history that was in the hidden bytes moves to the closest zone.
+* GoTo an address reaches only the code zones: an address outside of them is refused, whether its bytes are shown or hidden.
+* A file without zones shows only a message while its content is hidden.
+* The option is independent of *Show only the dissasm* (``F3``), which hides the byte columns of the code lines and no
+  zone.
+
 Temporary folder
 ----------------
 
